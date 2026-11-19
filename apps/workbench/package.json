@@ -55,12 +55,12 @@
 	"devDependencies": {
 		"@effect/vitest": "catalog:",
 		"@playwright/test": "^1.65.1",
+		"@solidjs/vite-plugin": "catalog:",
 		"@stylexjs/rollup-plugin": "catalog:",
 		"electron": "^45.5.0",
 		"playwright": "^1.65.1",
 		"tsup": "^9.0.0",
-		"vite": "^8.4.0",
-		"vite-plugin-solid": "catalog:"
+		"vite": "^8.4.0"
 	},
 	"optionalDependencies": {
 		"@ue-shed/engine-win32-x64": "workspace:0.34.1"

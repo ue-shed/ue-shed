@@ -26,9 +26,9 @@
 	},
 	"devDependencies": {
 		"@cloudflare/vite-plugin": "^1.70.2",
+		"@solidjs/vite-plugin": "catalog:",
 		"@stylexjs/rollup-plugin": "catalog:",
 		"vite": "^8.4.0",
-		"vite-plugin-solid": "catalog:",
 		"wrangler": "^4.169.0"
 	}
 }

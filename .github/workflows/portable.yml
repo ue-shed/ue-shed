@@ -158,6 +158,16 @@ jobs:
                   persist-credentials: false
             - name: Configure GitHub Actions compiler cache
               uses: mozilla-actions/sccache-action@v0.0.11
+            - name: Fall back to a local compiler cache when the Actions cache refuses sccache
+              # sccache exits at server startup, not per request, when the cache service rejects its
+              # first read, and SCCACHE_IGNORE_SERVER_IO_ERROR does not cover startup.
+              shell: bash
+              run: |
+                  if ! sccache --start-server; then
+                      echo "::warning::sccache could not start on the Actions cache; using a local cache."
+                      echo "SCCACHE_GHA_ENABLED=false" >> "$GITHUB_ENV"
+                      SCCACHE_GHA_ENABLED=false sccache --start-server
+                  fi
             - name: Install pnpm
               uses: pnpm/action-setup@v6
             - name: Install Node.js

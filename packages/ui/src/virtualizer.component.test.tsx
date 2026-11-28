@@ -11,14 +11,14 @@ afterEach(() => {
 
 it("measures nonempty rows after their data indexes are committed", async () => {
 	const measuredIndexes: string[] = [];
-	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
-		function (this: HTMLElement) {
-			if (this instanceof HTMLLIElement) {
-				measuredIndexes.push(this.getAttribute("data-index") ?? "missing");
-			}
-			return 64;
+	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (
+		this: HTMLElement
+	) {
+		if (this instanceof HTMLLIElement) {
+			measuredIndexes.push(this.getAttribute("data-index") ?? "missing");
 		}
-	);
+		return 64;
+	});
 
 	function MeasuredList() {
 		let scrollElement: HTMLDivElement | undefined;

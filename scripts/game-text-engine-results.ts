@@ -213,7 +213,7 @@ export function engineAnswerDigest(answer: unknown) {
 	};
 	const text = (value: string) => {
 		emit('"');
-		for (let offset = 0; offset < value.length; ) {
+		for (let offset = 0; offset < value.length;) {
 			let end = Math.min(value.length, offset + 16_384);
 			// Keep a surrogate pair together when escaping a bounded chunk.
 			const last = value.charCodeAt(end - 1);

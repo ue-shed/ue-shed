@@ -65,14 +65,12 @@ export const RELEASE_GATES: readonly ReleaseGate[] = [
 		requirement: "unreal",
 		command: { kind: "scripts", scripts: ["check:unreal"] }
 	},
-	...["5.7", "5.8", "4.27"].map(
-		(engine): ReleaseGate => ({
-			id: `plugins-${engine}`,
-			title: `Plugin compatibility on UE ${engine}`,
-			scope: "code",
-			lane: "unreal",
-			requirement: "unreal",
-			command: { kind: "plugins", engine }
-		})
-	)
+	...["5.7", "5.8", "4.27"].map((engine): ReleaseGate => ({
+		id: `plugins-${engine}`,
+		title: `Plugin compatibility on UE ${engine}`,
+		scope: "code",
+		lane: "unreal",
+		requirement: "unreal",
+		command: { kind: "plugins", engine }
+	}))
 ];

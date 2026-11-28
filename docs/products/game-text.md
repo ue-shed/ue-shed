@@ -1168,7 +1168,7 @@ Review is shipped (Plan 051 Phase 7):
 - An accepted check finding is hidden from checks and counts until its source or translation
   changes, then it returns.
 - `ue-shed loc review set|clear|accept|unaccept <project-root> --target <name> --culture <code>
---line <Namespace,Key> [--flag <flag>] [--check <rule>] [--by <name>]`, and
+  --line <Namespace,Key> [--flag <flag>] [--check <rule>] [--by <name>]`, and
   `ue-shed loc status --review <lens>`.
 - In Workbench, the line page shows "Review <culture>" toggles for each flag, and a check
   finding offers "Accept as intended". **Mark reviewed** in the bulk bar sets "Reviewed" for every

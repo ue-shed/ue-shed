@@ -40,7 +40,7 @@ French `Game.po` of ProjectCoral were compared for 1.11.0.
 
 1. **A file fact is keyed by content, never by changelist.** Perforce submissions don't change:
    there is no force-push. The exceptions are `p4 obliterate` (revisions disappear), `p4 change
--f` (an admin rewrites a description, user or date, never files), `+S` file types (old content
+   -f` (an admin rewrites a description, user or date, never files), `+S` file types (old content
    purged) and shelved or pending changes, which change freely. A fact keyed by the revision's
    Perforce MD5 and size, plus a producer version, can't go stale under any of them: an
    obliterated revision is only never asked for again, and integrations and copies of the same

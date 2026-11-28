@@ -1210,10 +1210,8 @@ describe("durable capture loop", () => {
 		});
 		const destination = callerOwnedReviewCaptureDestination(destinationRoot);
 		const firstIds = ["run-replay", "invocation-replay-1", operationId(10)];
-		await runCapture(
-			{ destination, projectRoot, reviewSetPath },
-			port,
-			() => firstIds.shift()!
+		await runCapture({ destination, projectRoot, reviewSetPath }, port, () =>
+			firstIds.shift()!
 		);
 		const replayIds = ["run-replay", "invocation-replay-2", operationId(11)];
 
@@ -1464,10 +1462,8 @@ describe("durable capture loop", () => {
 		};
 
 		const firstIds = ["run-clear", "invocation-clear", operationId(13)];
-		const first = await runCapture(
-			{ projectRoot, reviewSetPath },
-			port,
-			() => firstIds.shift()!
+		const first = await runCapture({ projectRoot, reviewSetPath }, port, () =>
+			firstIds.shift()!
 		);
 		expect(first.status).toBe("completed");
 		expect(first.results[0]).toMatchObject({
@@ -1491,10 +1487,8 @@ describe("durable capture loop", () => {
 
 		failClear = true;
 		const secondIds = ["run-clear-failed", "invocation-clear-failed", operationId(14)];
-		const second = await runCapture(
-			{ projectRoot, reviewSetPath },
-			port,
-			() => secondIds.shift()!
+		const second = await runCapture({ projectRoot, reviewSetPath }, port, () =>
+			secondIds.shift()!
 		);
 		expect(second.status).toBe("completed_with_failures");
 		expect(second.results[0]).toMatchObject({

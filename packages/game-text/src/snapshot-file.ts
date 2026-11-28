@@ -70,7 +70,7 @@ async function readAt(
 	onRead?: (bytes: number) => void
 ) {
 	const bytes = new Uint8Array(length);
-	for (let offset = 0; offset < length; ) {
+	for (let offset = 0; offset < length;) {
 		const { bytesRead } = await handle.read(
 			bytes,
 			offset,
@@ -89,7 +89,7 @@ async function writeAt(
 	position: number,
 	signal?: AbortSignal
 ) {
-	for (let offset = 0; offset < bytes.length; ) {
+	for (let offset = 0; offset < bytes.length;) {
 		signal?.throwIfAborted();
 		const { bytesWritten } = await handle.write(
 			bytes,
@@ -381,7 +381,7 @@ export async function openSnapshotFile(
 		const loadSync = (name: string) => {
 			const value = entry(name);
 			const stored = new Uint8Array(snapshotAligned(value.storedLength));
-			for (let offset = 0; offset < stored.length; ) {
+			for (let offset = 0; offset < stored.length;) {
 				const count = readSync(
 					handle.fd,
 					stored,
@@ -503,7 +503,7 @@ export async function openSnapshotFile(
 					storedBytes: 0,
 					readBatches: 0
 				};
-				for (let first = 0; first < blocks.length; ) {
+				for (let first = 0; first < blocks.length;) {
 					let last = first + 1;
 					while (
 						last < blocks.length &&

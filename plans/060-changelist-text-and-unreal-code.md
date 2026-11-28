@@ -135,7 +135,7 @@ The owner can reverse any of them at a phase review.
   asset reader, or code places from `unreal-code`. Records are content-addressed, so two points
   share every file they have in common, and a revision read once is never read again.
 - **Code place**: `(file, line, column, macro, namespace, key, source, devNotes?, editorOnly,
-platform?, tableId?)`. It joins localization by `(namespace, key)` like any other place.
+  platform?, tableId?)`. It joins localization by `(namespace, key)` like any other place.
 - **Change**: per place, `added`, `removed`, `edited` (same key, new text), `rekeyed` (same place,
   new key) or `unchanged`, as `diffPackageText` defines today.
 - **Impact**: per changed key, at the base point's localization: which cultures had a translation,

@@ -231,7 +231,7 @@ if (values.worker) {
 					try {
 						const size = (await handle.stat()).size;
 						const buffer = new Uint8Array(1024 * 1024);
-						for (let offset = 0; offset < size; ) {
+						for (let offset = 0; offset < size;) {
 							const { bytesRead } = await handle.read(
 								buffer,
 								0,
@@ -239,7 +239,7 @@ if (values.worker) {
 								offset
 							);
 							if (!bytesRead) throw new Error("Short rewrite read");
-							for (let written = 0; written < bytesRead; )
+							for (let written = 0; written < bytesRead;)
 								written += (
 									await handle.write(
 										buffer,

@@ -72,7 +72,7 @@ Surveyed at Electroswag `0e6f470e` (UE Shed 0.21.0) against UE Shed `bf2dc2c3` (
     - `operations.state` uses it. A target the published discovery doesn't list yet reads as
       not selected, as the fork's does.
 5. **Writes are prepared up front.** - `GameTextWorkspaceHost.prepareWrites?: (paths: readonly string[]) => Effect<void,
-GameTextWorkspaceHostFailure>` is called with every absolute path a localization edit or
+   GameTextWorkspaceHostFailure>` is called with every absolute path a localization edit or
    review write will replace, before the first byte is written. - A failure returns `file_unwritable` with the host's message and recovery, and nothing is
    written. - Electroswag checks the files out in Perforce there. The per-file `localizationFiles` layer
    stays: it checks each file again as it writes.

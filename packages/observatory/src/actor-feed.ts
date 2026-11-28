@@ -600,10 +600,10 @@ const runLiveAttempt = Effect.fn("ActorObservation.runLiveAttempt")(function* (a
 		| { readonly _tag: "writers_lost"; readonly connection: number };
 	const deliveries: Stream.Stream<Delivery> = Stream.merge(
 		Stream.map(args.feed.packets, (packet): Delivery => ({ _tag: "packet", packet })),
-		Stream.map(
-			args.feed.writersLost,
-			({ connection }): Delivery => ({ _tag: "writers_lost", connection })
-		)
+		Stream.map(args.feed.writersLost, ({ connection }): Delivery => ({
+			_tag: "writers_lost",
+			connection
+		}))
 	);
 	yield* Stream.runForEachWhile(deliveries, (delivery) =>
 		Effect.gen(function* () {

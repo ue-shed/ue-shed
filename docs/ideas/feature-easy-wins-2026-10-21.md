@@ -311,7 +311,7 @@ generation, has a folder browser (`extensions/game-text/src/game-text-folder-bro
   Output as list first, with JSON and DOT export; the observatory vision is explicit that a graph is
   an explanatory view, not the default (`content-observatory.md`, "Explore").
 - **New surface.** Library `ReferenceGraph`; CLI `ue-shed content refs <asset> --in|--out --depth N
---to-root`; a References pane in the Content route.
+  --to-root`; a References pane in the Content route.
 - **Effort.** M.
 - **Unreal.** Saved-only.
 - **Risks.** Hard imports and the soft tables only (soft edges for packages older than UE5 version
@@ -732,7 +732,7 @@ contract says fetching the earlier revision stays with the host.
 - **Reuses.** The sources and diffs above; `HistoricalProjectTree` for bounded temporary state
   (`historical-project-tree.ts:24`).
 - **New surface.** Library `compareAssetRevisions`; CLI `ue-shed assets compare <asset> --change N
-[--to M|working]`; "Compare with depot" in the Content details pane and Data Authoring.
+  [--to M|working]`; "Compare with depot" in the Content details pane and Data Authoring.
 - **Effort.** M.
 - **Unreal.** None; needs a configured `p4` and workspace.
 - **Risks.** Perforce only. Define a small `RevisionSource` interface so a git adapter can follow, and

@@ -69,8 +69,9 @@ export const register = Effect.gen(function* () {
 				status: "ready",
 				generation: inventory.generation,
 				projectName: state.project.projectName,
-				assets: inventory.assets.filter(isHeaderScanEntry).map(
-					(entry): SavedReviewAsset => ({
+				assets: inventory.assets
+					.filter(isHeaderScanEntry)
+					.map((entry): SavedReviewAsset => ({
 						packageName: entry.header.package.name,
 						assetPath: resolve(state.project.projectRoot, entry.header.path),
 						kind: entry.header.exports.some(
@@ -78,8 +79,7 @@ export const register = Effect.gen(function* () {
 						)
 							? "level_sequence"
 							: "blueprint"
-					})
-				)
+					}))
 			};
 		}).pipe(
 			Effect.catchTag("WorkbenchProjectUnavailable", (error) =>

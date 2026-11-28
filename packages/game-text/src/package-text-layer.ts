@@ -350,7 +350,7 @@ export const packageTextSelectionInSlices = Effect.fn("PackageText.selection")(f
 ) {
 	const clock = new HostSliceClock();
 	const selection = new PackageTextSelectionBuilder(retainedEligibility);
-	for (let next = 0; next < inventory.length; ) {
+	for (let next = 0; next < inventory.length;) {
 		yield* Effect.try({
 			try: () => {
 				do selection.add(inventory[next++]!);

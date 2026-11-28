@@ -37,7 +37,7 @@ drawn with the Workbench theme tokens and invented sample data.
 - **Quiet by default.** A line with no problem draws no mark. Up-to-date lines collapse into one count.
 - **One entry point per kind of control.** Search, Filter and Display, each labelled. Filter builds
   removable pills (`Folder is Content/Characters/Companion`, `Problem is any of …`, `Origin is not
-C++`); typing in it finds folders, assets and source files first, since "my area" is the common
+  C++`); typing in it finds folders, assets and source files first, since "my area" is the common
   question, and offers Problem, Translation, Finding, Changed files, Origin, Review, Editing and
   Translator notes one level down.
 - **Unreal actions act on the target.** Gather and export, and Sync with Unreal, stay in the header

@@ -631,22 +631,20 @@ export function GameTextRoute(props: {
 			...(selected ? { localization: selected } : undefined)
 		};
 	};
-	const searchRequest = createMemo(
-		(): TextCorpusSearchRequest => ({
-			...listRequest(),
-			facets: {
-				folder: facetFolder(),
-				assets: true,
-				origins: true,
-				audiences: true,
-				assetTypes: true,
-				findings: true,
-				facts: true,
-				...(localization.selection() ? { cultures: true } : undefined)
-			},
-			pageSize: 50
-		})
-	);
+	const searchRequest = createMemo((): TextCorpusSearchRequest => ({
+		...listRequest(),
+		facets: {
+			folder: facetFolder(),
+			assets: true,
+			origins: true,
+			audiences: true,
+			assetTypes: true,
+			findings: true,
+			facts: true,
+			...(localization.selection() ? { cultures: true } : undefined)
+		},
+		pageSize: 50
+	}));
 	/** A preset: what the list runs, and the controls that built it, to show them again on open. */
 	const presetRequest = () => {
 		const selected = localization.selection();

@@ -1532,21 +1532,17 @@ export function decodeReviewSetWithMigration<Input>(input: Input) {
 			}
 			if (contract.version.minor === 1) {
 				return decodePreviousReviewSet(input).pipe(
-					Effect.map(
-						(reviewSet): DecodedReviewSet => ({
-							migrated: true as const,
-							reviewSet: migratePreviousReviewSet(reviewSet)
-						})
-					)
+					Effect.map((reviewSet): DecodedReviewSet => ({
+						migrated: true as const,
+						reviewSet: migratePreviousReviewSet(reviewSet)
+					}))
 				);
 			}
 			return decodeLegacyReviewSet(input).pipe(
-				Effect.map(
-					(reviewSet): DecodedReviewSet => ({
-						migrated: true as const,
-						reviewSet: migrateLegacyReviewSet(reviewSet)
-					})
-				)
+				Effect.map((reviewSet): DecodedReviewSet => ({
+					migrated: true as const,
+					reviewSet: migrateLegacyReviewSet(reviewSet)
+				}))
 			);
 		}),
 		Effect.mapError((cause) => contractParseError("ReviewSet", cause))

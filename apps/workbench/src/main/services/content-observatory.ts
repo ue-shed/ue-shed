@@ -183,12 +183,10 @@ export const WorkbenchContentObservatoryLive = Layer.effect(
 			const current = yield* Ref.get(state);
 			if (current.status !== "running") return current;
 			yield* interruptActive();
-			return yield* Ref.updateAndGet(
-				state,
-				(latest): ContentObservatoryState =>
-					latest.status === "running" && latest.jobId === current.jobId
-						? { ...latest, status: "cancelled" }
-						: latest
+			return yield* Ref.updateAndGet(state, (latest): ContentObservatoryState =>
+				latest.status === "running" && latest.jobId === current.jobId
+					? { ...latest, status: "cancelled" }
+					: latest
 			);
 		}).pipe(Effect.withSpan("Workbench.ContentObservatory.cancel"));
 

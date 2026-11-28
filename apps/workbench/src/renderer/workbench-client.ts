@@ -157,29 +157,28 @@ const getEditorSessionStatus = Effect.suspend(
 		}).pipe(Effect.flatMap(editorSessionStateFromResult))
 ).pipe(Effect.withSpan("WorkbenchRenderer.editorSessionStatus"));
 
-const getStatus = Effect.suspend(
-	(): Effect.Effect<CameraStatus, WorkbenchRendererError> =>
-		request({
-			decode: decodeCameraStatusResult,
-			invoke: () => window.ueShed.getStatus(),
-			operation: "camera.getStatus"
-		}).pipe(
-			Effect.flatMap((result) =>
-				result.status === "ready"
-					? Effect.succeed(result.camera)
-					: Effect.fail(
-							new WorkbenchRendererError({
-								message: "Workbench could not complete the host operation.",
-								retrySafe: false,
-								nextStep: "reconcile",
-								code: "workbench_renderer_failed",
-								cause: result.message,
-								operation: "camera.getStatus",
-								recovery: result.recovery
-							})
-						)
-			)
+const getStatus = Effect.suspend((): Effect.Effect<CameraStatus, WorkbenchRendererError> =>
+	request({
+		decode: decodeCameraStatusResult,
+		invoke: () => window.ueShed.getStatus(),
+		operation: "camera.getStatus"
+	}).pipe(
+		Effect.flatMap((result) =>
+			result.status === "ready"
+				? Effect.succeed(result.camera)
+				: Effect.fail(
+						new WorkbenchRendererError({
+							message: "Workbench could not complete the host operation.",
+							retrySafe: false,
+							nextStep: "reconcile",
+							code: "workbench_renderer_failed",
+							cause: result.message,
+							operation: "camera.getStatus",
+							recovery: result.recovery
+						})
+					)
 		)
+	)
 ).pipe(Effect.withSpan("WorkbenchRenderer.getStatus"));
 
 const getMetrics = Effect.suspend(

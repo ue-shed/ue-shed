@@ -483,13 +483,12 @@ export const mapReviewClient: MapReviewClientApi = MapReviewClient.of({
 				operation: "mapReview.capture"
 			})
 	),
-	load: Effect.suspend(
-		(): Effect.Effect<MapReviewResult, MapReviewClientError> =>
-			request({
-				decode: decodeMapReviewResult,
-				invoke: () => window.ueShed.mapReview.load(),
-				operation: "mapReview.load"
-			})
+	load: Effect.suspend((): Effect.Effect<MapReviewResult, MapReviewClientError> =>
+		request({
+			decode: decodeMapReviewResult,
+			invoke: () => window.ueShed.mapReview.load(),
+			operation: "mapReview.load"
+		})
 	).pipe(Effect.withSpan("MapReviewClient.load")),
 	reviewSetLibrary: Effect.suspend(() =>
 		request({

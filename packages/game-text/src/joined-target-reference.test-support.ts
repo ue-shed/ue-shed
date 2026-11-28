@@ -251,7 +251,7 @@ export const refreshJoinedTarget = Effect.fn("JoinedTarget.refresh")(function* (
 		maximumId = last ? last.start + last.count : 0;
 	const normalized = new Uint32Array(maximumId).fill(absent);
 	const namespaces = c.namespace.slice().sort();
-	for (let start = 0; start < namespaces.length; ) {
+	for (let start = 0; start < namespaces.length;) {
 		const ids: number[] = [];
 		while (start < namespaces.length && ids.length < 8192) {
 			const id = namespaces[start++]!;
@@ -273,7 +273,7 @@ export const refreshJoinedTarget = Effect.fn("JoinedTarget.refresh")(function* (
 			tables[tableIndex++] = row;
 	tables.sort((a, b) => c.object[a]! - c.object[b]! || c.row[a]! - c.row[b]! || a - b);
 	const knownTables = new Set(Array.from(tables, (row) => c.object[row]!));
-	for (let start = 0; start < tables.length; ) {
+	for (let start = 0; start < tables.length;) {
 		let end = start + 1;
 		const first = tables[start]!;
 		while (
@@ -378,7 +378,7 @@ export const refreshJoinedTarget = Effect.fn("JoinedTarget.refresh")(function* (
 	stages.mark("order");
 	const unit = new Uint32Array(occurrenceCount),
 		next = new Uint32Array(occurrenceCount).fill(absent);
-	for (let start = 0; start < rawOrder.length; ) {
+	for (let start = 0; start < rawOrder.length;) {
 		let end = start + 1;
 		const first = rawOrder[start]!;
 		while (end < rawOrder.length && rawCompare(first, rawOrder[end]!) === 0) end++;

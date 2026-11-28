@@ -145,9 +145,7 @@ No project uses a rules file yet, so the format is reset rather than extended ([
 ```jsonc
 {
 	"schemaVersion": 1,
-	"roles": [
-		/* TextRole, as before */
-	],
+	"roles": [/* TextRole, as before */],
 	"rules": [
 		{ "kind": "placeholder_text", "severity": "low", "params": { "markers": ["TODO"] } },
 		{
@@ -198,13 +196,9 @@ The overlay uses the file's own entries, plus patches:
 ```jsonc
 {
 	"schemaVersion": 1,
-	"roles": [
-		/* TextRole, added to the project's */
-	],
+	"roles": [/* TextRole, added to the project's */],
 	"patches": [{ "id": "…", "enabled": false, "severity": "low", "params": {}, "scope": {} }],
-	"rules": [
-		/* entries, as in the rules file, added */
-	]
+	"rules": [/* entries, as in the rules file, added */]
 }
 ```
 

@@ -204,14 +204,12 @@ it.each([
 							worst: "up_to_date" as const
 						}
 					];
-		const answers = [savedFilter, effectiveFilter].map(
-			(filter): CannedAnswer => ({
-				...sourceAnswers[0]!,
-				when: { filter },
-				rows: [row],
-				groups: { problem: [group] }
-			})
-		);
+		const answers = [savedFilter, effectiveFilter].map((filter): CannedAnswer => ({
+			...sourceAnswers[0]!,
+			when: { filter },
+			rows: [row],
+			groups: { problem: [group] }
+		}));
 		const base = client();
 		const inventory = base.localizationTargets;
 		if (!inventory) throw new Error("Missing target inventory");

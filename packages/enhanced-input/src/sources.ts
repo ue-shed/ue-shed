@@ -515,15 +515,13 @@ export const resolvePlatformViews = Effect.fn("EnhancedInput.resolvePlatformView
 								`No saved Blueprint package was found for ${inputData}; a native class saves no redirects here.`
 						}
 					: yield* reader.readAsset(resolve(options.projectRoot, file)).pipe(
-							Effect.map(
-								(inspection): RedirectRead => ({
-									status: "read",
-									redirects: platformDataRedirectsFromInspection(
-										inspection,
-										inputData
-									)
-								})
-							),
+							Effect.map((inspection): RedirectRead => ({
+								status: "read",
+								redirects: platformDataRedirectsFromInspection(
+									inspection,
+									inputData
+								)
+							})),
 							Effect.catchTag("AssetReaderError", (error) =>
 								Effect.succeed<RedirectRead>({
 									status: "failed",

@@ -184,13 +184,11 @@ export const makeIndexRegressionFixture = Effect.fn("Test.GameText.indexFixture"
 		) => {
 			others = [
 				...others,
-				...records.map(
-					(item): SavedAssetPackageTextRecord => ({
-						...emptyPackageTextRecord(join(projectRoot, item.path)),
-						...item,
-						path: join(projectRoot, item.path)
-					})
-				)
+				...records.map((item): SavedAssetPackageTextRecord => ({
+					...emptyPackageTextRecord(join(projectRoot, item.path)),
+					...item,
+					path: join(projectRoot, item.path)
+				}))
 			];
 			signature++;
 		},

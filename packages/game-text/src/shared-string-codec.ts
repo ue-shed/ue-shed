@@ -106,7 +106,7 @@ export function* sortPackedStringsByLocaleSteps(
 	snapshotCheck(Number.isInteger(runSize) && runSize > 0, "sort.locale", "Invalid sort run size");
 	const rows = order.slice(),
 		boundaries = [0];
-	for (let start = 0; start < rows.length; ) {
+	for (let start = 0; start < rows.length;) {
 		let end = start,
 			bytes = 0;
 		while (end < rows.length && end - start < Math.min(runSize, 8192)) {

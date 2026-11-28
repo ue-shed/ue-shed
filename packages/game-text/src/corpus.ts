@@ -964,12 +964,10 @@ function extractTextCorpusWith(
 		accumulator.failedPackages = inheritedFailures.length;
 		accumulator.diagnostics.push(...inheritedFailures);
 		accumulator.packageCoverage.push(
-			...inheritedFailures.map(
-				(failure): TextPackageCoverage => ({
-					packageFile: failure.packageFile,
-					status: "failed"
-				})
-			)
+			...inheritedFailures.map((failure): TextPackageCoverage => ({
+				packageFile: failure.packageFile,
+				status: "failed"
+			}))
 		);
 		return reportExtraction("corpus", 0, 0).pipe(
 			Effect.as(
@@ -1016,12 +1014,10 @@ function extractTextCorpusWith(
 							accumulator.failedPackages = inheritedFailures.length;
 							accumulator.diagnostics.push(...inheritedFailures);
 							accumulator.packageCoverage.push(
-								...inheritedFailures.map(
-									(failure): TextPackageCoverage => ({
-										packageFile: failure.packageFile,
-										status: "failed"
-									})
-								)
+								...inheritedFailures.map((failure): TextPackageCoverage => ({
+									packageFile: failure.packageFile,
+									status: "failed"
+								}))
 							);
 							return accumulator;
 						},
@@ -1073,13 +1069,11 @@ function scanTextCorpusFromProjectIndexWith(
 	options: TextCorpusScanOptions
 ): Effect.Effect<TextCorpus, TextCorpusScanError> {
 	const paths = textPackagePathsFromProjectIndex(index);
-	const inheritedFailures = index.failures.map(
-		(failure): TextCorpusDiagnostic => ({
-			code: "package_inspection_failed",
-			message: failure.message,
-			packageFile: relative(options.projectRoot, failure.path)
-		})
-	);
+	const inheritedFailures = index.failures.map((failure): TextCorpusDiagnostic => ({
+		code: "package_inspection_failed",
+		message: failure.message,
+		packageFile: relative(options.projectRoot, failure.path)
+	}));
 	return extractTextCorpusWith(
 		reader,
 		{

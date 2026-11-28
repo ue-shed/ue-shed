@@ -100,11 +100,10 @@ export const ProjectLauncherLive = Layer.effect(
 						executable: process.execPath
 					})
 					.pipe(
-						Effect.map(
-							(result): ProjectLaunchResult =>
-								result.status === "ready"
-									? { mode, status: "launched" }
-									: projectLaunchFailure(result.message)
+						Effect.map((result): ProjectLaunchResult =>
+							result.status === "ready"
+								? { mode, status: "launched" }
+								: projectLaunchFailure(result.message)
 						),
 						Effect.catchTag("Workbench.FixtureProcessError", (error) =>
 							Effect.succeed({

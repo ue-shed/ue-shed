@@ -34,16 +34,15 @@ const MAX_TEXT = 32767;
 /** The engine's bound on one `where`'s expressions. */
 const MAX_NODES = 1024;
 
-const Json: Schema.Codec<JsonValue> = Schema.suspend(
-	(): Schema.Codec<JsonValue> =>
-		Schema.Union([
-			Schema.Null,
-			Schema.Boolean,
-			Schema.Finite,
-			Schema.String,
-			Schema.Array(Json),
-			Schema.Record(Schema.String, Json)
-		])
+const Json: Schema.Codec<JsonValue> = Schema.suspend((): Schema.Codec<JsonValue> =>
+	Schema.Union([
+		Schema.Null,
+		Schema.Boolean,
+		Schema.Finite,
+		Schema.String,
+		Schema.Array(Json),
+		Schema.Record(Schema.String, Json)
+	])
 );
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_TEXT));

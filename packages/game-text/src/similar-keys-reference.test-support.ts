@@ -343,21 +343,17 @@ export function similarKeysCorpus(options: {
 export function similarKeysReferenceLines(corpus: ReturnType<typeof similarKeysCorpus>) {
 	const namespace = "UI";
 	return {
-		olds: corpus.earlier.map(
-			(line): ReferenceLine => ({
-				id: line.key,
-				identity: { namespace, key: line.key },
-				source: line.source,
-				packages: [String(line.package)]
-			})
-		),
-		news: corpus.fresh.map(
-			(line): ReferenceLine => ({
-				id: line.key,
-				identity: { namespace, key: line.key },
-				source: line.source,
-				packages: line.packages.map(String)
-			})
-		)
+		olds: corpus.earlier.map((line): ReferenceLine => ({
+			id: line.key,
+			identity: { namespace, key: line.key },
+			source: line.source,
+			packages: [String(line.package)]
+		})),
+		news: corpus.fresh.map((line): ReferenceLine => ({
+			id: line.key,
+			identity: { namespace, key: line.key },
+			source: line.source,
+			packages: line.packages.map(String)
+		}))
 	};
 }

@@ -397,12 +397,10 @@ describe.skipIf(!executable)("native package record deltas", () => {
 													Stream.fromIterable(
 														[...wanted]
 															.reverse()
-															.map(
-																(path) =>
-																	sorted.find(
-																		(value) =>
-																			value.path === path
-																	)!
+															.map((path) =>
+																sorted.find(
+																	(value) => value.path === path
+																)!
 															)
 													)
 											});

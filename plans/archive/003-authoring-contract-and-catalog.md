@@ -25,7 +25,7 @@
   `pnpm fixture:verify` passes with zero errors.
 - The public saved/live merge service, CLI catalog/parity commands, and Workbench
   authority/divergence states are implemented. `pnpm authoring:parity fixtures/unreal-project
-http://127.0.0.1:30001 --reader target/debug/uasset.exe` reports all 11 tables under both
+  http://127.0.0.1:30001 --reader target/debug/uasset.exe` reports all 11 tables under both
   authorities, zero divergence, and zero semantic fingerprint mismatches.
 - The companion advertises optional authoring, camera, and asset-audit endpoints only while their
   modules are loaded. Game-mode clients no longer receive a false editor-authoring capability.

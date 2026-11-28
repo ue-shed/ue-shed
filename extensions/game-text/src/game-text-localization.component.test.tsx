@@ -167,31 +167,28 @@ describe("Game Text localization", () => {
 				),
 			localizationFocus: (request) =>
 				focus(request).pipe(
-					Effect.map(
-						(result): LocalizationFocusResult =>
-							result.status === "found"
-								? {
-										...result,
-										focus: {
-											...result.focus,
-											translations:
-												result.focus.translations.map<LocalizationTranslation>(
-													(mark) =>
-														mark.culture === "de"
-															? {
-																	...mark,
-																	state: "unknown",
-																	unknownReasons: [
-																		"missing_archive"
-																	],
-																	gameTranslation: null,
-																	gameTextKind: "unavailable"
-																}
-															: mark
-												)
-										}
+					Effect.map((result): LocalizationFocusResult =>
+						result.status === "found"
+							? {
+									...result,
+									focus: {
+										...result.focus,
+										translations:
+											result.focus.translations.map<LocalizationTranslation>(
+												(mark) =>
+													mark.culture === "de"
+														? {
+																...mark,
+																state: "unknown",
+																unknownReasons: ["missing_archive"],
+																gameTranslation: null,
+																gameTextKind: "unavailable"
+															}
+														: mark
+											)
 									}
-								: result
+								}
+							: result
 					)
 				)
 		};
@@ -494,45 +491,41 @@ describe("Game Text localization", () => {
 		const original = api.localizationFocus;
 		const focus = vi.fn((request: Parameters<typeof original>[0]) =>
 			original(request).pipe(
-				Effect.map(
-					(result): LocalizationFocusResult =>
-						result.status === "found"
-							? {
-									...result,
-									focus: {
-										...result.focus,
-										translations:
-											result.focus.translations.map<LocalizationTranslation>(
-												(mark) => {
-													if (mark.culture !== "de") return mark;
-													const offset = request.poContextOffset ?? 0;
-													return {
-														...mark,
-														translatorComments: Array.from(
-															{ length: 57 },
-															(_, index) => "Comment " + index
-														).slice(offset, offset + 50),
-														flags: Array.from(
-															{ length: 53 },
-															(_, index) => "flag-" + index
-														).slice(offset, offset + 50),
-														remainingComments: Math.max(
-															0,
-															57 - offset - 50
-														),
-														remainingFlags: Math.max(
-															0,
-															53 - offset - 50
-														),
-														...(offset === 0
-															? { nextContextOffset: 50 }
-															: undefined)
-													};
-												}
-											)
-									}
+				Effect.map((result): LocalizationFocusResult =>
+					result.status === "found"
+						? {
+								...result,
+								focus: {
+									...result.focus,
+									translations:
+										result.focus.translations.map<LocalizationTranslation>(
+											(mark) => {
+												if (mark.culture !== "de") return mark;
+												const offset = request.poContextOffset ?? 0;
+												return {
+													...mark,
+													translatorComments: Array.from(
+														{ length: 57 },
+														(_, index) => "Comment " + index
+													).slice(offset, offset + 50),
+													flags: Array.from(
+														{ length: 53 },
+														(_, index) => "flag-" + index
+													).slice(offset, offset + 50),
+													remainingComments: Math.max(
+														0,
+														57 - offset - 50
+													),
+													remainingFlags: Math.max(0, 53 - offset - 50),
+													...(offset === 0
+														? { nextContextOffset: 50 }
+														: undefined)
+												};
+											}
+										)
 								}
-							: result
+							}
+						: result
 				)
 			)
 		);

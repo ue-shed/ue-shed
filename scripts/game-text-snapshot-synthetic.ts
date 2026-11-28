@@ -112,7 +112,7 @@ export async function syntheticScaleSnapshot(
 				bytesPerString: width
 			};
 			const starts: number[] = [];
-			for (let start = 0; start < count; ) {
+			for (let start = 0; start < count;) {
 				let end = Math.min(
 					count,
 					start + Math.max(1, Math.floor((targetBytes - 8) / (width + 4)))

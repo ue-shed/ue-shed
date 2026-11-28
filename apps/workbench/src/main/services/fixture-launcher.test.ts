@@ -335,9 +335,8 @@ it.effect("launch spawns once and waits across poll ticks for readiness", () =>
 		const healthLayer = makeFixtureHealthTestLayer({
 			check: () =>
 				Ref.updateAndGet(checks, (count) => count + 1).pipe(
-					Effect.map(
-						(count): FixtureHealthResult =>
-							count >= 3 ? { status: "ready" } : { status: "not_running" }
+					Effect.map((count): FixtureHealthResult =>
+						count >= 3 ? { status: "ready" } : { status: "not_running" }
 					)
 				)
 		});
@@ -458,9 +457,8 @@ it.effect("concurrent launches for the same mode share one spawn", () =>
 		const healthLayer = makeFixtureHealthTestLayer({
 			check: () =>
 				Ref.get(launchedFlag).pipe(
-					Effect.map(
-						(flag): FixtureHealthResult =>
-							flag ? { status: "ready" } : { status: "not_running" }
+					Effect.map((flag): FixtureHealthResult =>
+						flag ? { status: "ready" } : { status: "not_running" }
 					)
 				)
 		});
@@ -505,9 +503,8 @@ it.effect("a failed launch does not stay cached and a later call retries", () =>
 		const healthLayer = makeFixtureHealthTestLayer({
 			check: () =>
 				Ref.get(launches).pipe(
-					Effect.map(
-						(count): FixtureHealthResult =>
-							count >= 2 ? { status: "ready" } : { status: "not_running" }
+					Effect.map((count): FixtureHealthResult =>
+						count >= 2 ? { status: "ready" } : { status: "not_running" }
 					)
 				)
 		});

@@ -30,15 +30,8 @@ p {
 h2 {
 	margin-top: 7px;
 	font-family:
-		"Inter",
-		"Inter Variable",
-		"Segoe UI Variable Text",
-		"Segoe UI",
-		system-ui,
-		-apple-system,
-		"Helvetica Neue",
-		Arial,
-		sans-serif;
+		"Inter", "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+		"Helvetica Neue", Arial, sans-serif;
 	font-size: 20px;
 	font-weight: 500;
 }

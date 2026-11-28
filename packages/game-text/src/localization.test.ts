@@ -104,22 +104,20 @@ function mixedCorpus(
 					row_count: 1,
 					rows: [{ name: "Greeting", properties: [property] }]
 				};
-	const inspections = [table, saved].map(
-		(asset): SavedAssetInspection => ({
-			schema_version: 8,
-			status: "ok",
-			path: `Content/Text/${asset.kind === "StringTable" ? "Table" : "Base"}.uasset`,
-			package: {
-				name: asset.object_path.split(".")[0] ?? "",
-				version: { legacy_file: -9, legacy_ue3: 0, ue4: 522, ue5: 1018, licensee: 0 },
-				package_flags: 0,
-				summary_size: 1,
-				total_header_size: 1
-			},
-			assets: [asset],
-			decode_errors: []
-		})
-	);
+	const inspections = [table, saved].map((asset): SavedAssetInspection => ({
+		schema_version: 8,
+		status: "ok",
+		path: `Content/Text/${asset.kind === "StringTable" ? "Table" : "Base"}.uasset`,
+		package: {
+			name: asset.object_path.split(".")[0] ?? "",
+			version: { legacy_file: -9, legacy_ue3: 0, ue4: 522, ue5: 1018, licensee: 0 },
+			package_flags: 0,
+			summary_size: 1,
+			total_header_size: 1
+		},
+		assets: [asset],
+		decode_errors: []
+	}));
 	return buildTextCorpus(
 		(reverse ? inspections.reverse() : inspections).map((inspection) => ({
 			status: "inspected",

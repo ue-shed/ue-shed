@@ -107,15 +107,13 @@ class Tallies {
 					right.count - left.count ||
 					(left.label < right.label ? -1 : left.label > right.label ? 1 : 0)
 			);
-		const entries = sorted.slice(offset, offset + max).map(
-			(tally): TextGroup => ({
-				key: tally.key,
-				label: tally.label,
-				count: tally.count,
-				needWork: tally.needWork,
-				worst: TextProblem.literals[tally.worst] ?? "up_to_date"
-			})
-		);
+		const entries = sorted.slice(offset, offset + max).map((tally): TextGroup => ({
+			key: tally.key,
+			label: tally.label,
+			count: tally.count,
+			needWork: tally.needWork,
+			worst: TextProblem.literals[tally.worst] ?? "up_to_date"
+		}));
 		return { entries, more: Math.max(0, sorted.length - offset - entries.length) };
 	}
 }

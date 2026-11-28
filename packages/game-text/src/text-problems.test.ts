@@ -102,13 +102,10 @@ describe("text problems", () => {
 			more: 0
 		});
 		// Past the first page of 200, an offset lists the next groups.
-		const many = Array.from(
-			{ length: 205 },
-			(_, index): TextFacts => ({
-				...facts,
-				sources: [`Text ${String(index).padStart(3, "0")}`]
-			})
-		);
+		const many = Array.from({ length: 205 }, (_, index): TextFacts => ({
+			...facts,
+			sources: [`Text ${String(index).padStart(3, "0")}`]
+		}));
 		const first = textGroups(many, "source");
 		expect(first.entries).toHaveLength(200);
 		expect(first.more).toBe(5);

@@ -141,7 +141,7 @@ function expandDomain(packed: PackedStrings) {
 		offsets: number[] = [0],
 		count = packed.offsets.length - 1;
 	let size = 0;
-	for (let start = 0; start < count; ) {
+	for (let start = 0; start < count;) {
 		let end = start + 1;
 		while (
 			end < count &&

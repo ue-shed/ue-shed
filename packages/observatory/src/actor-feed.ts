@@ -238,7 +238,8 @@ function acquireActorFeedResource(
 			socket.on("error", () => {
 				transportErrors += 1;
 			});
-			socket.on("data", (chunk) => {
+			// No encoding is ever set on this socket, so Node delivers every chunk as a Buffer.
+			socket.on("data", (chunk: Buffer) => {
 				bytesReceived += chunk.byteLength;
 				const decoded = decoder.push(chunk);
 				malformedPackets += decoded.malformed;
@@ -600,10 +601,10 @@ const runLiveAttempt = Effect.fn("ActorObservation.runLiveAttempt")(function* (a
 		| { readonly _tag: "writers_lost"; readonly connection: number };
 	const deliveries: Stream.Stream<Delivery> = Stream.merge(
 		Stream.map(args.feed.packets, (packet): Delivery => ({ _tag: "packet", packet })),
-		Stream.map(
-			args.feed.writersLost,
-			({ connection }): Delivery => ({ _tag: "writers_lost", connection })
-		)
+		Stream.map(args.feed.writersLost, ({ connection }): Delivery => ({
+			_tag: "writers_lost",
+			connection
+		}))
 	);
 	yield* Stream.runForEachWhile(deliveries, (delivery) =>
 		Effect.gen(function* () {

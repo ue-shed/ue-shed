@@ -28,7 +28,9 @@ export const TextCorpusDiagnosticSummary = Schema.Struct({
 });
 export type TextCorpusDiagnosticSummary = typeof TextCorpusDiagnosticSummary.Type;
 type DiagnosticCounts = {
-	-readonly [K in keyof TextCorpusDiagnosticSummary["diagnosticCounts"]]: TextCorpusDiagnosticSummary["diagnosticCounts"][K];
+	-readonly [
+		K in keyof TextCorpusDiagnosticSummary["diagnosticCounts"]
+	]: TextCorpusDiagnosticSummary["diagnosticCounts"][K];
 };
 
 /**

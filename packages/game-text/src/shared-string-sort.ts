@@ -38,7 +38,7 @@ class RunWriter {
 		this.handle = openSync(path, "wx");
 	}
 	bytes(bytes: Uint8Array) {
-		for (let start = 0; start < bytes.length; ) {
+		for (let start = 0; start < bytes.length;) {
 			const count = Math.min(bytes.length - start, this.buffer.length - this.position);
 			this.buffer.set(bytes.subarray(start, start + count), this.position);
 			this.position += count;
@@ -52,7 +52,7 @@ class RunWriter {
 		this.position += 4;
 	}
 	private flush() {
-		for (let start = 0; start < this.position; ) {
+		for (let start = 0; start < this.position;) {
 			const count = writeSync(this.handle, this.buffer, start, this.position - start);
 			snapshotCheck(count > 0, "sort", "Short temporary write");
 			start += count;
@@ -96,7 +96,7 @@ class RunReader {
 	bytes(length: number) {
 		snapshotCheck(length <= 1024 * 1024, "sort", "Temporary key exceeds cap");
 		const result = Buffer.allocUnsafe(length);
-		for (let start = 0; start < length; ) {
+		for (let start = 0; start < length;) {
 			if (this.position === this.end)
 				snapshotCheck(this.fill(), "sort", "Truncated temporary key");
 			const count = Math.min(length - start, this.end - this.position);

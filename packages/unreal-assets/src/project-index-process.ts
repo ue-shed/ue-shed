@@ -774,16 +774,14 @@ const withoutFields = (
 		return Effect.fail(incompatible);
 	const { fields: _fields, ...whole } = request;
 	return collect(whole).pipe(
-		Effect.map(
-			(page): ProjectIndexPage => ({
-				generation: page.generation,
-				items: page.items.map((item) =>
-					item.kind === "header" ? projectProjectIndexHeader(item, request) : item
-				),
-				projectId: page.projectId,
-				...(page.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
-			})
-		)
+		Effect.map((page): ProjectIndexPage => ({
+			generation: page.generation,
+			items: page.items.map((item) =>
+				item.kind === "header" ? projectProjectIndexHeader(item, request) : item
+			),
+			projectId: page.projectId,
+			...(page.nextCursor === undefined ? undefined : { nextCursor: page.nextCursor })
+		}))
 	);
 };
 

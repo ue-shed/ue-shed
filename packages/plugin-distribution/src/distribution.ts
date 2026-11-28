@@ -144,9 +144,8 @@ function validateRequestedManifest(
 			? { unrealVersion: artifact.unrealVersion }
 			: undefined)
 	}).pipe(
-		Effect.mapError(
-			(error): PluginDistributionError =>
-				mapManifestError(error, request.releaseVersion, request.unrealVersion)
+		Effect.mapError((error): PluginDistributionError =>
+			mapManifestError(error, request.releaseVersion, request.unrealVersion)
 		),
 		Effect.flatMap(
 			(validated): Effect.Effect<PluginBundleManifest, PluginDistributionError> => {

@@ -147,9 +147,11 @@ export function ActorExplorer(props: {
 			{ kind: "group", key: `group:${group.classPath}`, group },
 			...(collapsedClasses().has(group.classPath)
 				? []
-				: group.items.map(
-						(item): Row => ({ kind: "actor", key: `actor:${item.key}`, item })
-					))
+				: group.items.map((item): Row => ({
+						kind: "actor",
+						key: `actor:${item.key}`,
+						item
+					})))
 		])
 	);
 	const virtualizer = createVirtualizer<HTMLDivElement, HTMLLIElement>({

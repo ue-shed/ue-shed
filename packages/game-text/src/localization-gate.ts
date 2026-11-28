@@ -426,20 +426,18 @@ export function localizationGateComparison(input: {
 		gathered_source: counts?.gatheredSource ?? 0,
 		partial_read: counts?.partialRead ?? 0
 	} satisfies Record<LocalizationGateCheck, number>;
-	const items = (findings?.rows ?? []).map(
-		(finding): LocalizationGateItem => ({
-			check: finding.check,
-			severity: failing.has(finding.check) ? "fail" : "warn",
-			namespace: finding.namespace ?? null,
-			key: finding.key ?? null,
-			source:
-				finding.source.length > MAX_SOURCE
-					? finding.source.slice(0, MAX_SOURCE - 1) + "…"
-					: finding.source,
-			file: finding.path,
-			guidance: comparisonGuidance(finding)
-		})
-	);
+	const items = (findings?.rows ?? []).map((finding): LocalizationGateItem => ({
+		check: finding.check,
+		severity: failing.has(finding.check) ? "fail" : "warn",
+		namespace: finding.namespace ?? null,
+		key: finding.key ?? null,
+		source:
+			finding.source.length > MAX_SOURCE
+				? finding.source.slice(0, MAX_SOURCE - 1) + "…"
+				: finding.source,
+		file: finding.path,
+		guidance: comparisonGuidance(finding)
+	}));
 	const order = (item: LocalizationGateItem) =>
 		(item.severity === "fail" ? 0 : LocalizationGateCheck.literals.length) +
 		LocalizationGateCheck.literals.indexOf(item.check);

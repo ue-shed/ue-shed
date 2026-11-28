@@ -65,20 +65,16 @@ function outcomesFromScan(
 	projectRoot: string
 ): EnhancedInputPackageOutcome[] {
 	return [
-		...scan.assets.filter(isFullScanEntry).map(
-			(entry): EnhancedInputPackageOutcome => ({
-				status: "inspected",
-				packageFile: relative(projectRoot, entry.inspection.path),
-				inspection: entry.inspection
-			})
-		),
-		...scan.failures.map(
-			(failure): EnhancedInputPackageOutcome => ({
-				status: "failed",
-				packageFile: relative(projectRoot, failure.path),
-				message: failure.message
-			})
-		)
+		...scan.assets.filter(isFullScanEntry).map((entry): EnhancedInputPackageOutcome => ({
+			status: "inspected",
+			packageFile: relative(projectRoot, entry.inspection.path),
+			inspection: entry.inspection
+		})),
+		...scan.failures.map((failure): EnhancedInputPackageOutcome => ({
+			status: "failed",
+			packageFile: relative(projectRoot, failure.path),
+			message: failure.message
+		}))
 	];
 }
 
@@ -125,13 +121,11 @@ export const scanEnhancedInputFromProjectIndex = Effect.fn(
 			.pipe(Effect.mapError(enhancedInputScanFailure))
 	);
 	const outcomes = [
-		...index.failures.map(
-			(failure): EnhancedInputPackageOutcome => ({
-				status: "failed",
-				packageFile: relative(options.projectRoot, failure.path),
-				message: failure.message
-			})
-		),
+		...index.failures.map((failure): EnhancedInputPackageOutcome => ({
+			status: "failed",
+			packageFile: relative(options.projectRoot, failure.path),
+			message: failure.message
+		})),
 		...scans.flatMap((scan) => outcomesFromScan(scan, options.projectRoot))
 	];
 	return buildEnhancedInputReport(outcomes, {

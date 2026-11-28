@@ -163,7 +163,7 @@ Three sources, each separately usable:
 
 - **Platform data redirects.** `UEnhancedInputPlatformSettings` is a per-object config class; its
   object for a platform reads `[EnhancedInputPlatformSettings_<Platform>
-EnhancedInputPlatformSettings] InputData` from that platform's `Input` hierarchy.
+  EnhancedInputPlatformSettings] InputData` from that platform's `Input` hierarchy.
   `resolvePlatformViews` reads it through Config Explorer, finds each listed Blueprint class's package
   in one header scan, and reads `MappingContextRedirects` from its class default object
   (`platformDataRedirectsFromInspection`). Each class costs one package decode. A native platform
@@ -175,7 +175,7 @@ EnhancedInputPlatformSettings] InputData` from that platform's `Input` hierarchy
   device set offers. Device sets are host input: `defaultInputDeviceSets` (keyboard with mouse, and
   gamepad) is a starting point a host can replace with an `InputDeviceSetsDocument`
   (`{ "schemaVersion": 1, "kind": "enhanced_input_device_sets", "sets": [{ "id", "label",
-"devices": ["keyboard" | "mouse" | "gamepad"] }] }`).
+  "devices": ["keyboard" | "mouse" | "gamepad"] }] }`).
 
 `platformContextPaths` and `redirectCoActivationSets` apply a platform's redirects to the atlas and
 to co-activation sets.

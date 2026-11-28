@@ -133,13 +133,11 @@ export const adaptWasmSequenceResult = Effect.fn("Sequencer.adaptWasmResult")(fu
 				assetPath: path,
 				sequence,
 				// Native scan_failure_code prefixes these codes; emit_diagnostic uses warning.
-				diagnostics: read.diagnostics.map(
-					(diagnostic): BlueprintGraphDiagnostic => ({
-						code: diagnosticCode(diagnostic.code),
-						message: diagnostic.message,
-						severity: "warning"
-					})
-				),
+				diagnostics: read.diagnostics.map((diagnostic): BlueprintGraphDiagnostic => ({
+					code: diagnosticCode(diagnostic.code),
+					message: diagnostic.message,
+					severity: "warning"
+				})),
 				outcome: read.status === "complete" ? "complete" : "partial",
 				status: "ready"
 			};

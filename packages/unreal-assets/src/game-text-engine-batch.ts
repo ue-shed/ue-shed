@@ -48,7 +48,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 /** WTF-8 as UTF-16 code units, keeping lone surrogates, which `TextDecoder` would replace. */
 function decodeWtf8(bytes: Uint8Array): string {
 	const units: number[] = [];
-	for (let at = 0; at < bytes.length; ) {
+	for (let at = 0; at < bytes.length;) {
 		const lead = bytes[at]!;
 		let point: number;
 		if (lead < 0x80) {

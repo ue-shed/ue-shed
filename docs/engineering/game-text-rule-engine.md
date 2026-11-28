@@ -135,12 +135,8 @@ The engine owns the v4 document: it is defined in Rust (`crates/game-text-index/
 ```jsonc
 {
 	"schemaVersion": 4,
-	"roles": [
-		/* TextRole, unchanged */
-	],
-	"rules": [
-		/* Rule */
-	]
+	"roles": [/* TextRole, unchanged */],
+	"rules": [/* Rule */]
 }
 ```
 

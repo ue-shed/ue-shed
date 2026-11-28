@@ -33,11 +33,11 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@deck.gl/core": "9.3.11",
-		"@deck.gl/layers": "9.3.11",
+		"@deck.gl/core": "9.4.2",
+		"@deck.gl/layers": "9.4.2",
 		"@solidjs/web": "catalog:",
 		"@stylexjs/stylex": "catalog:",
-		"@tanstack/virtual-core": "3.17.8",
+		"@tanstack/virtual-core": "3.19.13",
 		"@ue-shed/protocol": "workspace:*",
 		"@ue-shed/ui-theme": "workspace:*",
 		"effect": "catalog:",

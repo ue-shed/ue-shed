@@ -264,7 +264,7 @@ Phase 3).
   changed on the way (no culture sets, keyboard or saved views; history waits for a baseline
   store).
 - The website's Game Text guide is rewritten around the same workflow, with a `loc status
---filter --group` command checked against the fixture. The `site-saved` journey's Game Text
+  --filter --group` command checked against the fixture. The `site-saved` journey's Game Text
   chapter had gone stale (Game Text now scans on request, and the "Showing 32 of 32" text is
   gone); it now scans, opens Translation work and checks a culture strip. `site:media` exported
   all six chapters from one passing recording and `site:media --check` verifies them. `site:check`

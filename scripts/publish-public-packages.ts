@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { createHash, type BinaryLike } from "node:crypto";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,7 +62,7 @@ function parseJson(value: string): JsonValue | undefined {
 	}
 }
 
-export function sha512Integrity(bytes: BinaryLike) {
+export function sha512Integrity(bytes: string | NodeJS.ArrayBufferView) {
 	return `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
 }
 

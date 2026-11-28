@@ -46,7 +46,7 @@ export function decodeWtf8(bytes: Uint8Array): string {
 	const chunks: string[] = [];
 	let units: number[] = [],
 		previousLead = false;
-	for (let i = 0; i < bytes.length; ) {
+	for (let i = 0; i < bytes.length;) {
 		const first = bytes[i++]!;
 		let point: number, count: number, minimum: number;
 		if (first < 0x80) {

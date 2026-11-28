@@ -41,7 +41,7 @@ Workbench.
 2. Correlate every response: Apply operation ID, Save request ID, exact affected table/package sets,
    returned snapshots, and fingerprints. Preserve commands on any mismatch.
 3. Change the C++ operation cache from `operationId -> result` to `operationId -> canonical request
-digest + result`. Return cached results only for the same request and reject ID collisions.
+   digest + result`. Return cached results only for the same request and reject ID collisions.
 4. Persist a first-class pending/indeterminate Apply before dispatch. Block new Apply while it exists.
    Reconciliation must query operation lookup, compare current/returned fingerprints, and atomically
    rebase or restore the session; never retry mutation automatically.

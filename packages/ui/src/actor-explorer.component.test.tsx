@@ -9,6 +9,8 @@ import type { ActorExplorerFilters, ActorExplorerItem } from "./actor-explorer-c
 beforeEach(() => {
 	vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
 	vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
+	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+	vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
 });
 afterEach(() => {
 	cleanup();

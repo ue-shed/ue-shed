@@ -539,7 +539,7 @@ export function localizationColumnsBuilder(
 			for (const table of Object.values(tables)) descriptors.push(...table.finish());
 			// Identity blocks remain within the accounted dictionary budget; authored text spills.
 			const starts: number[] = [];
-			for (let start = 0; start < identityStrings.length; ) {
+			for (let start = 0; start < identityStrings.length;) {
 				let end = start,
 					bytes = 8;
 				while (end < identityStrings.length) {

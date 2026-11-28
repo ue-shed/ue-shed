@@ -804,7 +804,8 @@ export function CameraWorkspace(props: {
 															(item) =>
 																item.id ===
 																state.panel?.activeCameraId
-														)?.visibility)?.[list] ?? []
+														)?.visibility
+												)?.[list] ?? []
 											}
 										>
 											{(entry) => (

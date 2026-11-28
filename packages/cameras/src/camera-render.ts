@@ -488,9 +488,8 @@ export function makeCameraRenderer(
 				? (["GetCameraRenderCapabilitiesV2", CameraRenderCapabilitiesV2] as const)
 				: (["GetCameraRenderCapabilities", CameraRenderCapabilitiesV1] as const);
 		return yield* call("capabilities", "none", functionName, {}).pipe(
-			Effect.flatMap(
-				(input): Effect.Effect<CameraRenderCapabilities, Schema.SchemaError> =>
-					decode(schema, input)
+			Effect.flatMap((input): Effect.Effect<CameraRenderCapabilities, Schema.SchemaError> =>
+				decode(schema, input)
 			),
 			Effect.mapError((cause) => renderError("capabilities", "none", cause))
 		);

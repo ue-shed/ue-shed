@@ -115,7 +115,7 @@ function parseOptions() {
 	const positional: string[] = [];
 	const flags: Record<string, string | undefined> = {};
 	let verifyOnly = false;
-	for (let index = 0; index < args.length; ) {
+	for (let index = 0; index < args.length;) {
 		const argument = args[index];
 		if (argument === "--verify-only") {
 			verifyOnly = true;

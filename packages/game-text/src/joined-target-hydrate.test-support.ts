@@ -159,7 +159,7 @@ export const hydrateJoinedTarget = Effect.fn("JoinedTarget.page")(function* (
 		const sorted = [...new Set(rows)].sort((a, b) => a - b),
 			byRow = new Map<number, EvidenceEntry>();
 		let format = "";
-		for (let index = 0; index < sorted.length; ) {
+		for (let index = 0; index < sorted.length;) {
 			const first = sorted[index]!;
 			let last = index;
 			while (

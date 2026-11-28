@@ -207,7 +207,7 @@ function parsePattern(text: string, culture: CultureCode, depth: number): Unreal
 		};
 	let previousArgument: string | null = null;
 	let compilationFailed = false;
-	for (let i = 0; i < text.length; ) {
+	for (let i = 0; i < text.length;) {
 		if (text[i] === "`" && "`{}|".includes(text[i + 1] ?? "\u0000")) {
 			i += 2;
 			previousArgument = null;

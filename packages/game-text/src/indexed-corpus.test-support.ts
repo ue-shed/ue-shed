@@ -170,13 +170,11 @@ export const withIndexedCorpus = <A, E>(
 			);
 			// Packages carry project-relative paths, as the project reader reports them.
 			const records = [
-				...[...packages].map(
-					([path, occurrences]): SavedAssetPackageTextRecord => ({
-						...emptyPackageTextRecord(path),
-						occurrences,
-						...(partial.has(path) ? { status: "partial" as const } : undefined)
-					})
-				),
+				...[...packages].map(([path, occurrences]): SavedAssetPackageTextRecord => ({
+					...emptyPackageTextRecord(path),
+					occurrences,
+					...(partial.has(path) ? { status: "partial" as const } : undefined)
+				})),
 				...(input.records ?? [])
 			];
 			const gatherable = {

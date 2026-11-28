@@ -349,17 +349,15 @@ export function localizationCarryChanges(
 		const source = sources.get(JSON.stringify([item.to.namespace, item.to.key]));
 		return source === undefined
 			? []
-			: item.translations.map(
-					(translation): LocalizationChange => ({
-						target: after.target,
-						culture: translation.culture,
-						namespace: item.to.namespace,
-						key: item.to.key,
-						source,
-						previousTranslation: null,
-						translation: translation.translation
-					})
-				);
+			: item.translations.map((translation): LocalizationChange => ({
+					target: after.target,
+					culture: translation.culture,
+					namespace: item.to.namespace,
+					key: item.to.key,
+					source,
+					previousTranslation: null,
+					translation: translation.translation
+				}));
 	});
 	return { changes, keys: carried.length, textChanged: pairs.length - carried.length, ambiguous };
 }

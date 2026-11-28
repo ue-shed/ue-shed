@@ -1003,34 +1003,32 @@ export function makeShedAuthoringTestLayer(
  */
 export const AuthoringClientLive = Layer.effect(
 	AuthoringClient,
-	Effect.map(
-		ShedAuthoring,
-		(authoring): AuthoringClientApi =>
-			AuthoringClient.of({
-				applySession: authoring.applySession,
-				beginSession: authoring.beginSession,
-				chooseTable: authoring.chooseTable,
-				discardSession: authoring.discardSession,
-				editSession: authoring.editSession,
-				getCatalogProgress:
-					authoring.catalogProgress ??
-					Effect.sync(() => ({
-						cacheHits: 0,
-						phase: "idle" as const,
-						processedAssets: 0,
-						tablesFound: 0,
-						totalAssets: 0
-					})),
-				listSessions: authoring.listSessions,
-				loadConfiguredCatalog: authoring.configuredCatalog,
-				loadConfiguredTable: authoring.configuredTable,
-				openCatalogTable: authoring.openCatalogTable,
-				openSession: authoring.openSession,
-				reconcileSession: authoring.reconcileSession,
-				redoSession: authoring.redoSession,
-				reviewSession: authoring.reviewSession,
-				saveSession: authoring.saveSession,
-				undoSession: authoring.undoSession
-			})
+	Effect.map(ShedAuthoring, (authoring): AuthoringClientApi =>
+		AuthoringClient.of({
+			applySession: authoring.applySession,
+			beginSession: authoring.beginSession,
+			chooseTable: authoring.chooseTable,
+			discardSession: authoring.discardSession,
+			editSession: authoring.editSession,
+			getCatalogProgress:
+				authoring.catalogProgress ??
+				Effect.sync(() => ({
+					cacheHits: 0,
+					phase: "idle" as const,
+					processedAssets: 0,
+					tablesFound: 0,
+					totalAssets: 0
+				})),
+			listSessions: authoring.listSessions,
+			loadConfiguredCatalog: authoring.configuredCatalog,
+			loadConfiguredTable: authoring.configuredTable,
+			openCatalogTable: authoring.openCatalogTable,
+			openSession: authoring.openSession,
+			reconcileSession: authoring.reconcileSession,
+			redoSession: authoring.redoSession,
+			reviewSession: authoring.reviewSession,
+			saveSession: authoring.saveSession,
+			undoSession: authoring.undoSession
+		})
 	)
 );

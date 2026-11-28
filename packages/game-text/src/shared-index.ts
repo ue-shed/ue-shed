@@ -1706,25 +1706,24 @@ async function writeLayer(
 		kind: "bytes",
 		load: async () => new TextEncoder().encode(JSON.stringify(record))
 	});
-	const encoded = columns.map(
-		(column): SnapshotSourceColumn =>
-			!stringColumns[column.name]
-				? column
-				: {
-						...column,
-						load: async () => {
-							const ids = await column.load(),
-								output = new Uint32Array(ids.length);
-							let previous = 0;
-							for (let row = 0; row < ids.length; row++) {
-								const id = ids[row]!,
-									delta = (id - previous) | 0;
-								output[row] = ((delta << 1) ^ (delta >> 31)) >>> 0;
-								previous = id;
-							}
-							return output;
+	const encoded = columns.map((column): SnapshotSourceColumn =>
+		!stringColumns[column.name]
+			? column
+			: {
+					...column,
+					load: async () => {
+						const ids = await column.load(),
+							output = new Uint32Array(ids.length);
+						let previous = 0;
+						for (let row = 0; row < ids.length; row++) {
+							const id = ids[row]!,
+								delta = (id - previous) | 0;
+							output[row] = ((delta << 1) ^ (delta >> 31)) >>> 0;
+							previous = id;
 						}
+						return output;
 					}
+				}
 	);
 	const result = await writeSnapshotFile(join(directory, file), { columns: encoded }, 1);
 	files.timings.layerEncodeMs += performance.now() - encodeStarted;

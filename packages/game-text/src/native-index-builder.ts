@@ -393,7 +393,7 @@ const makeWriter = Effect.fn("NativeIndexBuilder.writer")(function* (
 		),
 		intern: Effect.fn("NativeIndexBuilder.intern")(function* (domain, values) {
 			const ids = new Uint32Array(values.length);
-			for (let start = 0; start < values.length; ) {
+			for (let start = 0; start < values.length;) {
 				const chunks: Uint8Array[] = [];
 				let bytes = 0,
 					end = start;

@@ -25,7 +25,7 @@ class Spool {
 	}
 	append(line: string) {
 		const bytes = Buffer.from(line + "\n");
-		for (let offset = 0; offset < bytes.length; ) {
+		for (let offset = 0; offset < bytes.length;) {
 			const size = Math.min(bytes.length - offset, this.buffer.length - this.position);
 			this.buffer.set(bytes.subarray(offset, offset + size), this.position);
 			offset += size;
@@ -34,7 +34,7 @@ class Spool {
 		}
 	}
 	private flush() {
-		for (let offset = 0; offset < this.position; )
+		for (let offset = 0; offset < this.position;)
 			offset += writeSync(this.handle, this.buffer, offset, this.position - offset);
 		this.position = 0;
 	}

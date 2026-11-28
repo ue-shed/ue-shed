@@ -15,7 +15,7 @@ export function telemetrySdkLayer(options: RuntimeObservabilityOptions, mode: Te
 	return NodeSdk.layer(() => ({
 		logRecordProcessor:
 			mode === "console"
-				? new SimpleLogRecordProcessor(new ConsoleLogRecordExporter())
+				? new SimpleLogRecordProcessor({ exporter: new ConsoleLogRecordExporter() })
 				: undefined,
 		metricReader:
 			mode === "console"

@@ -12,5 +12,8 @@ beforeEach(() => {
 		return 600;
 	});
 	vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(800);
+	// The virtualizer sizes its scroll viewport from the client box.
+	vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+	vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
 });
 afterEach(() => vi.restoreAllMocks());

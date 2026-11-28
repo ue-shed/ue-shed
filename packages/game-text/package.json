@@ -68,7 +68,7 @@
 		"@ue-shed/protocol": "workspace:0.34.1",
 		"@ue-shed/unreal-assets": "workspace:0.34.1",
 		"@ue-shed/unreal-connection": "workspace:0.34.1",
-		"linebreak": "2.0.0"
+		"linebreak": "1.1.0"
 	},
 	"devDependencies": {
 		"effect": "catalog:"

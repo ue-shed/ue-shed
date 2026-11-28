@@ -21,8 +21,8 @@
 		"typecheck": "tsc --noEmit"
 	},
 	"dependencies": {
-		"@deck.gl/core": "9.3.11",
-		"@deck.gl/layers": "9.3.11",
+		"@deck.gl/core": "9.4.2",
+		"@deck.gl/layers": "9.4.2",
 		"@solidjs/web": "catalog:",
 		"@stylexjs/stylex": "catalog:",
 		"@ue-shed/cameras": "workspace:*",

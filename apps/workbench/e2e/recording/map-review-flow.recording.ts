@@ -28,12 +28,16 @@ function message(cause: unknown): string {
 	return cause instanceof Error ? (cause.stack ?? cause.message) : String(cause);
 }
 
+const actionAnnotations = {
+	cursor: "none",
+	duration: 700,
+	position: "top-right",
+	style: { title: "font-size: 18px" }
+} as const;
+
 async function startScreencast(page: Page, path: string): Promise<void> {
-	await page.screencast.start({
-		annotate: { duration: 700, fontSize: 18, position: "top-right" },
-		path,
-		size: recordingSize
-	});
+	await page.screencast.start({ path, size: recordingSize });
+	await page.screencast.showActions(actionAnnotations);
 }
 
 async function concatenateVideos(

@@ -238,7 +238,8 @@ function acquireActorFeedResource(
 			socket.on("error", () => {
 				transportErrors += 1;
 			});
-			socket.on("data", (chunk) => {
+			// No encoding is ever set on this socket, so Node delivers every chunk as a Buffer.
+			socket.on("data", (chunk: Buffer) => {
 				bytesReceived += chunk.byteLength;
 				const decoded = decoder.push(chunk);
 				malformedPackets += decoded.malformed;

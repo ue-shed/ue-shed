@@ -1,4 +1,4 @@
-import { createHash, type BinaryLike } from "node:crypto";
+import { createHash } from "node:crypto";
 import { cp, copyFile, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import assert from "node:assert/strict";
@@ -55,7 +55,7 @@ function run(command: string, args: readonly string[], cwd: string, options: Run
 	return result.stdout.trim();
 }
 
-function sha256(bytes: BinaryLike) {
+function sha256(bytes: string | NodeJS.ArrayBufferView) {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 

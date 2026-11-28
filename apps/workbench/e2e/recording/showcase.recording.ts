@@ -179,10 +179,12 @@ test(`records the ${journey} Workbench journey`, async ({
 				height: streamedSize.height & ~1,
 				width: streamedSize.width & ~1
 			};
-			await page!.screencast.start({
-				annotate: { duration: 700, fontSize: 18, position: "top-right" },
-				path: testInfo.outputPath("demo.webm"),
-				size
+			await page!.screencast.start({ path: testInfo.outputPath("demo.webm"), size });
+			await page!.screencast.showActions({
+				cursor: "none",
+				duration: 700,
+				position: "top-right",
+				style: { title: "font-size: 18px" }
 			});
 			screencastStarted = true;
 		};

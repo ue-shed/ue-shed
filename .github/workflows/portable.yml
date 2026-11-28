@@ -176,6 +176,11 @@ jobs:
                   fallback: none
             - name: Install locked dependencies
               run: pnpm install --frozen-lockfile
+            - name: Drop unused third-party apt sources
+              # The runner image lists a PHP mirror that can be mid-sync, which fails apt-get update.
+              run: |
+                  sudo grep -rlZ 'packages.sury.org' /etc/apt/sources.list.d 2>/dev/null \
+                      | sudo xargs -0 -r rm -f
             - name: Install Chromium for browser tests
               if: needs.changes.outputs.uasset_libraries == 'true'
               run: |

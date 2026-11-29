@@ -71,13 +71,13 @@ pub(super) fn is_known_struct(name: &str, package: &Package) -> bool {
     )
 }
 
-pub(super) fn known_struct(
-    source: &[u8],
+pub(super) fn known_struct<'a>(
+    source: &'a [u8],
     name: &str,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     match name {
         "NiagaraVariable" | "NiagaraVariableBase" | "NiagaraVariableWithOffset" => {
@@ -234,13 +234,13 @@ pub(super) fn property_type_path(module: &str, name: &str) -> Option<&'static st
         .map(|(_, path)| *path)
 }
 
-pub(super) fn generated_value(
-    source: &[u8],
+pub(super) fn generated_value<'a>(
+    source: &'a [u8],
     type_path: &str,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     if type_path == "/Script/SlateCore.DeprecateSlateVector2D" {
         return known_struct(
@@ -514,12 +514,12 @@ fn validate_channel(
     Ok(())
 }
 
-fn instanced(
-    source: &[u8],
+fn instanced<'a>(
+    source: &'a [u8],
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<PropertyValue, PropertyError> {
     if scope.depth >= MAX_PROPERTY_DECODE_DEPTH {
         return Err(error(

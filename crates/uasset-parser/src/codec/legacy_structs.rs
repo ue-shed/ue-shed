@@ -40,12 +40,12 @@ fn is_gap(record: &PropertyRecord) -> bool {
     matches!(record.value, PropertyValue::Raw { ref reason } if *reason != RawReason::NotRequested)
 }
 
-pub(crate) fn object_containers(
-    source: &[u8],
+pub(crate) fn object_containers<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
     class: &str,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) {
     native_values::niagara::legacy::object_records(source, stream, class, package, scope);
     // UE 4.27 / 5.7 / 5.8 Niagara/Public/NiagaraComponent.h:
@@ -103,12 +103,12 @@ pub(crate) fn object_containers(
     }
 }
 
-pub(super) fn declared_containers(
-    source: &[u8],
+pub(super) fn declared_containers<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
     owner: &PropertyTypeName,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) {
     native_values::niagara::legacy::struct_records(source, stream, owner, package, scope);
     if !package.summary.versions.uses_legacy_property_tags() {
@@ -173,11 +173,11 @@ pub(super) fn declared_containers(
     }
 }
 
-fn tagged(
-    source: &[u8],
+fn tagged<'a>(
+    source: &'a [u8],
     reader: &mut Reader<'_>,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<PropertyValue, PropertyError> {
     if scope.depth >= MAX_PROPERTY_DECODE_DEPTH {
         return Err(PropertyError::new(
@@ -193,11 +193,11 @@ fn tagged(
     Ok(PropertyValue::Struct(Box::new(stream)))
 }
 
-fn element(
-    source: &[u8],
+fn element<'a>(
+    source: &'a [u8],
     reader: &mut Reader<'_>,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
     kind: Element,
 ) -> Result<PropertyValue, PropertyError> {
     match kind {
@@ -251,11 +251,11 @@ fn invalid_element(reader: &Reader<'_>) -> PropertyError {
     )
 }
 
-fn container(
-    source: &[u8],
+fn container<'a>(
+    source: &'a [u8],
     record: &PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
     key: Element,
     value: Option<Element>,
 ) -> Result<PropertyValue, PropertyError> {

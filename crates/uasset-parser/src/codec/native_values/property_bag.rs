@@ -2,12 +2,12 @@ use super::*;
 
 const TYPE: &str = "/Script/CoreUObject.InstancedPropertyBag";
 
-pub(super) fn decode(
-    source: &[u8],
+pub(super) fn decode<'a>(
+    source: &'a [u8],
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<PropertyValue, PropertyError> {
     if scope.depth >= MAX_PROPERTY_DECODE_DEPTH {
         return Err(error(

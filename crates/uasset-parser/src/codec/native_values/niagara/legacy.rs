@@ -1,12 +1,12 @@
 //! Recover legacy Niagara variable records only in source-declared owning fields.
 use super::*;
 
-pub(in crate::codec) fn object_records(
-    source: &[u8],
+pub(in crate::codec) fn object_records<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
     class: &str,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) {
     if !package.summary.versions.uses_legacy_property_tags()
         || !matches!(
@@ -41,12 +41,12 @@ pub(in crate::codec) fn object_records(
     });
 }
 
-pub(in crate::codec) fn struct_records(
-    source: &[u8],
+pub(in crate::codec) fn struct_records<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
     owner: &PropertyTypeName,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) {
     if !package.summary.versions.uses_legacy_property_tags() {
         return;
@@ -113,11 +113,11 @@ pub(in crate::codec) fn struct_records(
     });
 }
 
-fn recover(
-    source: &[u8],
+fn recover<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
     declaration: impl Fn(&str) -> Option<(bool, &'static str)>,
 ) {
     if !package.summary.versions.uses_legacy_property_tags() || !applies(package) {
@@ -164,11 +164,11 @@ fn variable_type<'a>(
         .then_some(name)
 }
 
-fn record_value(
-    source: &[u8],
+fn record_value<'a>(
+    source: &'a [u8],
     record: &PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
     array: bool,
     expected: &str,
 ) -> Option<PropertyValue> {

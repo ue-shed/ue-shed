@@ -3,13 +3,13 @@ use super::*;
 use crate::property::NativeProperty;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn decode(
-    source: &[u8],
+pub(super) fn decode<'a>(
+    source: &'a [u8],
     ty: &PropertyTypeName,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
     serializer: ContainerSerializer,
 ) -> Option<PropertyValue> {
     // UE5.7/5.8 PropertyOptional.cpp: before complete type names (1012), a set

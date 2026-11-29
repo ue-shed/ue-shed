@@ -17,6 +17,7 @@ mod native_data;
 mod script;
 mod session;
 pub use script::{DecodedFunction, FUNCTION_CLASS, FunctionDecoder};
+pub(crate) use session::FnvHasher;
 
 use crate::archive::{ArchiveError, ArchiveErrorKind, Guid, NameRef, Span};
 use crate::codec::{DecodeScope, decode_property_stream_values_at_depth};
@@ -119,6 +120,7 @@ pub struct AssetDecodeContext<'a> {
 pub struct AssetDecodeSession<'a> {
     context: &'a AssetDecodeContext<'a>,
     streams: StreamReplayCache<'a>,
+    struct_replays: std::cell::RefCell<crate::codec::StructReplayCache<'a>>,
     tables: session::SessionTables,
 }
 
@@ -128,6 +130,7 @@ impl<'a> AssetDecodeSession<'a> {
         Self {
             context,
             streams: StreamReplayCache::default(),
+            struct_replays: std::cell::RefCell::new(crate::codec::StructReplayCache::default()),
             tables: session::SessionTables::new(context),
         }
     }
@@ -136,7 +139,7 @@ impl<'a> AssetDecodeSession<'a> {
         decode_export_with_replay(
             export,
             self.context,
-            Some((&mut self.streams, &mut self.tables)),
+            Some((&mut self.streams, &self.struct_replays, &mut self.tables)),
         )
     }
 }
@@ -146,6 +149,7 @@ type StreamReplayCache<'a> = session::FnvMap<PackageIndex, StreamReplayState<'a>
 /// What a session lends one export's decode.
 struct SessionRefs<'s, 'a> {
     streams: &'s mut StreamReplayCache<'a>,
+    struct_replays: &'s std::cell::RefCell<crate::codec::StructReplayCache<'a>>,
     facts: session::ClassFacts,
     /// [`crate::codec::decoder_read_name_table`] of the session's package, when filtered.
     names: Option<&'s [bool]>,
@@ -155,6 +159,7 @@ impl<'a> SessionRefs<'_, 'a> {
     fn reborrow(&mut self) -> SessionRefs<'_, 'a> {
         SessionRefs {
             streams: self.streams,
+            struct_replays: self.struct_replays,
             facts: self.facts,
             names: self.names,
         }
@@ -3016,16 +3021,17 @@ fn decode_uobject_with_replay<'a>(
         ));
     }
 
-    let (streams, names, facts) = match session {
+    let (streams, struct_replays, names, facts) = match session {
         Some(session) => (
             Some(session.streams),
+            Some(session.struct_replays),
             session.names,
             Some(session.facts.tail),
         ),
-        None => (None, None, None),
+        None => (None, None, None, None),
     };
     let (properties, mut reader) =
-        decode_uobject_properties_with_replay(export, context, streams, names)?;
+        decode_uobject_properties_with_replay(export, context, streams, struct_replays, names)?;
     let (object_guid, native_data, tail) =
         native_data::object_tail(export, context, &properties, &mut reader, facts.as_ref())?;
 
@@ -3054,7 +3060,11 @@ pub fn decode_export(
 fn decode_export_with_replay<'a>(
     export: &Export,
     context: &AssetDecodeContext<'a>,
-    session: Option<(&mut StreamReplayCache<'a>, &mut session::SessionTables)>,
+    session: Option<(
+        &mut StreamReplayCache<'a>,
+        &std::cell::RefCell<crate::codec::StructReplayCache<'a>>,
+        &mut session::SessionTables,
+    )>,
 ) -> Result<Option<DecodedAsset>, AssetError> {
     if export.serial_size == 0 {
         return Ok(None);
@@ -3063,11 +3073,12 @@ fn decode_export_with_replay<'a>(
         return Ok(None);
     };
     let mut has_blueprint_export = true;
-    let mut session = session.map(|(streams, tables)| {
+    let mut session = session.map(|(streams, struct_replays, tables)| {
         let facts = tables.class_facts(export, class_path, context);
         has_blueprint_export = tables.summary.has_blueprint_export;
         SessionRefs {
             streams,
+            struct_replays,
             facts,
             names: tables.decoder_read_names.as_deref(),
         }
@@ -3164,15 +3175,17 @@ fn decode_modeled_export_with_replay<'a>(
     let Some(class_path) = export.class_path.as_ref() else {
         return Ok(None);
     };
-    let (dispatch, streams, names, tail_facts) = match session {
+    let (dispatch, streams, struct_replays, names, tail_facts) = match session {
         Some(session) => (
             session.facts.modeled,
             Some(session.streams),
+            Some(session.struct_replays),
             session.names,
             Some(session.facts.tail),
         ),
         None => (
             ModeledDispatch::of(context.schemas, class_path),
+            None,
             None,
             None,
             None,
@@ -3361,7 +3374,7 @@ fn decode_modeled_export_with_replay<'a>(
     if plan == SourcePlanKind::UObject {
         dispatch.validate(context.schemas, class_path)?;
         let (properties, mut reader) =
-            decode_uobject_properties_with_replay(export, context, streams, names)?;
+            decode_uobject_properties_with_replay(export, context, streams, struct_replays, names)?;
         let (object_guid, native_data, tail) = native_data::object_tail(
             export,
             context,
@@ -3420,7 +3433,7 @@ fn execute_source_serialization(
     };
 
     let (properties, mut reader) =
-        decode_uobject_properties_with_replay(export, context, None, names)?;
+        decode_uobject_properties_with_replay(export, context, None, None, names)?;
     let mut object_guid = None;
     let mut rows = None;
     let mut curve_table = None;
@@ -3795,7 +3808,7 @@ fn read_uobject_stream_with_replay<'a>(
     export: &Export,
     context: &AssetDecodeContext<'a>,
     streams: &mut StreamReplayCache<'a>,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(PropertyStream, bool), PropertyError> {
     // Keep a small set of layouts for default-omission and variable-width properties.
     // Metadata, class count and repeated unsuccessful learning are all bounded.
@@ -3886,16 +3899,17 @@ fn decode_uobject_properties<'a>(
     export: &Export,
     context: &AssetDecodeContext<'a>,
 ) -> Result<(PropertyStream, crate::archive::Reader<'a>), AssetError> {
-    decode_uobject_properties_with_replay(export, context, None, None)
+    decode_uobject_properties_with_replay(export, context, None, None, None)
 }
 
 fn decode_uobject_properties_with_replay<'a>(
     export: &Export,
     context: &AssetDecodeContext<'a>,
     streams: Option<&mut StreamReplayCache<'a>>,
+    struct_replays: Option<&std::cell::RefCell<crate::codec::StructReplayCache<'a>>>,
     names: Option<&[bool]>,
 ) -> Result<(PropertyStream, crate::archive::Reader<'a>), AssetError> {
-    let scope = DecodeScope::root_with_names(context.property_filter, names);
+    let scope = DecodeScope::root_with_session(context.property_filter, names, struct_replays);
     let mut reader = context.package.export_reader(context.source, export)?;
 
     // Consume the leading `UAssetImportData` JSON blob before the property stream.
@@ -3939,15 +3953,17 @@ fn decode_uobject_properties_with_replay<'a>(
             scope,
         )?;
     }
-    native_data::property_guids(export, context, &mut properties);
-    if let Some(class) = saved_native_class(context.package, export) {
-        crate::codec::object_containers(
-            context.source,
-            &mut properties,
-            class,
-            context.package,
-            scope,
-        );
+    if context.package.summary.versions.uses_legacy_property_tags() {
+        native_data::property_guids(export, context, &mut properties);
+        if let Some(class) = saved_native_class(context.package, export) {
+            crate::codec::object_containers(
+                context.source,
+                &mut properties,
+                class,
+                context.package,
+                scope,
+            );
+        }
     }
     Ok((properties, reader))
 }

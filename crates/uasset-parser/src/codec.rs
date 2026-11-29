@@ -25,14 +25,46 @@ const INDEX_NONE: i32 = -1;
 const MAX_PROPERTY_DECODE_DEPTH: usize = 64;
 const RICH_CURVE_KEY_SERIALIZED_BYTES: u64 = 27;
 
-/// Session-scoped tagged-struct replay cache keyed by struct type name.
-pub(crate) type StructReplayCache<'a> = std::collections::HashMap<
-    crate::archive::NameRef,
-    ElementReplays<'a>,
-    std::hash::BuildHasherDefault<crate::asset::FnvHasher>,
->;
-
 const MAX_SESSION_STRUCT_REPLAY_TYPES: usize = 64;
+
+/// Session-scoped tagged-struct replays keyed by struct type name, holding at most
+/// [`MAX_SESSION_STRUCT_REPLAY_TYPES`] types. A struct being read takes its entry out, so nested
+/// reads of the same type do not alias it; taken entries still count toward the limit.
+#[derive(Default)]
+pub(crate) struct StructReplayCache<'a> {
+    replays: std::collections::HashMap<
+        crate::archive::NameRef,
+        ElementReplays<'a>,
+        std::hash::BuildHasherDefault<crate::asset::FnvHasher>,
+    >,
+    taken: usize,
+}
+
+impl<'a> StructReplayCache<'a> {
+    /// The replays for `key`, or new learning replays when the limit leaves room for its type.
+    /// Every entry taken must be passed back to [`Self::restore`].
+    fn take(&mut self, key: crate::archive::NameRef) -> Option<ElementReplays<'a>> {
+        let replays = match self.replays.remove(&key) {
+            Some(replays) => replays,
+            None if self.replays.len() + self.taken < MAX_SESSION_STRUCT_REPLAY_TYPES => {
+                ElementReplays {
+                    learning: true,
+                    ..ElementReplays::default()
+                }
+            }
+            None => return None,
+        };
+        self.taken += 1;
+        Some(replays)
+    }
+
+    /// Returns a taken entry. A nested read of the same type may have restored one first; that
+    /// one is kept.
+    fn restore(&mut self, key: crate::archive::NameRef, replays: ElementReplays<'a>) {
+        self.taken -= 1;
+        self.replays.entry(key).or_insert(replays);
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct DecodeScope<'f, 'a> {
@@ -701,8 +733,12 @@ pub(crate) fn decode_replayed_property_record<'a>(
             if count.checked_mul(4)?.checked_add(4)? != len {
                 return None;
             }
-            let max_bytes = crate::archive::ArchiveLimits::default().max_allocation_bytes;
-            if count.checked_mul(std::mem::size_of::<PropertyValue>())? > max_bytes {
+            // The ordinary reader's limits; a count beyond either takes its diagnostic path.
+            let limits = crate::archive::ArchiveLimits::default();
+            if count > limits.max_array_elements
+                || count.checked_mul(std::mem::size_of::<PropertyValue>())?
+                    > limits.max_allocation_bytes
+            {
                 return None;
             }
             let mut values = Vec::with_capacity(count);
@@ -2461,25 +2497,11 @@ fn read_struct_with_session_replay<'a>(
         && !package.summary.versions.uses_legacy_property_tags()
         && let Some(struct_key) = type_tree.parameters.first().map(|param| param.name)
     {
-        let taken = if let Ok(mut map) = cache.try_borrow_mut() {
-            if let Some(replays) = map.remove(&struct_key) {
-                Some(replays)
-            } else if map.len() < MAX_SESSION_STRUCT_REPLAY_TYPES {
-                Some(ElementReplays {
-                    learning: true,
-                    ..ElementReplays::default()
-                })
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        // Neither borrow is held across the read, which may re-enter this function.
+        let taken = cache.borrow_mut().take(struct_key);
         if let Some(mut replays) = taken {
             let result = replays.read(source, payload, package, scope, path);
-            if let Ok(mut map) = cache.try_borrow_mut() {
-                map.entry(struct_key).or_insert(replays);
-            }
+            cache.borrow_mut().restore(struct_key, replays);
             return result;
         }
     }
@@ -7464,6 +7486,99 @@ mod prepared_object_array_tests {
             shortcuts > 0,
             "the object-array shortcut was never prepared"
         );
+    }
+
+    #[test]
+    fn object_ref_arrays_beyond_the_element_limit_keep_the_ordinary_diagnostic() {
+        let mut package = test_package(
+            ["ArrayProperty", "Value", "ObjectProperty"]
+                .map(str::to_owned)
+                .into(),
+        );
+        package.summary.versions.ue5 = 1018;
+        let limit = crate::archive::ArchiveLimits::default().max_array_elements;
+        for count in [limit, limit + 1] {
+            let mut source = i32::try_from(count).unwrap().to_le_bytes().to_vec();
+            source.resize(4 + count * 4, 0);
+            let record = PropertyRecord {
+                name: name_ref(1, 0),
+                type_name: PropertyTypeName {
+                    name: name_ref(0, 0),
+                    parameters: vec![PropertyTypeName {
+                        name: name_ref(2, 0),
+                        parameters: vec![],
+                    }],
+                },
+                array_index: 0,
+                flags: PropertyTagFlags(0),
+                property_guid: None,
+                struct_guid: None,
+                extensions: None,
+                payload: Span::new(0, source.len() as u64).unwrap(),
+                value: PropertyValue::Raw {
+                    reason: RawReason::UnsupportedType,
+                },
+            };
+            let plan = ReplayDecodePlan::prepare(&package, &record);
+            assert!(matches!(plan, ReplayDecodePlan::ObjectRefArray));
+            let scope = DecodeScope::root(None);
+            let mut actual = record.clone();
+            let mut expected = record;
+            let result =
+                decode_replayed_property_record(&source, &mut actual, &package, scope, plan);
+            let reference =
+                decode_property_record_reference(&source, &mut expected, &package, scope);
+            assert_eq!(
+                format!("{result:?}"),
+                format!("{reference:?}"),
+                "count={count}"
+            );
+            assert!(actual == expected, "count={count}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod struct_replay_cache_tests {
+    use super::*;
+    use crate::test_support::name_ref;
+
+    #[test]
+    fn nested_reads_cannot_grow_the_cache_past_its_type_limit() {
+        let mut cache = StructReplayCache::default();
+        for index in 0..MAX_SESSION_STRUCT_REPLAY_TYPES {
+            let key = name_ref(i32::try_from(index).unwrap(), 0);
+            let replays = cache.take(key).expect("room for a new type");
+            cache.restore(key, replays);
+        }
+        assert_eq!(cache.replays.len(), MAX_SESSION_STRUCT_REPLAY_TYPES);
+
+        // A parent being read still holds its slot, so a new nested type is not admitted.
+        let parent = name_ref(0, 0);
+        let replays = cache.take(parent).expect("a cached type");
+        assert!(
+            cache
+                .take(name_ref(
+                    i32::try_from(MAX_SESSION_STRUCT_REPLAY_TYPES).unwrap(),
+                    0
+                ))
+                .is_none()
+        );
+        // A nested read of the parent's own type is counted too.
+        assert!(cache.take(parent).is_none());
+        cache.restore(parent, replays);
+        assert_eq!(cache.replays.len(), MAX_SESSION_STRUCT_REPLAY_TYPES);
+        assert_eq!(cache.taken, 0);
+
+        // Below the limit, a nested read of the same type restores first and is kept.
+        let mut cache = StructReplayCache::default();
+        let key = name_ref(0, 0);
+        let outer = cache.take(key).expect("outer");
+        let inner = cache.take(key).expect("inner");
+        cache.restore(key, inner);
+        cache.restore(key, outer);
+        assert_eq!(cache.replays.len(), 1);
+        assert_eq!(cache.taken, 0);
     }
 }
 

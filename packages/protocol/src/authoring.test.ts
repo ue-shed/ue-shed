@@ -126,6 +126,41 @@ describe("authoring wire contract", () => {
 		}
 	});
 
+	it("returns a v2 snapshot detached from the input it decoded", () => {
+		const input = {
+			authority: { kind: "project_files", packageName: "/Game/Fixture/DT_Empty" },
+			completeness: "complete",
+			contract: { name: "unreal-authoring", version: { major: 2, minor: 0 } },
+			diagnostics: [],
+			fingerprint: {
+				algorithm: "sha256",
+				status: "available",
+				value: "sha256-v1:empty",
+				version: 1
+			},
+			producer: { name: "uasset-parser", version: "6" },
+			table: {
+				kind: "data_table",
+				objectPath: "/Game/Fixture/DT_Empty.DT_Empty",
+				packageName: "/Game/Fixture/DT_Empty",
+				parentTables: [],
+				rows: [],
+				rowStruct: "/Script/Fixture.EmptyRow",
+				schema: { reason: "saved packages carry no schema", status: "unavailable" }
+			}
+		};
+		const decode = decodeAuthoringTableSnapshotEffect(input);
+		Reflect.set(input.table, "rowStruct", 7);
+		input.authority.packageName = "/Game/Changed";
+		const snapshot = Effect.runSync(decode);
+		expect(snapshot).not.toBe(input);
+		expect(snapshot.table.rowStruct).toBe("/Script/Fixture.EmptyRow");
+		expect(snapshot.authority).toEqual({
+			kind: "project_files",
+			packageName: "/Game/Fixture/DT_Empty"
+		});
+	});
+
 	it("keeps User Defined Struct property names beside authored names, nested too", () => {
 		const descriptor = (
 			name: string,

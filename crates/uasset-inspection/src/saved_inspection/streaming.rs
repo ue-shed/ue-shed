@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
 
 use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
@@ -34,7 +34,9 @@ pub struct StreamingSavedInspection<'a> {
     legacy_ue3: i32,
     cache: Option<&'a DecodedExports>,
     include_decode_error_location: bool,
-    decode_errors: RefCell<Vec<SavedAssetDecodeError>>,
+    /// Whether the most recently completed serialization reported decode errors. Each
+    /// serialization collects its own errors, so serializing the view again reports the same ones.
+    partial: Cell<bool>,
 }
 
 impl<'a> StreamingSavedInspection<'a> {
@@ -59,13 +61,13 @@ impl<'a> StreamingSavedInspection<'a> {
             legacy_ue3,
             cache,
             include_decode_error_location,
-            decode_errors: RefCell::new(Vec::new()),
+            partial: Cell::new(false),
         })
     }
 
     #[must_use]
     pub fn is_partial(&self) -> bool {
-        !self.decode_errors.borrow().is_empty()
+        self.partial.get()
     }
 }
 
@@ -96,6 +98,7 @@ impl Serialize for StreamingSavedInspection<'_> {
     where
         S: Serializer,
     {
+        let decode_errors = RefCell::new(Vec::new());
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("schema_version", &SCHEMA_VERSION)?;
         map.serialize_entry("path", self.path)?;
@@ -113,7 +116,7 @@ impl Serialize for StreamingSavedInspection<'_> {
                 source: self.source,
                 cache: self.cache,
                 include_decode_error_location: self.include_decode_error_location,
-                decode_errors: &self.decode_errors,
+                decode_errors: &decode_errors,
             },
         )?;
 
@@ -122,7 +125,7 @@ impl Serialize for StreamingSavedInspection<'_> {
                 metadata.filter(|data| !data.root.is_empty() || !data.objects.is_empty())
             }
             Err(error) => {
-                self.decode_errors.borrow_mut().push(SavedAssetDecodeError {
+                decode_errors.borrow_mut().push(SavedAssetDecodeError {
                     object_path: self.package.summary.package_name.clone(),
                     class_path: None,
                     kind: asset_error_kind(error.kind().into()),
@@ -142,7 +145,7 @@ impl Serialize for StreamingSavedInspection<'_> {
             map.serialize_entry("metadata", metadata)?;
         }
 
-        let decode_errors = self.decode_errors.borrow();
+        let decode_errors = decode_errors.into_inner();
         map.serialize_entry(
             "status",
             if decode_errors.is_empty() {
@@ -151,8 +154,10 @@ impl Serialize for StreamingSavedInspection<'_> {
                 "partial"
             },
         )?;
-        map.serialize_entry("decode_errors", &*decode_errors)?;
-        map.end()
+        map.serialize_entry("decode_errors", &decode_errors)?;
+        let end = map.end()?;
+        self.partial.set(!decode_errors.is_empty());
+        Ok(end)
     }
 }
 
@@ -1373,5 +1378,46 @@ impl Serialize for RawReasonView<'_> {
         S: Serializer,
     {
         serializer.serialize_str(&self.0.detail())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StreamingSavedInspection;
+    use uasset_parser::Package;
+
+    const COVERAGE_BATCH: &[u8] =
+        include_bytes!("../../../../fixtures/parser-coverage/5.7/DA_CoverageBatch.uasset");
+
+    #[test]
+    fn reserializing_a_partial_view_reports_each_decode_error_once() {
+        let mut bytes = COVERAGE_BATCH.to_vec();
+        let offset = Package::parse(&bytes)
+            .expect("parse package")
+            .summary
+            .metadata_offset
+            .map(|offset| offset.get())
+            .filter(|offset| *offset != 0)
+            .expect("fixture has package metadata");
+        let offset = usize::try_from(offset).expect("offset fits");
+        // A negative object count is one package-level decode error.
+        bytes[offset..offset + 4].copy_from_slice(&(-1i32).to_le_bytes());
+        let package = Package::parse(&bytes).expect("parse corrupted package");
+        let view =
+            StreamingSavedInspection::new("DA_CoverageBatch.uasset", &bytes, &package, None, true)
+                .expect("streaming view");
+
+        let first: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(&view).expect("first serialization"))
+                .expect("first JSON");
+        assert!(view.is_partial());
+        assert_eq!(first["status"], "partial");
+        assert_eq!(first["decode_errors"].as_array().map(Vec::len), Some(1));
+
+        let second: serde_json::Value =
+            serde_json::from_slice(&serde_json::to_vec(&view).expect("second serialization"))
+                .expect("second JSON");
+        assert_eq!(first, second);
+        assert!(view.is_partial());
     }
 }

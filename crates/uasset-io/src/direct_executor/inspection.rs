@@ -139,6 +139,16 @@ mod tests {
                 streamed_partial, partial,
                 "streaming partial differs for {path}"
             );
+            // A view serialized again reports the same errors, not the earlier ones twice.
+            let view = uasset_inspection::saved_inspection::StreamingSavedInspection::new(
+                path, bytes, &package, None, true,
+            )
+            .expect("streaming view");
+            let first = serde_json::to_vec(&view).expect("first serialization");
+            assert_eq!(view.is_partial(), partial, "first partial for {path}");
+            let second = serde_json::to_vec(&view).expect("second serialization");
+            assert_eq!(first, second, "reserialized inspection differs for {path}");
+            assert_eq!(view.is_partial(), partial, "second partial for {path}");
         }
     }
 }

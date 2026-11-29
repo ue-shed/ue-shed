@@ -1,6 +1,11 @@
 //! Portable typed saved-package inspection, shared by native IO and domain projections.
 
-use serde::{Deserialize, Serialize};
+mod streaming;
+
+pub use streaming::{StreamingSavedInspection, write_saved_inspection_json_from_package};
+
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
 
 use uasset_parser::Package;
 use uasset_parser::archive::NameRef;
@@ -531,12 +536,41 @@ fn finite_f64(value: f64) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn f32_to_wire(value: f32) -> Option<f64> {
+pub(crate) fn f32_to_wire(value: f32) -> Option<f64> {
     if !value.is_finite() {
         return None;
     }
+    if value == 0.0 || (value.fract() == 0.0 && value.abs() < 16_777_216.0) {
+        return Some(f64::from(value));
+    }
+    struct StackBuf {
+        bytes: [u8; 48],
+        len: usize,
+    }
+    impl std::fmt::Write for StackBuf {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let src = s.as_bytes();
+            let end = self.len.checked_add(src.len()).ok_or(std::fmt::Error)?;
+            if end > self.bytes.len() {
+                return Err(std::fmt::Error);
+            }
+            self.bytes[self.len..end].copy_from_slice(src);
+            self.len = end;
+            Ok(())
+        }
+    }
+    use std::fmt::Write as _;
     // The shortest decimal form round-trips, so the wire shows `0.1` rather than f32 noise.
-    value.to_string().parse().ok()
+    let mut buf = StackBuf {
+        bytes: [0u8; 48],
+        len: 0,
+    };
+    if write!(buf, "{value}").is_err() {
+        return value.to_string().parse().ok();
+    }
+    std::str::from_utf8(&buf.bytes[..buf.len])
+        .ok()
+        .and_then(|text| text.parse().ok())
 }
 
 fn count(value: usize) -> u64 {
@@ -808,7 +842,7 @@ pub struct SavedTableRow {
     pub properties: Vec<SavedProperty>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "value_kind", deny_unknown_fields)]
 pub enum SavedPropertyValue {
     #[serde(rename = "native_struct")]
@@ -843,13 +877,13 @@ pub enum SavedPropertyValue {
     Text {
         value: String,
         history: TextHistory,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         namespace: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         table_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         key: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default)]
         dev_notes: Option<String>,
     },
     #[serde(rename = "object_ref")]
@@ -894,6 +928,203 @@ pub enum SavedPropertyValue {
     Raw { reason: String, size: u64 },
 }
 
+impl SavedPropertyValue {
+    fn field_count(&self) -> usize {
+        match self {
+            Self::NativeStruct { .. }
+            | Self::Bool { .. }
+            | Self::Int { .. }
+            | Self::UInt { .. }
+            | Self::Float { .. }
+            | Self::Double { .. }
+            | Self::Name { .. }
+            | Self::EnumValue { .. }
+            | Self::StringValue { .. }
+            | Self::Guid { .. }
+            | Self::SoftObjectPath { .. }
+            | Self::ObjectRef { .. }
+            | Self::Array { .. }
+            | Self::Set { .. }
+            | Self::Map { .. }
+            | Self::Struct { .. } => 2,
+            Self::IntPoint { .. } | Self::DataTableRowHandle { .. } | Self::Raw { .. } => 3,
+            Self::InstancedStruct { .. } | Self::Vector { .. } | Self::Rotator { .. } => 4,
+            Self::Color { .. } | Self::LinearColor { .. } => 5,
+            Self::Text {
+                namespace,
+                table_id,
+                key,
+                dev_notes,
+                ..
+            } => {
+                3 + usize::from(namespace.is_some())
+                    + usize::from(table_id.is_some())
+                    + usize::from(key.is_some())
+                    + usize::from(dev_notes.is_some())
+            }
+        }
+    }
+
+    fn serialize_fields_into_map<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        match self {
+            Self::NativeStruct { fields } => {
+                map.serialize_entry("value_kind", "native_struct")?;
+                map.serialize_entry("fields", fields)
+            }
+            Self::InstancedStruct {
+                struct_type,
+                size,
+                value,
+            } => {
+                map.serialize_entry("value_kind", "instanced_struct")?;
+                map.serialize_entry("struct_type", struct_type)?;
+                map.serialize_entry("size", size)?;
+                map.serialize_entry("value", value)
+            }
+            Self::Bool { value } => {
+                map.serialize_entry("value_kind", "bool")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Int { value } => {
+                map.serialize_entry("value_kind", "int")?;
+                map.serialize_entry("value", value)
+            }
+            Self::UInt { value } => {
+                map.serialize_entry("value_kind", "uint")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Float { value } => {
+                map.serialize_entry("value_kind", "float")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Double { value } => {
+                map.serialize_entry("value_kind", "double")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Name { value } => {
+                map.serialize_entry("value_kind", "name")?;
+                map.serialize_entry("value", value)
+            }
+            Self::EnumValue { value } => {
+                map.serialize_entry("value_kind", "enum")?;
+                map.serialize_entry("value", value)
+            }
+            Self::StringValue { value } => {
+                map.serialize_entry("value_kind", "string")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Guid { value } => {
+                map.serialize_entry("value_kind", "guid")?;
+                map.serialize_entry("value", value)
+            }
+            Self::SoftObjectPath { value } => {
+                map.serialize_entry("value_kind", "soft_object_path")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Text {
+                value,
+                history,
+                namespace,
+                table_id,
+                key,
+                dev_notes,
+            } => {
+                map.serialize_entry("value_kind", "text")?;
+                map.serialize_entry("value", value)?;
+                map.serialize_entry("history", history)?;
+                if let Some(namespace) = namespace {
+                    map.serialize_entry("namespace", namespace)?;
+                }
+                if let Some(table_id) = table_id {
+                    map.serialize_entry("table_id", table_id)?;
+                }
+                if let Some(key) = key {
+                    map.serialize_entry("key", key)?;
+                }
+                if let Some(dev_notes) = dev_notes {
+                    map.serialize_entry("dev_notes", dev_notes)?;
+                }
+                Ok(())
+            }
+            Self::ObjectRef { value } => {
+                map.serialize_entry("value_kind", "object_ref")?;
+                map.serialize_entry("value", value)
+            }
+            Self::DataTableRowHandle {
+                table_object_path,
+                row_name,
+            } => {
+                map.serialize_entry("value_kind", "data_table_row_handle")?;
+                map.serialize_entry("table_object_path", table_object_path)?;
+                map.serialize_entry("row_name", row_name)
+            }
+            Self::Vector { x, y, z } => {
+                map.serialize_entry("value_kind", "vector")?;
+                map.serialize_entry("x", x)?;
+                map.serialize_entry("y", y)?;
+                map.serialize_entry("z", z)
+            }
+            Self::IntPoint { x, y } => {
+                map.serialize_entry("value_kind", "int_point")?;
+                map.serialize_entry("x", x)?;
+                map.serialize_entry("y", y)
+            }
+            Self::Rotator { pitch, yaw, roll } => {
+                map.serialize_entry("value_kind", "rotator")?;
+                map.serialize_entry("pitch", pitch)?;
+                map.serialize_entry("yaw", yaw)?;
+                map.serialize_entry("roll", roll)
+            }
+            Self::Color { r, g, b, a } => {
+                map.serialize_entry("value_kind", "color")?;
+                map.serialize_entry("r", r)?;
+                map.serialize_entry("g", g)?;
+                map.serialize_entry("b", b)?;
+                map.serialize_entry("a", a)
+            }
+            Self::LinearColor { r, g, b, a } => {
+                map.serialize_entry("value_kind", "linear_color")?;
+                map.serialize_entry("r", r)?;
+                map.serialize_entry("g", g)?;
+                map.serialize_entry("b", b)?;
+                map.serialize_entry("a", a)
+            }
+            Self::Array { values } => {
+                map.serialize_entry("value_kind", "array")?;
+                map.serialize_entry("values", values)
+            }
+            Self::Set { values } => {
+                map.serialize_entry("value_kind", "set")?;
+                map.serialize_entry("values", values)
+            }
+            Self::Map { entries } => {
+                map.serialize_entry("value_kind", "map")?;
+                map.serialize_entry("entries", entries)
+            }
+            Self::Struct { properties } => {
+                map.serialize_entry("value_kind", "struct")?;
+                map.serialize_entry("properties", properties)
+            }
+            Self::Raw { reason, size } => {
+                map.serialize_entry("value_kind", "raw")?;
+                map.serialize_entry("reason", reason)?;
+                map.serialize_entry("size", size)
+            }
+        }
+    }
+}
+
+impl Serialize for SavedPropertyValue {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(self.field_count()))?;
+        self.serialize_fields_into_map(&mut map)?;
+        map.end()
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SavedNativeField {
@@ -917,13 +1148,26 @@ pub struct SavedPropertyMapEntry {
     pub value: SavedPropertyValue,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct SavedProperty {
     pub name: String,
     #[serde(rename = "type")]
     pub type_name: String,
     #[serde(flatten)]
     pub value: SavedPropertyValue,
+}
+
+impl Serialize for SavedProperty {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(2 + self.value.field_count()))?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("type", &self.type_name)?;
+        self.value.serialize_fields_into_map(&mut map)?;
+        map.end()
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::io;
 
-use serde::ser::{SerializeSeq, SerializeStruct};
+use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
 use serde::{Serialize, Serializer};
 use uasset_parser::archive::{Guid, NameRef};
 use uasset_parser::asset::{
@@ -768,7 +768,20 @@ impl Serialize for GuidView<'_> {
     where
         S: Serializer,
     {
-        serializer.serialize_str(&self.0.to_string())
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut buf = [b'-'; 35];
+        for (word_index, word) in [self.0.a, self.0.b, self.0.c, self.0.d]
+            .into_iter()
+            .enumerate()
+        {
+            let base = word_index * 9;
+            for digit in 0..8 {
+                let nibble = ((word >> (28 - digit * 4)) & 0x0f) as usize;
+                buf[base + digit] = HEX[nibble];
+            }
+        }
+        let text = std::str::from_utf8(&buf).unwrap_or("");
+        serializer.serialize_str(text)
     }
 }
 
@@ -1054,12 +1067,20 @@ impl Serialize for PropertiesView<'_> {
     }
 }
 
-#[derive(Serialize)]
+struct F32AsF64(f32);
+
+impl Serialize for F32AsF64 {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serialize_f32_as_f64(&self.0, serializer)
+    }
+}
+
 struct PropertyView<'a> {
     name: NameView<'a>,
-    #[serde(rename = "type")]
     type_name: NameView<'a>,
-    #[serde(flatten)]
     value: PropertyValueView<'a>,
 }
 
@@ -1073,8 +1094,19 @@ impl<'a> PropertyView<'a> {
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "value_kind", rename_all = "snake_case")]
+impl Serialize for PropertyView<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(2 + self.value.field_count()))?;
+        map.serialize_entry("name", &self.name)?;
+        map.serialize_entry("type", &self.type_name)?;
+        self.value.serialize_fields_into_map(&mut map)?;
+        map.end()
+    }
+}
+
 enum PropertyValueView<'a> {
     NativeStruct {
         fields: NativeFieldsView<'a>,
@@ -1094,7 +1126,6 @@ enum PropertyValueView<'a> {
         value: u64,
     },
     Float {
-        #[serde(serialize_with = "serialize_f32_as_f64")]
         value: f32,
     },
     Double {
@@ -1112,13 +1143,9 @@ enum PropertyValueView<'a> {
     Text {
         value: &'a str,
         history: &'static str,
-        #[serde(skip_serializing_if = "Option::is_none")]
         namespace: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         table_id: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         key: Option<&'a str>,
-        #[serde(skip_serializing_if = "Option::is_none")]
         dev_notes: Option<&'a str>,
     },
     Vector {
@@ -1142,13 +1169,9 @@ enum PropertyValueView<'a> {
         a: u8,
     },
     LinearColor {
-        #[serde(serialize_with = "serialize_f32_as_f64")]
         r: f32,
-        #[serde(serialize_with = "serialize_f32_as_f64")]
         g: f32,
-        #[serde(serialize_with = "serialize_f32_as_f64")]
         b: f32,
-        #[serde(serialize_with = "serialize_f32_as_f64")]
         a: f32,
     },
     DataTableRowHandle {
@@ -1180,11 +1203,215 @@ enum PropertyValueView<'a> {
         reason: RawReasonView<'a>,
         size: u64,
     },
-    #[serde(rename = "raw")]
     OmittedNative {
         reason: &'static str,
         size: u64,
     },
+}
+
+impl PropertyValueView<'_> {
+    fn field_count(&self) -> usize {
+        match self {
+            Self::NativeStruct { .. }
+            | Self::Bool { .. }
+            | Self::Int { .. }
+            | Self::Uint { .. }
+            | Self::Float { .. }
+            | Self::Double { .. }
+            | Self::Name { .. }
+            | Self::Enum { .. }
+            | Self::String { .. }
+            | Self::ObjectRef { .. }
+            | Self::Guid { .. }
+            | Self::SoftObjectPath { .. }
+            | Self::Array { .. }
+            | Self::Set { .. }
+            | Self::Map { .. }
+            | Self::Struct { .. } => 2,
+            Self::IntPoint { .. }
+            | Self::DataTableRowHandle { .. }
+            | Self::Raw { .. }
+            | Self::OmittedNative { .. } => 3,
+            Self::InstancedStruct { .. } | Self::Vector { .. } | Self::Rotator { .. } => 4,
+            Self::Color { .. } | Self::LinearColor { .. } => 5,
+            Self::Text {
+                namespace,
+                table_id,
+                key,
+                dev_notes,
+                ..
+            } => {
+                3 + usize::from(namespace.is_some())
+                    + usize::from(table_id.is_some())
+                    + usize::from(key.is_some())
+                    + usize::from(dev_notes.is_some())
+            }
+        }
+    }
+
+    fn serialize_fields_into_map<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        match self {
+            Self::NativeStruct { fields } => {
+                map.serialize_entry("value_kind", "native_struct")?;
+                map.serialize_entry("fields", fields)
+            }
+            Self::InstancedStruct {
+                struct_type,
+                size,
+                value,
+            } => {
+                map.serialize_entry("value_kind", "instanced_struct")?;
+                map.serialize_entry("struct_type", struct_type)?;
+                map.serialize_entry("size", size)?;
+                map.serialize_entry("value", value)
+            }
+            Self::Bool { value } => {
+                map.serialize_entry("value_kind", "bool")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Int { value } => {
+                map.serialize_entry("value_kind", "int")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Uint { value } => {
+                map.serialize_entry("value_kind", "uint")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Float { value } => {
+                map.serialize_entry("value_kind", "float")?;
+                map.serialize_entry("value", &F32AsF64(*value))
+            }
+            Self::Double { value } => {
+                map.serialize_entry("value_kind", "double")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Name { value } => {
+                map.serialize_entry("value_kind", "name")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Enum { value } => {
+                map.serialize_entry("value_kind", "enum")?;
+                map.serialize_entry("value", value)
+            }
+            Self::String { value } => {
+                map.serialize_entry("value_kind", "string")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Text {
+                value,
+                history,
+                namespace,
+                table_id,
+                key,
+                dev_notes,
+            } => {
+                map.serialize_entry("value_kind", "text")?;
+                map.serialize_entry("value", value)?;
+                map.serialize_entry("history", history)?;
+                if let Some(namespace) = namespace {
+                    map.serialize_entry("namespace", namespace)?;
+                }
+                if let Some(table_id) = table_id {
+                    map.serialize_entry("table_id", table_id)?;
+                }
+                if let Some(key) = key {
+                    map.serialize_entry("key", key)?;
+                }
+                if let Some(dev_notes) = dev_notes {
+                    map.serialize_entry("dev_notes", dev_notes)?;
+                }
+                Ok(())
+            }
+            Self::Vector { x, y, z } => {
+                map.serialize_entry("value_kind", "vector")?;
+                map.serialize_entry("x", x)?;
+                map.serialize_entry("y", y)?;
+                map.serialize_entry("z", z)
+            }
+            Self::IntPoint { x, y } => {
+                map.serialize_entry("value_kind", "int_point")?;
+                map.serialize_entry("x", x)?;
+                map.serialize_entry("y", y)
+            }
+            Self::Rotator { pitch, yaw, roll } => {
+                map.serialize_entry("value_kind", "rotator")?;
+                map.serialize_entry("pitch", pitch)?;
+                map.serialize_entry("yaw", yaw)?;
+                map.serialize_entry("roll", roll)
+            }
+            Self::Color { r, g, b, a } => {
+                map.serialize_entry("value_kind", "color")?;
+                map.serialize_entry("r", r)?;
+                map.serialize_entry("g", g)?;
+                map.serialize_entry("b", b)?;
+                map.serialize_entry("a", a)
+            }
+            Self::LinearColor { r, g, b, a } => {
+                map.serialize_entry("value_kind", "linear_color")?;
+                map.serialize_entry("r", &F32AsF64(*r))?;
+                map.serialize_entry("g", &F32AsF64(*g))?;
+                map.serialize_entry("b", &F32AsF64(*b))?;
+                map.serialize_entry("a", &F32AsF64(*a))
+            }
+            Self::DataTableRowHandle {
+                table_object_path,
+                row_name,
+            } => {
+                map.serialize_entry("value_kind", "data_table_row_handle")?;
+                map.serialize_entry("table_object_path", table_object_path)?;
+                map.serialize_entry("row_name", row_name)
+            }
+            Self::ObjectRef { value } => {
+                map.serialize_entry("value_kind", "object_ref")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Guid { value } => {
+                map.serialize_entry("value_kind", "guid")?;
+                map.serialize_entry("value", value)
+            }
+            Self::SoftObjectPath { value } => {
+                map.serialize_entry("value_kind", "soft_object_path")?;
+                map.serialize_entry("value", value)
+            }
+            Self::Array { values } => {
+                map.serialize_entry("value_kind", "array")?;
+                map.serialize_entry("values", values)
+            }
+            Self::Set { values } => {
+                map.serialize_entry("value_kind", "set")?;
+                map.serialize_entry("values", values)
+            }
+            Self::Map { entries } => {
+                map.serialize_entry("value_kind", "map")?;
+                map.serialize_entry("entries", entries)
+            }
+            Self::Struct { properties } => {
+                map.serialize_entry("value_kind", "struct")?;
+                map.serialize_entry("properties", properties)
+            }
+            Self::Raw { reason, size } => {
+                map.serialize_entry("value_kind", "raw")?;
+                map.serialize_entry("reason", reason)?;
+                map.serialize_entry("size", size)
+            }
+            Self::OmittedNative { reason, size } => {
+                map.serialize_entry("value_kind", "raw")?;
+                map.serialize_entry("reason", reason)?;
+                map.serialize_entry("size", size)
+            }
+        }
+    }
+}
+
+impl Serialize for PropertyValueView<'_> {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(self.field_count()))?;
+        self.serialize_fields_into_map(&mut map)?;
+        map.end()
+    }
 }
 
 impl<'a> PropertyValueView<'a> {
@@ -1418,8 +1645,33 @@ impl Serialize for NameView<'_> {
     where
         S: Serializer,
     {
-        match self.package.resolve_name_cow(self.name) {
-            Some(value) => serializer.serialize_str(&value),
+        match self.package.resolve_name_parts(self.name) {
+            Some((base, 0)) => serializer.serialize_str(base),
+            Some((base, number)) => {
+                let mut digits = [0u8; 10];
+                let mut value = number - 1;
+                let mut pos = digits.len();
+                loop {
+                    pos -= 1;
+                    digits[pos] = b'0' + (value % 10) as u8;
+                    value /= 10;
+                    if value == 0 {
+                        break;
+                    }
+                }
+                let suffix = &digits[pos..];
+                let total = base.len() + 1 + suffix.len();
+                let mut stack = [0u8; 128];
+                if total <= stack.len() {
+                    stack[..base.len()].copy_from_slice(base.as_bytes());
+                    stack[base.len()] = b'_';
+                    stack[base.len() + 1..total].copy_from_slice(suffix);
+                    if let Ok(text) = std::str::from_utf8(&stack[..total]) {
+                        return serializer.serialize_str(text);
+                    }
+                }
+                serializer.collect_str(&format_args!("{base}_{}", number - 1))
+            }
             None => serializer.serialize_str("<unresolved>"),
         }
     }

@@ -871,8 +871,11 @@ export type SavedAssetTextureExtractionEvent = Schema.Schema.Type<
 >;
 
 /**
- * Decodes untrusted inspection JSON. Fails with a `ContractParseError` when the shape does not match or
- * `schema_version` is not 8.
+ * Decodes untrusted inspection JSON into a value detached from `input`. Fails with a
+ * `ContractParseError` when the shape does not match or `schema_version` is not 8.
+ *
+ * Transports that own a freshly parsed frame may validate it in place with
+ * `isValidSavedAssetInspection` instead.
  */
 export const decodeSavedAssetInspection = contractParser(
 	SavedAssetInspection,

@@ -115,6 +115,40 @@ mod tests {
                 partial,
                 actual.status == crate::protocol_result::InspectionStatus::Partial
             );
+
+            let package = uasset_parser::Package::parse(bytes).expect("parse package");
+            let mut streamed_bytes = Vec::new();
+            let streamed_partial =
+                uasset_inspection::saved_inspection::write_saved_inspection_json_from_package(
+                    path,
+                    bytes,
+                    &package,
+                    None,
+                    true,
+                    &mut streamed_bytes,
+                )
+                .expect("streaming saved inspection succeeds");
+            let streamed_json: serde_json::Value =
+                serde_json::from_slice(&streamed_bytes).expect("valid streamed JSON");
+            let owned_json = serde_json::to_value(&actual).expect("owned JSON");
+            assert_eq!(
+                streamed_json, owned_json,
+                "streaming saved inspection differs from owned DTO for {path}"
+            );
+            assert_eq!(
+                streamed_partial, partial,
+                "streaming partial differs for {path}"
+            );
+            // A view serialized again reports the same errors, not the earlier ones twice.
+            let view = uasset_inspection::saved_inspection::StreamingSavedInspection::new(
+                path, bytes, &package, None, true,
+            )
+            .expect("streaming view");
+            let first = serde_json::to_vec(&view).expect("first serialization");
+            assert_eq!(view.is_partial(), partial, "first partial for {path}");
+            let second = serde_json::to_vec(&view).expect("second serialization");
+            assert_eq!(first, second, "reserialized inspection differs for {path}");
+            assert_eq!(view.is_partial(), partial, "second partial for {path}");
         }
     }
 }

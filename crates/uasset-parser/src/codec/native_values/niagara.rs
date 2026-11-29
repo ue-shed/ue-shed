@@ -12,13 +12,13 @@ pub(in crate::codec) fn applies(package: &Package) -> bool {
         )
 }
 
-pub(in crate::codec) fn decode(
-    source: &[u8],
+pub(in crate::codec) fn decode<'a>(
+    source: &'a [u8],
     name: &str,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     if package.summary.versions.ue5 != 0 {
         if !applies(package) {
@@ -36,13 +36,13 @@ pub(in crate::codec) fn decode(
     decode_record(source, name, reader, package, path, scope)
 }
 
-fn decode_record(
-    source: &[u8],
+fn decode_record<'a>(
+    source: &'a [u8],
     name: &str,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     // UE 4.27 / 5.6–5.8 Niagara/Private/NiagaraModule.cpp, FNiagaraVariableBase::Serialize,
     // FNiagaraVariable::Serialize and operator<<(FNiagaraTypeDefinitionHandle&);

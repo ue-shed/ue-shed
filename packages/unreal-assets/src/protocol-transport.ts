@@ -27,6 +27,7 @@ import type {
 	SavedWorldProgressStore,
 	ScanProgressStore
 } from "./asset-reader.js";
+import { isValidInspectOrAuthoringEvent } from "./inspection-wire-validation.js";
 import { isValidProjectIndexDictionaryPageEvent } from "./project-index-wire-validation.js";
 import { readerPathKey, uniqueRequestPathIndices } from "./protocol-path-identity.js";
 import {
@@ -66,6 +67,8 @@ const TYPE_SIDE_VALIDATION_MIN_FRAME_CHARACTERS = 8 * 1024 * 1024;
 const PROJECT_INDEX_TYPE_SIDE_MIN_FRAME_CHARACTERS = 128 * 1024;
 const MAX_PROTOCOL_TERMINATION_WAIT_MS = 1_000;
 const benchmark = channel("ue-shed.game-text-benchmark");
+/** Per-stage timing events for UAsset protocol frame parsing and validation. */
+const parseTimings = channel("ue-shed.uasset-parse-timings");
 /** Bytes each request moves between the host and a native process, for boundary measurements. */
 const boundary = channel("ue-shed.native-boundary");
 const exactProtocolParseOptions = { onExcessProperty: "error" } as const;
@@ -87,9 +90,10 @@ const isProjectIndexPageFrame = Schema.is(
 
 /** @internal Validate one exact wire event through the measured type-side path. */
 export function validateProtocolEvent<Input>(input: Input, frameCharacters: number): ProtocolEvent {
-	// A dictionary page is most of a Project Index query's bytes. Its exact rules are checked in
-	// one walk; a frame the walk does not accept still goes through the schema below.
+	// Dictionary page, inspect, and authoring frames carry the bulk of UAsset IO JSON bytes.
+	// Their exact rules are checked in one walk; anything not accepted falls back to the schema.
 	if (isValidProjectIndexDictionaryPageEvent(input)) return input;
+	if (isValidInspectOrAuthoringEvent(input)) return input;
 	// Project Index strings usually already satisfy the decoded type (including trimming). Type-side
 	// validation avoids repeating those transformations; the fallback still normalizes wire input.
 	// Their bounded 1–3 MB frames benefit below the general large-frame threshold.
@@ -156,13 +160,25 @@ export class ProtocolStreamValidator {
 	) {}
 
 	pushLine(line: string): ProtocolEvent {
-		const parseStarted = benchmark.hasSubscribers ? performance.now() : undefined;
+		const observeBench = benchmark.hasSubscribers;
+		const observeTimings = parseTimings.hasSubscribers;
+		const parseStarted = observeBench || observeTimings ? performance.now() : undefined;
 		if (line.trim().length === 0) {
 			throw new ProtocolStreamFailure("contract", "Protocol stream contains an empty frame");
 		}
 		let event: ProtocolEvent;
+		let jsonParseMs = 0;
+		let validateMs = 0;
 		try {
-			event = validateProtocolEvent(JSON.parse(line), line.length);
+			const parsed = JSON.parse(line);
+			const afterJson = parseStarted !== undefined ? performance.now() : undefined;
+			if (parseStarted !== undefined && afterJson !== undefined) {
+				jsonParseMs = afterJson - parseStarted;
+			}
+			event = validateProtocolEvent(parsed, line.length);
+			if (afterJson !== undefined) {
+				validateMs = performance.now() - afterJson;
+			}
 		} catch (cause) {
 			throw new ProtocolStreamFailure(
 				"contract",
@@ -174,11 +190,20 @@ export class ProtocolStreamValidator {
 			);
 		}
 		this.push(event);
-		if (parseStarted !== undefined)
+		if (observeBench && parseStarted !== undefined)
 			benchmark.publish({
 				stage: "tsFrameParse",
 				requestId: event.requestId,
 				ms: performance.now() - parseStarted
+			});
+		if (observeTimings)
+			parseTimings.publish({
+				kind: event.kind,
+				resultKind: event.kind === "result" ? event.result.kind : undefined,
+				requestId: event.requestId,
+				frameCharacters: line.length,
+				jsonParseMs,
+				validateMs
 			});
 		return event;
 	}
@@ -2017,19 +2042,32 @@ export function invokeProtocolSessionSingleWithEvidence<A>(options: {
 	readonly session: UassetProtocolSession;
 	readonly onEvent?: (event: ProtocolEvent) => void;
 }): Effect.Effect<ProtocolSingleEvidence<A>, AssetReaderError> {
-	return Effect.tryPromise({
-		try: (signal) =>
-			collectProtocolSingleEvents({
-				events: options.session.events({
-					request: options.request,
-					signal,
-					timeoutMs: options.configuration.timeoutMs,
-					...(options.onEvent === undefined ? undefined : { onEvent: options.onEvent })
+	return Effect.suspend(() => {
+		const startedAt = performance.now();
+		return Effect.tryPromise({
+			try: (signal) =>
+				collectProtocolSingleEvents({
+					events: options.session.events({
+						request: options.request,
+						signal,
+						timeoutMs: options.configuration.timeoutMs,
+						...(options.onEvent === undefined
+							? undefined
+							: { onEvent: options.onEvent })
+					}),
+					expected: options.expected,
+					select: options.select
 				}),
-				expected: options.expected,
-				select: options.select
-			}),
-		catch: (cause) => mapProtocolFailure(cause, options.operation, options.path)
+			catch: (cause) => mapProtocolFailure(cause, options.operation, options.path)
+		}).pipe(
+			Effect.tap((evidence) =>
+				Effect.annotateCurrentSpan({
+					"uasset.operation": options.operation,
+					"uasset.outcome": evidence.outcome,
+					"uasset.total_ms": Math.round((performance.now() - startedAt) * 1000) / 1000
+				})
+			)
+		);
 	}).pipe(
 		Effect.withSpan(`unreal_assets.protocol_${options.operation}`, {
 			attributes: { "unreal.asset_path": options.path }

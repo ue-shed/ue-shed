@@ -64,6 +64,30 @@ describe("saved asset inspection wire contract", () => {
 		).toBe(null);
 	});
 
+	it("returns a value detached from the input it decoded", async () => {
+		const input = {
+			assets: [],
+			decode_errors: [],
+			package: {
+				name: "/Game/Empty",
+				package_flags: 0,
+				summary_size: 64,
+				total_header_size: 128,
+				version: { legacy_file: 0, legacy_ue3: 0, ue4: 1, ue5: 0, licensee: 0 }
+			},
+			path: "Content/Empty.uasset",
+			schema_version: 8,
+			status: "ok"
+		};
+		const decode = decodeSavedAssetInspection(input);
+		Reflect.set(input, "path", 7);
+		input.package.name = "/Game/Changed";
+		const inspection = await Effect.runPromise(decode);
+		expect(inspection).not.toBe(input);
+		expect(inspection.path).toBe("Content/Empty.uasset");
+		expect(inspection.package.name).toBe("/Game/Empty");
+	});
+
 	it("rejects an inspection with an unknown asset kind", async () => {
 		const result = await Effect.runPromise(
 			Effect.result(

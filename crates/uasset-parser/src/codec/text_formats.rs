@@ -4,11 +4,11 @@ use crate::property::{NamedTextFormatArgument, TextFormatArgumentValue};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-pub(super) fn retry_record(
-    source: &[u8],
+pub(super) fn retry_record<'a>(
+    source: &'a [u8],
     record: &PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Option<PropertyValue> {
     let name = package.resolve_name_str(record.type_name.name)?;
     if !matches!(

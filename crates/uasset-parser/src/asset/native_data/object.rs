@@ -136,14 +136,94 @@ fn native_bool(
     recipe: &str,
     path: &ObjectPath,
 ) -> Result<PropertyValue, AssetError> {
-    match modeled_data(reader, context, recipe, path)? {
-        NativeValue::Bool(false) => Ok(PropertyValue::Bool(false)),
-        NativeValue::Bool(true) => Err(AssetError::new(
+    let flag = if crate::schema::is_embedded_schema_provider(context.schemas) {
+        reader.read_bool(path.as_str())?
+    } else {
+        match modeled_data(reader, context, recipe, path)? {
+            NativeValue::Bool(flag) => flag,
+            _ => return Err(invalid_layout(path, recipe)),
+        }
+    };
+    if flag {
+        Err(AssetError::new(
             AssetErrorKind::UnsupportedFormat,
             format!("{path}: {recipe} contains cooked data in an uncooked package"),
-        )),
-        _ => Err(invalid_layout(path, recipe)),
+        ))
+    } else {
+        Ok(PropertyValue::Bool(false))
     }
+}
+
+fn decode_ucs_modified_properties(
+    reader: &mut Reader<'_>,
+    context: &AssetDecodeContext<'_>,
+    path: &ObjectPath,
+) -> Result<Vec<PropertyValue>, AssetError> {
+    if !crate::schema::is_embedded_schema_provider(context.schemas) {
+        let NativeValue::Array(values) = modeled_data(
+            reader,
+            context,
+            "UActorComponent.UCSModifiedProperties",
+            path,
+        )?
+        else {
+            return Err(invalid_layout(path, "UCSModifiedProperties"));
+        };
+        return values
+            .into_iter()
+            .map(|value| member(value, context.package, path))
+            .collect();
+    }
+    let path_str = path.as_str();
+    let count = reader.read_count(&format_args!("{path_str}.Count"))?;
+    let capacity = reader.checked_vec_capacity::<PropertyValue>(count, 28, path_str)?;
+    if count == 0 {
+        return Ok(Vec::new());
+    }
+    // Read every record from the archive before validating references so truncation/archive
+    // errors take precedence in the exact same order as `decode_native_layout` + `member`.
+    let mut raw = Vec::with_capacity(capacity);
+    for index in 0..count {
+        let parent = PackageIndex::from_raw(
+            reader.read_i32(&format_args!("{path_str}[{index}].MemberParent"))?,
+        );
+        let name = reader.read_name_ref(&format_args!("{path_str}[{index}].MemberName"))?;
+        let guid = reader.read_guid(&format_args!("{path_str}[{index}].MemberGuid"))?;
+        raw.push((parent, name, guid));
+    }
+    let package = context.package;
+    let mut result = Vec::with_capacity(raw.len());
+    for (parent, name, guid) in raw {
+        if parent != PackageIndex::Null && package.resolve_index_str(parent).is_none() {
+            return Err(AssetError::new(
+                AssetErrorKind::MalformedData,
+                format!("{path}: modified member parent is outside the package tables"),
+            ));
+        }
+        if !package.has_name(name) {
+            return Err(AssetError::new(
+                AssetErrorKind::MalformedData,
+                format!("{path}: modified member name is outside the name table"),
+            ));
+        }
+        result.push(PropertyValue::NativeStruct {
+            fields: vec![
+                NativeProperty {
+                    name: Cow::Borrowed("MemberParent"),
+                    value: PropertyValue::ObjectRef(parent),
+                },
+                NativeProperty {
+                    name: Cow::Borrowed("MemberName"),
+                    value: PropertyValue::Name(name),
+                },
+                NativeProperty {
+                    name: Cow::Borrowed("MemberGuid"),
+                    value: PropertyValue::Guid(guid),
+                },
+            ],
+        });
+    }
+    Ok(result)
 }
 
 fn member(
@@ -290,41 +370,32 @@ pub(crate) fn decode(
                 ));
             }
         };
-    let mut fields = Vec::new();
-    if actor
+    let read_actor_cooked_label = actor
         && facts.map_or_else(
             || custom_version(package, SPECIAL_PROJECT) >= 4,
             |facts| facts.summary.actor_cooked_label,
-        )
-    {
+        );
+    let read_ucs_modified = component
+        && facts.map_or_else(
+            || custom_version(package, FORTNITE_RELEASE) >= 4,
+            |facts| facts.summary.component_ucs_modified,
+        );
+    let mut fields =
+        Vec::with_capacity(usize::from(read_actor_cooked_label) + usize::from(read_ucs_modified));
+    if read_actor_cooked_label {
         fields.push(NativeProperty {
             name: Cow::Borrowed("ActorLabelIsCooked"),
             value: native_bool(reader, context, "AActor.CookedLabel", &export.object_path)?,
         });
     }
-    if component
-        && facts.map_or_else(
-            || custom_version(package, FORTNITE_RELEASE) >= 4,
-            |facts| facts.summary.component_ucs_modified,
-        )
-    {
-        let NativeValue::Array(values) = modeled_data(
-            reader,
-            context,
-            "UActorComponent.UCSModifiedProperties",
-            &export.object_path,
-        )?
-        else {
-            return Err(invalid_layout(&export.object_path, "UCSModifiedProperties"));
-        };
+    if read_ucs_modified {
         fields.push(NativeProperty {
             name: Cow::Borrowed("UCSModifiedProperties"),
-            value: PropertyValue::Array(
-                values
-                    .into_iter()
-                    .map(|value| member(value, context.package, &export.object_path))
-                    .collect::<Result<_, _>>()?,
-            ),
+            value: PropertyValue::Array(decode_ucs_modified_properties(
+                reader,
+                context,
+                &export.object_path,
+            )?),
         });
     }
     // Only an explicitly saved true flag proves this conditional branch. An absent flag in

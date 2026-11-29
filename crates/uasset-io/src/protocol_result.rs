@@ -4,7 +4,8 @@
 //! They are boundary types, not parser internals: a decoder can accept a result frame without
 //! pulling the Effect CLI or a filesystem implementation into the parser crate.
 
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
 
 mod project_index_dictionary;
 pub use project_index_dictionary::{
@@ -552,7 +553,71 @@ impl SavedAssetPackageTextRecord {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+impl SavedAssetScanSummary {
+    fn serialize_fields_into_map<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        map.serialize_entry("cacheHits", &self.cache_hits)?;
+        map.serialize_entry("depth", &self.depth)?;
+        map.serialize_entry("diagnostics", &self.diagnostics)?;
+        map.serialize_entry("emittedAssets", &self.emitted_assets)?;
+        map.serialize_entry("failedAssets", &self.failed_assets)?;
+        if let Some(inventory_complete) = &self.inventory_complete {
+            map.serialize_entry("inventoryComplete", inventory_complete)?;
+        }
+        if let Some(inventory_files) = &self.inventory_files {
+            map.serialize_entry("inventoryFiles", inventory_files)?;
+        }
+        map.serialize_entry("partialAssets", &self.partial_assets)?;
+        map.serialize_entry("projectRoot", &self.project_root)?;
+        map.serialize_entry("roots", &self.roots)?;
+        map.serialize_entry("scannedAssets", &self.scanned_assets)?;
+        map.serialize_entry("schema_version", &self.schema_version)?;
+        map.serialize_entry("skippedAssets", &self.skipped_assets)
+    }
+
+    fn field_count(&self) -> usize {
+        11 + usize::from(self.inventory_complete.is_some())
+            + usize::from(self.inventory_files.is_some())
+    }
+}
+
+impl<O: Serialize> SavedAssetPackageTextRecord<O> {
+    fn serialize_fields_into_map<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
+        map.serialize_entry("fileBytes", &self.file_bytes)?;
+        map.serialize_entry("path", &self.path)?;
+        if let Some(package_name) = &self.package_name {
+            map.serialize_entry("packageName", package_name)?;
+        }
+        if let Some(asset_class) = &self.asset_class {
+            map.serialize_entry("assetClass", asset_class)?;
+        }
+        map.serialize_entry("schema_version", &self.schema_version)?;
+        map.serialize_entry("status", &self.status)?;
+        map.serialize_entry("decodeErrors", &self.decode_errors)?;
+        map.serialize_entry("occurrences", &self.occurrences)?;
+        map.serialize_entry("gapCounts", &self.gap_counts)?;
+        if let Some(text_gap_counts) = &self.text_gap_counts {
+            map.serialize_entry("textGapCounts", text_gap_counts)?;
+        }
+        map.serialize_entry("gapSamples", &self.gap_samples)?;
+        if let Some(gather_coverage) = &self.gather_coverage {
+            map.serialize_entry("gatherCoverage", gather_coverage)?;
+        }
+        if !self.blueprint_classes.is_empty() {
+            map.serialize_entry("blueprintClasses", &self.blueprint_classes)?;
+        }
+        Ok(())
+    }
+
+    fn field_count(&self) -> usize {
+        8 + usize::from(self.package_name.is_some())
+            + usize::from(self.asset_class.is_some())
+            + usize::from(self.text_gap_counts.is_some())
+            + usize::from(self.gather_coverage.is_some())
+            + usize::from(!self.blueprint_classes.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "event", deny_unknown_fields)]
 pub enum SavedAssetPackageTextEvent {
     #[serde(rename = "text_package_record")]
@@ -573,6 +638,42 @@ pub enum SavedAssetPackageTextEvent {
         #[serde(rename = "retrySafe")]
         retry_safe: bool,
     },
+}
+
+impl Serialize for SavedAssetPackageTextEvent {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match self {
+            Self::Package { record } => {
+                let mut map = serializer.serialize_map(Some(1 + record.field_count()))?;
+                map.serialize_entry("event", "text_package_record")?;
+                record.serialize_fields_into_map(&mut map)?;
+                map.end()
+            }
+            Self::Summary { summary } => {
+                let mut map = serializer.serialize_map(Some(1 + summary.field_count()))?;
+                map.serialize_entry("event", "text_summary")?;
+                summary.serialize_fields_into_map(&mut map)?;
+                map.end()
+            }
+            Self::Error {
+                code,
+                message,
+                path,
+                retry_safe,
+            } => {
+                let mut map = serializer.serialize_map(Some(5))?;
+                map.serialize_entry("event", "error")?;
+                map.serialize_entry("code", code)?;
+                map.serialize_entry("message", message)?;
+                map.serialize_entry("path", path)?;
+                map.serialize_entry("retrySafe", retry_safe)?;
+                map.end()
+            }
+        }
+    }
 }
 
 pub use uasset_inspection::blueprint_classes::SavedAssetBlueprintClasses;

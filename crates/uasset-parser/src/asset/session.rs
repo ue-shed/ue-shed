@@ -15,7 +15,7 @@ use super::{
 
 /// FNV-1a, for the session's small maps keyed by package indexes. Their keys come from one
 /// package's own tables, so a keyed hash buys nothing over a cheap one.
-pub(super) struct FnvHasher(u64);
+pub(crate) struct FnvHasher(u64);
 
 impl Default for FnvHasher {
     fn default() -> Self {

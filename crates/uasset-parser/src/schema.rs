@@ -4,7 +4,7 @@ use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::native::NativeLayout;
+use crate::native::{CompiledLayout, NativeLayout};
 use crate::package::ObjectPath;
 
 pub const SOURCE_MODEL_SCHEMA_VERSION: u8 = 9;
@@ -146,6 +146,10 @@ struct BuiltinSchemaIndex {
     /// Sorted addresses of the embedded native layouts that pass [`NativeLayout`] validation,
     /// so decoding them can skip revalidating an immutable layout on every export.
     validated_layouts: Box<[usize]>,
+    /// Pre-validated, pre-sized native layouts bucketed by key length for direct decoding into
+    /// `PropertyValue` without `BTreeMap` lookups or `NativeValue` intermediates.
+    compiled_layouts: Vec<Vec<(&'static str, CompiledLayout)>>,
+    longest_compiled_layout: usize,
 }
 static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
     let model = &*DEFAULT_SOURCE_MODEL;
@@ -165,12 +169,18 @@ static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
         }
         structs[path.len()].push((path, i));
     }
-    let mut validated_layouts: Vec<usize> = model
-        .native_layouts
-        .values()
-        .filter(|layout| layout.validate().is_ok())
-        .map(|layout| std::ptr::from_ref(layout).addr())
-        .collect();
+    let mut validated_layouts = Vec::with_capacity(model.native_layouts.len());
+    let mut compiled_layouts: Vec<Vec<(&'static str, CompiledLayout)>> = Vec::new();
+    for (name, layout) in &model.native_layouts {
+        if let Ok(compiled) = CompiledLayout::compile(layout) {
+            validated_layouts.push(std::ptr::from_ref(layout).addr());
+            let key = name.as_str();
+            if compiled_layouts.len() <= key.len() {
+                compiled_layouts.resize_with(key.len() + 1, Vec::new);
+            }
+            compiled_layouts[key.len()].push((key, compiled));
+        }
+    }
     validated_layouts.sort_unstable();
     BuiltinSchemaIndex {
         longest_class: classes.len().saturating_sub(1),
@@ -178,6 +188,8 @@ static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
         classes,
         structs,
         validated_layouts: validated_layouts.into_boxed_slice(),
+        longest_compiled_layout: compiled_layouts.len().saturating_sub(1),
+        compiled_layouts,
     }
 });
 impl BuiltinSchemaIndex {
@@ -202,11 +214,34 @@ impl BuiltinSchemaIndex {
             Self::lookup(&self.structs, path)
         }
     }
+    fn compiled_layout(&self, cpp_name: &str) -> Option<&CompiledLayout> {
+        if cpp_name.len() > self.longest_compiled_layout {
+            return None;
+        }
+        self.compiled_layouts
+            .get(cpp_name.len())?
+            .iter()
+            .find(|(key, _)| *key == cpp_name)
+            .map(|(_, compiled)| compiled)
+    }
 }
 fn builtin_schema_index(model: &SourceModel) -> Option<&'static BuiltinSchemaIndex> {
     Lazy::get(&DEFAULT_SOURCE_MODEL)
         .filter(|builtin| std::ptr::eq(*builtin, model))
         .map(|_| &*BUILTIN_SCHEMA_INDEX)
+}
+
+/// Whether `schemas` is the immutable embedded UE 5.7 source model.
+#[inline]
+pub(crate) fn is_embedded_schema_provider(schemas: &dyn SchemaProvider) -> bool {
+    Lazy::get(&DEFAULT_SOURCE_MODEL)
+        .is_some_and(|builtin| std::ptr::addr_eq(schemas, builtin as &dyn SchemaProvider))
+}
+
+/// Returns the pre-validated, pre-sized compiled layout for an embedded model entry.
+#[inline]
+pub(crate) fn embedded_compiled_layout(cpp_name: &str) -> Option<&'static CompiledLayout> {
+    BUILTIN_SCHEMA_INDEX.compiled_layout(cpp_name)
 }
 
 /// Whether `layout` is one of the embedded model's own layouts and has already passed the
@@ -232,6 +267,15 @@ pub fn embedded_property_bag_ue58_model() -> &'static SourceModel {
             .expect("embedded UE 5.8 property-bag model must be valid")
     });
     &MODEL
+}
+
+pub(crate) fn embedded_property_bag_ue58_v5_suffix() -> Option<&'static CompiledLayout> {
+    static COMPILED: Lazy<Option<CompiledLayout>> = Lazy::new(|| {
+        embedded_property_bag_ue58_model()
+            .native_layout("FPropertyBagDescriptorV5Suffix")
+            .and_then(|layout| CompiledLayout::compile(layout).ok())
+    });
+    COMPILED.as_ref()
 }
 
 pub trait SchemaProvider {

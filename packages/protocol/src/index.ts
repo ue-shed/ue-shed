@@ -497,6 +497,8 @@ export {
 	UAssetIoResourceLimits,
 	UAssetIoResult
 } from "./uasset-io.js";
+export { isValidAuthoringTableSnapshotV2 } from "./authoring-fast-validate.js";
+export { isValidSavedAssetInspection } from "./uasset-inspection-fast-validate.js";
 export {
 	decodeSavedAssetCatalogInspection,
 	decodeSavedAssetInspection,

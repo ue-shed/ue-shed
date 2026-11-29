@@ -25,28 +25,79 @@ const INDEX_NONE: i32 = -1;
 const MAX_PROPERTY_DECODE_DEPTH: usize = 64;
 const RICH_CURVE_KEY_SERIALIZED_BYTES: u64 = 27;
 
+const MAX_SESSION_STRUCT_REPLAY_TYPES: usize = 64;
+
+/// Session-scoped tagged-struct replays keyed by struct type name, holding at most
+/// [`MAX_SESSION_STRUCT_REPLAY_TYPES`] types. A struct being read takes its entry out, so nested
+/// reads of the same type do not alias it; taken entries still count toward the limit.
+#[derive(Default)]
+pub(crate) struct StructReplayCache<'a> {
+    replays: std::collections::HashMap<
+        crate::archive::NameRef,
+        ElementReplays<'a>,
+        std::hash::BuildHasherDefault<crate::asset::FnvHasher>,
+    >,
+    taken: usize,
+}
+
+impl<'a> StructReplayCache<'a> {
+    /// The replays for `key`, or new learning replays when the limit leaves room for its type.
+    /// Every entry taken must be passed back to [`Self::restore`].
+    fn take(&mut self, key: crate::archive::NameRef) -> Option<ElementReplays<'a>> {
+        let replays = match self.replays.remove(&key) {
+            Some(replays) => replays,
+            None if self.replays.len() + self.taken < MAX_SESSION_STRUCT_REPLAY_TYPES => {
+                ElementReplays {
+                    learning: true,
+                    ..ElementReplays::default()
+                }
+            }
+            None => return None,
+        };
+        self.taken += 1;
+        Some(replays)
+    }
+
+    /// Returns a taken entry. A nested read of the same type may have restored one first; that
+    /// one is kept.
+    fn restore(&mut self, key: crate::archive::NameRef, replays: ElementReplays<'a>) {
+        self.taken -= 1;
+        self.replays.entry(key).or_insert(replays);
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct DecodeScope<'f> {
+pub(crate) struct DecodeScope<'f, 'a> {
     pub(crate) depth: usize,
-    pub(crate) filter: Option<&'f dyn PropertyDecodeFilter>,
+    pub(crate) filter: Option<&'a dyn PropertyDecodeFilter>,
     formatted_text_budget: Option<&'f std::cell::Cell<usize>>,
     /// The filter's [`PropertyDecodeFilter::omit_unrequested_records`] answer, asked once.
     omit_unrequested: bool,
     /// Whether each package name is one of [`crate::asset::DECODER_READ_PROPERTIES`], indexed by
     /// name-map entry. A session builds it once for its package; without it, names are compared.
     decoder_read_names: Option<&'f [bool]>,
+    /// Optional session-level replay table for nested tagged structs across exports/containers.
+    struct_replays: Option<&'f std::cell::RefCell<StructReplayCache<'a>>>,
 }
 
-impl<'f> DecodeScope<'f> {
-    pub(crate) fn root(filter: Option<&'f dyn PropertyDecodeFilter>) -> Self {
+impl<'f, 'a> DecodeScope<'f, 'a> {
+    pub(crate) fn root(filter: Option<&'a dyn PropertyDecodeFilter>) -> Self {
         Self::root_with_names(filter, None)
     }
 
     /// A root scope that answers decoder-owned name checks from `decoder_read_names`, which must
     /// be [`decoder_read_name_table`] of the package being decoded.
     pub(crate) fn root_with_names(
-        filter: Option<&'f dyn PropertyDecodeFilter>,
+        filter: Option<&'a dyn PropertyDecodeFilter>,
         decoder_read_names: Option<&'f [bool]>,
+    ) -> Self {
+        Self::root_with_session(filter, decoder_read_names, None)
+    }
+
+    pub(crate) fn root_with_session(
+        filter: Option<&'a dyn PropertyDecodeFilter>,
+        decoder_read_names: Option<&'f [bool]>,
+        struct_replays: Option<&'f std::cell::RefCell<StructReplayCache<'a>>>,
     ) -> Self {
         Self {
             depth: 0,
@@ -54,6 +105,7 @@ impl<'f> DecodeScope<'f> {
             formatted_text_budget: None,
             omit_unrequested: filter.is_some_and(|filter| filter.omit_unrequested_records()),
             decoder_read_names,
+            struct_replays,
         }
     }
 
@@ -95,17 +147,17 @@ impl<'f> DecodeScope<'f> {
 /// Skips the tags a filter that omits declined records can never request, judged from the tag's
 /// name and top-level type before its record is built. A skipped record would have been decoded
 /// as `RawReason::NotRequested` and then omitted, so the decoded stream is unchanged.
-struct UnrequestedTags<'s> {
+struct UnrequestedTags<'s, 'a> {
     package: &'s Package,
     filter: &'s dyn PropertyDecodeFilter,
-    scope: DecodeScope<'s>,
+    scope: DecodeScope<'s, 'a>,
 }
 
-impl<'s> UnrequestedTags<'s> {
+impl<'s, 'a> UnrequestedTags<'s, 'a> {
     /// The skipper for tagged streams decoded under `scope`, when its filter omits declined
     /// records. Otherwise every declined record stays in the stream and must be built.
     #[inline]
-    fn of(package: &'s Package, scope: DecodeScope<'s>) -> Option<Self> {
+    fn of(package: &'s Package, scope: DecodeScope<'s, 'a>) -> Option<Self> {
         let filter = scope.filter.filter(|_| scope.omit_unrequested)?;
         Some(Self {
             package,
@@ -115,7 +167,7 @@ impl<'s> UnrequestedTags<'s> {
     }
 }
 
-impl crate::property::TagSkip for UnrequestedTags<'_> {
+impl crate::property::TagSkip for UnrequestedTags<'_, '_> {
     const ACTIVE: bool = true;
 
     #[inline]
@@ -133,7 +185,7 @@ impl crate::property::TagSkip for UnrequestedTags<'_> {
 pub(crate) fn read_tagged_stream_for_scope(
     reader: &mut Reader<'_>,
     package: &Package,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, '_>,
     path: &(impl fmt::Display + ?Sized),
     skipped: Option<&mut Vec<crate::property::SkippedTag>>,
 ) -> Result<PropertyStream, PropertyError> {
@@ -155,7 +207,7 @@ pub(crate) fn read_tagged_stream_for_scope(
 pub(crate) fn read_uobject_tagged_stream_for_scope(
     reader: &mut Reader<'_>,
     package: &Package,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, '_>,
     path: &(impl fmt::Display + ?Sized),
     skipped: Option<&mut Vec<crate::property::SkippedTag>>,
 ) -> Result<PropertyStream, PropertyError> {
@@ -397,11 +449,11 @@ pub fn decode_property_stream_values(
 }
 
 /// Applies the host filter to every tagged stream, keeping parser-owned reads materialized.
-pub(crate) fn decode_property_stream_values_at_depth(
-    source: &[u8],
+pub(crate) fn decode_property_stream_values_at_depth<'a>(
+    source: &'a [u8],
     stream: &mut PropertyStream,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     for record in &mut stream.records {
         decode_property_record_filtered(source, record, package, scope)?;
@@ -414,11 +466,11 @@ pub(crate) fn decode_property_stream_values_at_depth(
 }
 
 #[inline]
-pub(crate) fn decode_property_record_filtered(
-    source: &[u8],
+pub(crate) fn decode_property_record_filtered<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     let requested = scope.filter.is_none_or(|filter| {
         scope.is_decoder_read(package, record) || filter.decode(package, record)
@@ -457,6 +509,12 @@ pub(crate) enum ReplayDecodePlan {
     Bool,
     Vector,
     Rotator,
+    Guid,
+    LinearColor,
+    Color,
+    IntPoint,
+    DateTime,
+    ObjectRefArray,
     Name,
     Enum,
     String,
@@ -491,24 +549,35 @@ impl ReplayDecodePlan {
         if record.flags.is_skipped() {
             return Self::Ordinary;
         }
-        if package.resolve_name_cow(record.type_name.name).as_deref() == Some("StructProperty")
+        let type_name = package.resolve_name_cow(record.type_name.name);
+        if type_name.as_deref() == Some("StructProperty")
             && !record.struct_guid.is_some_and(|guid| !guid.is_zero())
-            && package.summary.versions.is_at_least_ue5(1004)
-            && record.payload.len() == 24
         {
-            match resolve_math_struct_name(package, &record.type_name).as_deref() {
-                Some("Vector") => return Self::Vector,
-                Some("Rotator") => return Self::Rotator,
-                _ => {}
+            if package.summary.versions.is_at_least_ue5(1004) && record.payload.len() == 24 {
+                match resolve_math_struct_name(package, &record.type_name).as_deref() {
+                    Some("Vector") => return Self::Vector,
+                    Some("Rotator") => return Self::Rotator,
+                    _ => {}
+                }
+            }
+            if record.flags.is_binary_or_native() {
+                match (
+                    resolve_math_struct_name(package, &record.type_name).as_deref(),
+                    record.payload.len(),
+                ) {
+                    (Some("Guid"), 16) => return Self::Guid,
+                    (Some("LinearColor"), 16) => return Self::LinearColor,
+                    (Some("Color"), 4) => return Self::Color,
+                    (Some("IntPoint"), 8) => return Self::IntPoint,
+                    (Some("DateTime"), 8) => return Self::DateTime,
+                    _ => return Self::Ordinary,
+                }
             }
         }
         if record.flags.is_binary_or_native() {
             return Self::Ordinary;
         }
-        match (
-            package.resolve_name_cow(record.type_name.name).as_deref(),
-            record.payload.len(),
-        ) {
+        match (type_name.as_deref(), record.payload.len()) {
             (Some("IntProperty" | "Int32Property"), 4) => Self::Int32,
             (Some("FloatProperty"), 4) => Self::Float,
             (Some("DoubleProperty"), 8) => Self::Double,
@@ -527,6 +596,22 @@ impl ReplayDecodePlan {
             (Some("Int64Property"), 8) => Self::Int64,
             (Some("UInt64Property"), 8) => Self::UInt64,
             (Some("StrProperty"), _) => Self::String,
+            (Some("ArrayProperty"), _)
+                if !package.summary.versions.uses_legacy_property_tags()
+                    && record.type_name.parameters.len() == 1
+                    && record.type_name.parameters[0].parameters.is_empty()
+                    && matches!(
+                        package.resolve_name_str(record.type_name.parameters[0].name),
+                        Some(
+                            "ObjectProperty"
+                                | "ClassProperty"
+                                | "WeakObjectProperty"
+                                | "InterfaceProperty"
+                        )
+                    ) =>
+            {
+                Self::ObjectRefArray
+            }
             _ => Self::Ordinary,
         }
     }
@@ -534,11 +619,11 @@ impl ReplayDecodePlan {
 
 // Every shortcut checks its current payload. A miss uses the ordinary diagnostic path.
 #[inline]
-pub(crate) fn decode_replayed_property_record(
-    source: &[u8],
+pub(crate) fn decode_replayed_property_record<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
     plan: ReplayDecodePlan,
 ) -> Result<(), PropertyError> {
     // A prepared `NotRequested` already holds this filter's answer for this header.
@@ -597,6 +682,74 @@ pub(crate) fn decode_replayed_property_record(
             })
         }
         ReplayDecodePlan::Vector | ReplayDecodePlan::Rotator => None,
+        ReplayDecodePlan::Guid => exact_scalar_bytes::<16>(source, record.payload).map(|bytes| {
+            let (words, _) = bytes.as_chunks::<4>();
+            PropertyValue::Guid(Guid {
+                a: u32::from_le_bytes(words[0]),
+                b: u32::from_le_bytes(words[1]),
+                c: u32::from_le_bytes(words[2]),
+                d: u32::from_le_bytes(words[3]),
+            })
+        }),
+        ReplayDecodePlan::LinearColor => {
+            exact_scalar_bytes::<16>(source, record.payload).map(|bytes| {
+                let (words, _) = bytes.as_chunks::<4>();
+                PropertyValue::LinearColor(LinearColorValue {
+                    r: f32::from_le_bytes(words[0]),
+                    g: f32::from_le_bytes(words[1]),
+                    b: f32::from_le_bytes(words[2]),
+                    a: f32::from_le_bytes(words[3]),
+                })
+            })
+        }
+        ReplayDecodePlan::Color => exact_scalar_bytes::<4>(source, record.payload).map(|bytes| {
+            PropertyValue::Color(ColorValue {
+                b: bytes[0],
+                g: bytes[1],
+                r: bytes[2],
+                a: bytes[3],
+            })
+        }),
+        ReplayDecodePlan::IntPoint => {
+            exact_scalar_bytes::<8>(source, record.payload).map(|bytes| {
+                let (words, _) = bytes.as_chunks::<4>();
+                PropertyValue::IntPoint(IntPointValue {
+                    x: i32::from_le_bytes(words[0]),
+                    y: i32::from_le_bytes(words[1]),
+                })
+            })
+        }
+        ReplayDecodePlan::DateTime => exact_scalar_bytes::<8>(source, record.payload)
+            .map(|bytes| PropertyValue::DateTime(i64::from_le_bytes(bytes))),
+        ReplayDecodePlan::ObjectRefArray => (|| {
+            let start = usize::try_from(record.payload.offset()).ok()?;
+            let len = usize::try_from(record.payload.len()).ok()?;
+            if len < 4 {
+                return None;
+            }
+            let slice = source.get(start..start.checked_add(len)?)?;
+            let count = i32::from_le_bytes(slice[..4].try_into().ok()?);
+            let count = usize::try_from(count).ok()?;
+            if count.checked_mul(4)?.checked_add(4)? != len {
+                return None;
+            }
+            // The ordinary reader's limits; a count beyond either takes its diagnostic path.
+            let limits = crate::archive::ArchiveLimits::default();
+            if count > limits.max_array_elements
+                || count.checked_mul(std::mem::size_of::<PropertyValue>())?
+                    > limits.max_allocation_bytes
+            {
+                return None;
+            }
+            let mut values = Vec::with_capacity(count);
+            let (chunks, _) = slice[4..].as_chunks::<4>();
+            for chunk in chunks {
+                values.push(PropertyValue::ObjectRef(PackageIndex::from_raw(
+                    i32::from_le_bytes(*chunk),
+                )));
+            }
+            Some(PropertyValue::Array(values))
+        })(),
         ReplayDecodePlan::Int32 => exact_scalar_bytes::<4>(source, record.payload)
             .map(|bytes| PropertyValue::Int(i64::from(i32::from_le_bytes(bytes)))),
         ReplayDecodePlan::Float => exact_scalar_bytes::<4>(source, record.payload)
@@ -627,11 +780,11 @@ pub(crate) fn decode_replayed_property_record(
     }
 }
 
-fn decode_property_record(
-    source: &[u8],
+fn decode_property_record<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     if let Err(error) = decode_property_record_inner(source, record, package, scope) {
         if !package.summary.versions.uses_legacy_property_tags() && error.raw_reason().is_none() {
@@ -677,11 +830,11 @@ fn exact_scalar_bytes<const N: usize>(
     source.get(start..start.checked_add(N)?)?.try_into().ok()
 }
 
-fn decode_property_record_inner(
-    source: &[u8],
+fn decode_property_record_inner<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     if record.flags.is_skipped() {
         record.value = PropertyValue::Raw {
@@ -692,7 +845,8 @@ fn decode_property_record_inner(
         return Ok(());
     }
 
-    let Some(type_name) = package.resolve_name_cow(record.type_name.name) else {
+    let type_tree = &record.type_name;
+    let Some(type_name) = package.resolve_name_cow(type_tree.name) else {
         record.value = PropertyValue::Raw {
             reason: RawReason::DecoderRejected("unresolved property type name".to_owned().into()),
         };
@@ -733,10 +887,6 @@ fn decode_property_record_inner(
     };
 
     let legacy = package.summary.versions.uses_legacy_property_tags();
-    let new_tagged_fallback = type_name == "StructProperty"
-        && is_tagged_fallback_native_struct(package, &record.type_name)
-        && resolve_struct_type_name(package, &record.type_name).as_deref()
-            != Some("AnimNotifyEvent");
     let decoded = if let Some(value) = legacy_byte_enum_array(record, &mut payload, package, &path)
     {
         value
@@ -746,7 +896,7 @@ fn decode_property_record_inner(
             scope,
             TypeSpec {
                 name: type_name.as_ref(),
-                tree: &record.type_name,
+                tree: type_tree,
                 struct_guid: record.struct_guid,
             },
             &mut payload,
@@ -759,14 +909,13 @@ fn decode_property_record_inner(
                     type_name.as_ref(),
                     "ArrayProperty" | "SetProperty" | "MapProperty"
                 ) || (type_name == "StructProperty"
-                    && (legacy
-                        || is_tagged_fallback_native_struct(package, &record.type_name))) =>
+                    && (legacy || is_tagged_fallback_native_struct(package, type_tree))) =>
             {
                 match decode_typed_value(
                     source,
                     TypeSpec {
                         name: type_name.as_ref(),
-                        tree: &record.type_name,
+                        tree: type_tree,
                         struct_guid: record.struct_guid,
                     },
                     record.flags,
@@ -782,7 +931,12 @@ fn decode_property_record_inner(
                         };
                         return Ok(());
                     }
-                    Err(error) if new_tagged_fallback => {
+                    Err(error)
+                        if type_name == "StructProperty"
+                            && is_tagged_fallback_native_struct(package, type_tree)
+                            && resolve_struct_type_name(package, type_tree).as_deref()
+                                != Some("AnimNotifyEvent") =>
+                    {
                         record.value = PropertyValue::Raw {
                             reason: RawReason::DecoderRejected(error.to_string().into()),
                         };
@@ -804,7 +958,7 @@ fn decode_property_record_inner(
             source,
             TypeSpec {
                 name: type_name.as_ref(),
-                tree: &record.type_name,
+                tree: type_tree,
                 struct_guid: record.struct_guid,
             },
             record.flags,
@@ -841,14 +995,14 @@ fn decode_property_record_inner(
     Ok(())
 }
 
-fn decode_typed_value(
-    source: &[u8],
+fn decode_typed_value<'a>(
+    source: &'a [u8],
     type_spec: TypeSpec<'_>,
     flags: PropertyTagFlags,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     // Every arm passes its error breadcrumb lazily: readers and nested decoders only
     // stringify `path` when they actually fail, so the happy path is allocation-free.
@@ -1094,12 +1248,12 @@ pub(super) fn decode_soft_object_path(
     })
 }
 
-fn decode_binary_or_native_value(
-    source: &[u8],
-    scope: DecodeScope<'_>,
+fn decode_binary_or_native_value<'a>(
+    source: &'a [u8],
+    scope: DecodeScope<'_, 'a>,
     type_spec: TypeSpec<'_>,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn fmt::Display,
 ) -> Result<Option<PropertyValue>, PropertyError> {
     if type_spec.name == "OptionalProperty" {
@@ -1279,13 +1433,13 @@ fn legacy_byte_enum_array(
     Some(PropertyValue::Array(values))
 }
 
-fn decode_array_value(
-    source: &[u8],
+fn decode_array_value<'a>(
+    source: &'a [u8],
     type_tree: &PropertyTypeName,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
     serializer: ContainerSerializer,
 ) -> Result<PropertyValue, PropertyError> {
     let (inner_type, inner_name) = resolve_inner_type(package, type_tree, path, "ArrayProperty")?;
@@ -1352,13 +1506,13 @@ fn decode_array_value(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn decode_array_elements(
-    source: &[u8],
+fn decode_array_elements<'a>(
+    source: &'a [u8],
     inner: TypeSpec<'_>,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
     count: usize,
     serializer: ContainerSerializer,
 ) -> Result<PropertyValue, PropertyError> {
@@ -1471,13 +1625,13 @@ impl fmt::Display for ElementPath<'_> {
     }
 }
 
-fn decode_set_value(
-    source: &[u8],
+fn decode_set_value<'a>(
+    source: &'a [u8],
     type_tree: &PropertyTypeName,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
     serializer: ContainerSerializer,
 ) -> Result<PropertyValue, PropertyError> {
     let mut decoded_new_layout = false;
@@ -1562,13 +1716,13 @@ fn decode_set_value(
     result.map_err(|error| preserve_opaque_container(error, decoded_new_layout))
 }
 
-fn decode_map_value(
-    source: &[u8],
+fn decode_map_value<'a>(
+    source: &'a [u8],
     type_tree: &PropertyTypeName,
     payload: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
     serializer: ContainerSerializer,
 ) -> Result<PropertyValue, PropertyError> {
     let mut decoded_new_layout = false;
@@ -1694,7 +1848,7 @@ fn decode_container_element<'a>(
     payload: &mut Reader<'_>,
     package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'a>,
+    scope: DecodeScope<'_, 'a>,
     serializer: ContainerSerializer,
     element: Option<&mut ElementReplays<'a>>,
 ) -> Result<Option<PropertyValue>, PropertyError> {
@@ -2246,7 +2400,7 @@ fn decode_struct_value<'a>(
     payload: &mut Reader<'_>,
     package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'a>,
+    scope: DecodeScope<'_, 'a>,
     element: Option<&mut ElementReplays<'a>>,
 ) -> Result<PropertyValue, PropertyError> {
     if scope.depth >= MAX_PROPERTY_DECODE_DEPTH {
@@ -2289,16 +2443,15 @@ fn decode_struct_value<'a>(
     let nested = scope.nested();
     let is_element = element.is_some();
     let (mut stream, decoded) = match element {
-        Some(replays) => replays.read(source, payload, package, nested, path)?,
-        None => (
-            read_tagged_stream_for_scope(payload, package, nested, path, None)?,
-            false,
-        ),
+        Some(replays) if replays.learning || !replays.replays.is_empty() => {
+            replays.read(source, payload, package, nested, path)?
+        }
+        _ => read_struct_with_session_replay(source, type_tree, payload, package, nested, path)?,
     };
     if !decoded {
         decode_property_stream_values_at_depth(source, &mut stream, package, nested)?;
     }
-    if !type_spec.is_user_defined_struct() {
+    if package.summary.versions.uses_legacy_property_tags() && !type_spec.is_user_defined_struct() {
         legacy_structs::declared_containers(source, &mut stream, type_tree, package, nested);
     }
     if !type_spec.is_user_defined_struct() && struct_name.as_deref() == Some("DataTableRowHandle") {
@@ -2325,11 +2478,44 @@ thread_local! {
     static ELEMENT_REPLAY_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn read_struct_with_session_replay<'a>(
+    source: &'a [u8],
+    type_tree: &PropertyTypeName,
+    payload: &mut Reader<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
+    path: &dyn fmt::Display,
+) -> Result<(PropertyStream, bool), PropertyError> {
+    #[cfg(test)]
+    if ELEMENT_REPLAY_DISABLED.with(std::cell::Cell::get) {
+        return Ok((
+            read_tagged_stream_for_scope(payload, package, scope, path, None)?,
+            false,
+        ));
+    }
+    if let Some(cache) = scope.struct_replays
+        && !package.summary.versions.uses_legacy_property_tags()
+        && let Some(struct_key) = type_tree.parameters.first().map(|param| param.name)
+    {
+        // Neither borrow is held across the read, which may re-enter this function.
+        let taken = cache.borrow_mut().take(struct_key);
+        if let Some(mut replays) = taken {
+            let result = replays.read(source, payload, package, scope, path);
+            cache.borrow_mut().restore(struct_key, replays);
+            return result;
+        }
+    }
+    Ok((
+        read_tagged_stream_for_scope(payload, package, scope, path, None)?,
+        false,
+    ))
+}
+
 /// Replays of one container's tagged struct elements, which usually repeat a few saved layouts.
 /// Bounded as DataTable rows are: four layouts, and learning stops after eight straight misses.
 /// Every match is checked against the element's own bytes; a miss reads it ordinarily.
 #[derive(Default)]
-struct ElementReplays<'a> {
+pub(crate) struct ElementReplays<'a> {
     replays: Vec<TaggedStreamReplay<'a>>,
     misses: u8,
     learning: bool,
@@ -2341,7 +2527,7 @@ struct ElementReplays<'a> {
 impl<'a> ElementReplays<'a> {
     /// Whether elements of this type may reach a replayable tagged stream: modern tagged
     /// structs below the depth limit. Native and binary layouts never reach the tagged reader.
-    fn eligible(package: &Package, type_spec: TypeSpec<'_>, scope: DecodeScope<'_>) -> bool {
+    fn eligible(package: &Package, type_spec: TypeSpec<'_>, scope: DecodeScope<'_, '_>) -> bool {
         type_spec.name == "StructProperty"
             && !package.summary.versions.uses_legacy_property_tags()
             && scope.depth < MAX_PROPERTY_DECODE_DEPTH
@@ -2360,7 +2546,7 @@ impl<'a> ElementReplays<'a> {
         source: &'a [u8],
         payload: &mut Reader<'_>,
         package: &'a Package,
-        scope: DecodeScope<'a>,
+        scope: DecodeScope<'_, 'a>,
         path: &dyn fmt::Display,
     ) -> Result<(PropertyStream, bool), PropertyError> {
         if !self.replays.is_empty() {
@@ -6882,11 +7068,11 @@ mod struct_fact_equivalence_tests {
 
 // Frozen checkpoint decoder: compare shortcuts with its guards and exact diagnostics.
 #[cfg(test)]
-fn decode_property_record_reference(
-    source: &[u8],
+fn decode_property_record_reference<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     if let Err(error) = decode_property_record_inner_reference(source, record, package, scope) {
         if !package.summary.versions.uses_legacy_property_tags() && error.raw_reason().is_none() {
@@ -6905,11 +7091,11 @@ fn decode_property_record_reference(
 }
 
 #[cfg(test)]
-fn decode_property_record_inner_reference(
-    source: &[u8],
+fn decode_property_record_inner_reference<'a>(
+    source: &'a [u8],
     record: &mut PropertyRecord,
-    package: &Package,
-    scope: DecodeScope<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
     if record.flags.is_skipped() {
         record.value = PropertyValue::Raw {
@@ -7084,6 +7270,11 @@ mod math_guard_tests {
                 value.yaw.to_bits(),
                 value.roll.to_bits(),
             ]),
+            PropertyValue::LinearColor(value) => Some([
+                u64::from(value.r.to_bits()) << 32 | u64::from(value.g.to_bits()),
+                u64::from(value.b.to_bits()),
+                u64::from(value.a.to_bits()),
+            ]),
             _ => None,
         }
     }
@@ -7099,6 +7290,11 @@ mod math_guard_tests {
                 "/Script/CoreUObject",
                 "/Script/Engine",
                 "Unknown",
+                "Guid",
+                "LinearColor",
+                "Color",
+                "IntPoint",
+                "DateTime",
             ]
             .map(str::to_owned)
             .into(),
@@ -7117,12 +7313,12 @@ mod math_guard_tests {
         };
         for version in [0, 1000, 1004, 1012, 1017, 1018] {
             package.summary.versions.ue5 = version;
-            for identity in [2, 3] {
+            for identity in [2, 3, 7, 8, 9, 10, 11] {
                 for module in [None, Some(4), Some(5), Some(i32::MAX)] {
                     for guid in [None, Some(zero), Some(nonzero)] {
                         for flags in [0, 8, 16, 32, 40, 255] {
                             for depth in [0, 63, 64, 65] {
-                                for length in [0, 11, 12, 13, 23, 24, 25] {
+                                for length in [0, 3, 4, 5, 8, 11, 12, 13, 16, 23, 24, 25] {
                                     let tree = PropertyTypeName {
                                         name: name_ref(0, 0),
                                         parameters: vec![PropertyTypeName {
@@ -7189,6 +7385,200 @@ mod math_guard_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod prepared_object_array_tests {
+    use super::*;
+    use crate::archive::Span;
+    use crate::package::test_package;
+    use crate::test_support::name_ref;
+
+    #[test]
+    fn object_ref_arrays_match_ordinary_records_with_changed_counts_widths_and_inner_types() {
+        let names = [
+            "ArrayProperty",
+            "Value",
+            "ObjectProperty",
+            "ClassProperty",
+            "WeakObjectProperty",
+            "InterfaceProperty",
+            "LazyObjectProperty",
+            "IntProperty",
+            "/Script/CoreUObject",
+        ];
+        let mut package = test_package(names.map(str::to_owned).into());
+        let mut shortcuts = 0;
+        for version in [0, 1000, 1004, 1012, 1017, 1018] {
+            package.summary.versions.ue5 = version;
+            for inner in 2..8 {
+                for inner_parameter in [false, true] {
+                    let tree = PropertyTypeName {
+                        name: name_ref(0, 0),
+                        parameters: vec![PropertyTypeName {
+                            name: name_ref(inner, 0),
+                            parameters: if inner_parameter {
+                                vec![PropertyTypeName {
+                                    name: name_ref(8, 0),
+                                    parameters: vec![],
+                                }]
+                            } else {
+                                vec![]
+                            },
+                        }],
+                    };
+                    for count in [-2, -1, 0, 1, 2, 3, i32::MAX] {
+                        let mut source = vec![0x55; 5];
+                        source.extend(count.to_le_bytes());
+                        source.extend([-3i32, 0, 7].into_iter().flat_map(i32::to_le_bytes));
+                        for flags in [0, 8, 16, 255] {
+                            for depth in [0, 63, 64, 65] {
+                                for length in [0, 3, 4, 7, 8, 12, 16, 17] {
+                                    let record = PropertyRecord {
+                                        name: name_ref(1, 0),
+                                        type_name: tree.clone(),
+                                        array_index: 0,
+                                        flags: PropertyTagFlags(flags),
+                                        property_guid: None,
+                                        struct_guid: None,
+                                        extensions: None,
+                                        payload: Span::new(5, length).unwrap(),
+                                        value: PropertyValue::Raw {
+                                            reason: RawReason::UnsupportedType,
+                                        },
+                                    };
+                                    let plan = ReplayDecodePlan::prepare(&package, &record);
+                                    shortcuts += usize::from(matches!(
+                                        plan,
+                                        ReplayDecodePlan::ObjectRefArray
+                                    ));
+                                    let mut actual = record.clone();
+                                    let mut expected = record;
+                                    let root = DecodeScope::root(None);
+                                    let scope = DecodeScope { depth, ..root };
+                                    let result = decode_replayed_property_record(
+                                        &source,
+                                        &mut actual,
+                                        &package,
+                                        scope,
+                                        plan,
+                                    );
+                                    let reference = decode_property_record_reference(
+                                        &source,
+                                        &mut expected,
+                                        &package,
+                                        scope,
+                                    );
+                                    assert_eq!(
+                                        format!("{result:?}|{actual:?}"),
+                                        format!("{reference:?}|{expected:?}"),
+                                        "version={version} inner={inner} parameter={inner_parameter} count={count} flags={flags:#x} depth={depth} length={length}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            shortcuts > 0,
+            "the object-array shortcut was never prepared"
+        );
+    }
+
+    #[test]
+    fn object_ref_arrays_beyond_the_element_limit_keep_the_ordinary_diagnostic() {
+        let mut package = test_package(
+            ["ArrayProperty", "Value", "ObjectProperty"]
+                .map(str::to_owned)
+                .into(),
+        );
+        package.summary.versions.ue5 = 1018;
+        let limit = crate::archive::ArchiveLimits::default().max_array_elements;
+        for count in [limit, limit + 1] {
+            let mut source = i32::try_from(count).unwrap().to_le_bytes().to_vec();
+            source.resize(4 + count * 4, 0);
+            let record = PropertyRecord {
+                name: name_ref(1, 0),
+                type_name: PropertyTypeName {
+                    name: name_ref(0, 0),
+                    parameters: vec![PropertyTypeName {
+                        name: name_ref(2, 0),
+                        parameters: vec![],
+                    }],
+                },
+                array_index: 0,
+                flags: PropertyTagFlags(0),
+                property_guid: None,
+                struct_guid: None,
+                extensions: None,
+                payload: Span::new(0, source.len() as u64).unwrap(),
+                value: PropertyValue::Raw {
+                    reason: RawReason::UnsupportedType,
+                },
+            };
+            let plan = ReplayDecodePlan::prepare(&package, &record);
+            assert!(matches!(plan, ReplayDecodePlan::ObjectRefArray));
+            let scope = DecodeScope::root(None);
+            let mut actual = record.clone();
+            let mut expected = record;
+            let result =
+                decode_replayed_property_record(&source, &mut actual, &package, scope, plan);
+            let reference =
+                decode_property_record_reference(&source, &mut expected, &package, scope);
+            assert_eq!(
+                format!("{result:?}"),
+                format!("{reference:?}"),
+                "count={count}"
+            );
+            assert!(actual == expected, "count={count}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod struct_replay_cache_tests {
+    use super::*;
+    use crate::test_support::name_ref;
+
+    #[test]
+    fn nested_reads_cannot_grow_the_cache_past_its_type_limit() {
+        let mut cache = StructReplayCache::default();
+        for index in 0..MAX_SESSION_STRUCT_REPLAY_TYPES {
+            let key = name_ref(i32::try_from(index).unwrap(), 0);
+            let replays = cache.take(key).expect("room for a new type");
+            cache.restore(key, replays);
+        }
+        assert_eq!(cache.replays.len(), MAX_SESSION_STRUCT_REPLAY_TYPES);
+
+        // A parent being read still holds its slot, so a new nested type is not admitted.
+        let parent = name_ref(0, 0);
+        let replays = cache.take(parent).expect("a cached type");
+        assert!(
+            cache
+                .take(name_ref(
+                    i32::try_from(MAX_SESSION_STRUCT_REPLAY_TYPES).unwrap(),
+                    0
+                ))
+                .is_none()
+        );
+        // A nested read of the parent's own type is counted too.
+        assert!(cache.take(parent).is_none());
+        cache.restore(parent, replays);
+        assert_eq!(cache.replays.len(), MAX_SESSION_STRUCT_REPLAY_TYPES);
+        assert_eq!(cache.taken, 0);
+
+        // Below the limit, a nested read of the same type restores first and is kept.
+        let mut cache = StructReplayCache::default();
+        let key = name_ref(0, 0);
+        let outer = cache.take(key).expect("outer");
+        let inner = cache.take(key).expect("inner");
+        cache.restore(key, inner);
+        cache.restore(key, outer);
+        assert_eq!(cache.replays.len(), 1);
+        assert_eq!(cache.taken, 0);
     }
 }
 

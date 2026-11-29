@@ -509,7 +509,11 @@ export function editAuthoringText(
 	return identity ? { identity, kind: "text", value: content } : { kind: "text", value: content };
 }
 
-/** Decodes a v1 or v2 snapshot; fails with a `ContractParseError` on any other version or shape. */
+/**
+ * Decodes a v1 or v2 snapshot into a value detached from `input`; fails with a
+ * `ContractParseError` on any other version or shape. Transports that own a freshly parsed frame
+ * may validate it in place with `isValidAuthoringTableSnapshotV2` instead.
+ */
 export const decodeAuthoringTableSnapshot = contractParser(
 	AuthoringTableSnapshot,
 	"AuthoringTableSnapshot"

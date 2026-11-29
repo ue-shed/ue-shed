@@ -12,13 +12,13 @@ pub(super) fn applies(ty: &PropertyTypeName, package: &Package) -> bool {
         })
 }
 
-pub(super) fn decode(
-    source: &[u8],
+pub(super) fn decode<'a>(
+    source: &'a [u8],
     ty: &PropertyTypeName,
     reader: &mut Reader<'_>,
-    package: &Package,
+    package: &'a Package,
     path: &dyn std::fmt::Display,
-    scope: DecodeScope<'_>,
+    scope: DecodeScope<'_, 'a>,
 ) -> Option<PropertyValue> {
     if !applies(ty, package) || scope.depth >= MAX_PROPERTY_DECODE_DEPTH {
         return None;

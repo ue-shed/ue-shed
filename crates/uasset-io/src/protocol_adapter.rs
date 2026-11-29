@@ -5,9 +5,9 @@
 //! only at this process-output boundary.
 
 use std::io::{self, BufRead, Read, Write};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -177,13 +177,19 @@ struct Emitter {
 }
 
 #[derive(Serialize)]
-struct ResultEvent<'a> {
+struct ResultEvent<'a, R: Serialize + ?Sized> {
     contract: &'a Contract,
     kind: &'static str,
     #[serde(rename = "requestId")]
     request_id: &'a str,
     sequence: u64,
-    result: &'a ResultFrame,
+    result: &'a R,
+}
+
+#[derive(Serialize)]
+struct StreamingInspectResult<'a> {
+    kind: &'static str,
+    inspection: &'a uasset_inspection::saved_inspection::StreamingSavedInspection<'a>,
 }
 
 impl Emitter {
@@ -387,6 +393,44 @@ impl Emitter {
         drop(encode_span);
         self.write_frame(&bytes).map_err(emission_failure)
     }
+
+    fn emit_streaming_inspect(
+        &mut self,
+        inspection: &uasset_inspection::saved_inspection::StreamingSavedInspection<'_>,
+    ) -> Result<usize, Failure> {
+        self.cancellation
+            .checkpoint("event emission")
+            .map_err(cancellation_failure)?;
+        let result = StreamingInspectResult {
+            kind: "inspect",
+            inspection,
+        };
+        let event = ResultEvent {
+            contract: &self.contract,
+            kind: "result",
+            request_id: &self.request_id,
+            sequence: self.sequence,
+            result: &result,
+        };
+        #[cfg(feature = "benchmark-timings")]
+        let encode_span = game_text_index::benchmark_timings::Span::new("frameEncode");
+        let bytes = serde_json::to_vec(&event).map_err(|error| Failure {
+            code: "contract".to_owned(),
+            message: format!("could not serialize streaming inspect result: {error}"),
+            retry_safe: false,
+            ..Default::default()
+        })?;
+        #[cfg(feature = "benchmark-timings")]
+        drop(encode_span);
+        let len = bytes.len();
+        self.write_frame(&bytes).map_err(emission_failure)?;
+        Ok(len)
+    }
+}
+
+fn timings_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var_os("UE_SHED_UASSET_TIMINGS").is_some())
 }
 
 fn legacy_decode_error_result(result: &ResultFrame) -> Option<ResultFrame> {
@@ -691,10 +735,63 @@ fn execute_direct(
             Ok(false)
         }
         Operation::Inspect { asset_path } => {
-            let (inspection, partial) =
-                direct_executor::inspect_with_cancellation(asset_path, cancellation)?;
-            emit_typed_result(emitter, &ResultFrame::Inspect { inspection })?;
-            Ok(partial)
+            if asset_path == "-" {
+                return Err(Failure {
+                    code: "io".to_owned(),
+                    message: "protocol inspection does not support stdin asset input".to_owned(),
+                    retry_safe: false,
+                    ..Default::default()
+                });
+            }
+            let record_timings = timings_enabled();
+            let t0 = record_timings.then(Instant::now);
+            direct_executor::checkpoint(cancellation, "read")?;
+            let bytes = std::fs::read(asset_path).map_err(|error| Failure {
+                code: "io".to_owned(),
+                message: format!("could not read asset {asset_path}: {error}"),
+                retry_safe: true,
+                ..Default::default()
+            })?;
+            let t1 = record_timings.then(Instant::now);
+            direct_executor::checkpoint(cancellation, "read")?;
+            direct_executor::checkpoint(cancellation, "parsing")?;
+            let package = uasset_parser::Package::parse(&bytes).map_err(|error| {
+                let code = match error.kind() {
+                    uasset_parser::PackageErrorKind::MalformedData => "malformed_data",
+                    uasset_parser::PackageErrorKind::ResourceLimit => "resource_limit",
+                    uasset_parser::PackageErrorKind::UnsupportedFormat => "unsupported_format",
+                    uasset_parser::PackageErrorKind::UnsupportedVersion => "unsupported_version",
+                    uasset_parser::PackageErrorKind::UnsupportedCapability => {
+                        "unsupported_capability"
+                    }
+                };
+                Failure::new(code, error.detail().to_owned(), false)
+            })?;
+            let t2 = record_timings.then(Instant::now);
+            direct_executor::checkpoint(cancellation, "parsing")?;
+            let view = uasset_inspection::saved_inspection::StreamingSavedInspection::new(
+                asset_path,
+                &bytes,
+                &package,
+                None,
+                emitter.contract.version.minor >= 14,
+            )
+            .map_err(|error| Failure::new(error.code, error.message, error.retry_safe))?;
+            let frame_bytes = emitter.emit_streaming_inspect(&view)?;
+            let t3 = record_timings.then(Instant::now);
+            if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (t0, t1, t2, t3) {
+                eprintln!(
+                    "{{\"uasset_timings\":{{\"op\":\"inspect\",\"file_bytes\":{},\"exports\":{},\"frame_bytes\":{},\"read_ms\":{:.3},\"parse_ms\":{:.3},\"decode_serialize_write_ms\":{:.3},\"total_ms\":{:.3}}}}}",
+                    bytes.len(),
+                    package.exports.len(),
+                    frame_bytes,
+                    t1.duration_since(t0).as_secs_f64() * 1000.0,
+                    t2.duration_since(t1).as_secs_f64() * 1000.0,
+                    t3.duration_since(t2).as_secs_f64() * 1000.0,
+                    t3.duration_since(t0).as_secs_f64() * 1000.0,
+                );
+            }
+            Ok(view.is_partial())
         }
         Operation::Blueprint { asset_path } => {
             let output = direct_executor::blueprint_with_cancellation(asset_path, cancellation)?;

@@ -1907,11 +1907,11 @@ fn decode_skeleton_reference_pose(
     {
         return Ok(None);
     }
-    let value = crate::codec::native_values::property(crate::codec::native_values::read_layout(
+    let value = crate::codec::native_values::read_compiled_property(
         reader,
         "FReferenceSkeletonPose",
         &path.as_str(),
-    )?);
+    )?;
     let PropertyValue::NativeStruct { fields } = &value else {
         unreachable!()
     };

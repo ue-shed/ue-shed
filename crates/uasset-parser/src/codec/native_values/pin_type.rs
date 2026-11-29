@@ -27,7 +27,11 @@ pub(super) fn decode(
             "pin type requires the verified modern editor custom versions",
         ));
     }
-    let mut fields = record_fields(read_layout(reader, "FEdGraphPinTypePrefix", path)?);
+    let mut fields = record_fields(read_compiled_property(
+        reader,
+        "FEdGraphPinTypePrefix",
+        path,
+    )?);
     let container = fields
         .iter()
         .find(|v| v.name == "ContainerType")
@@ -49,7 +53,11 @@ pub(super) fn decode(
     }
     convert_index(&mut fields, "PinSubCategoryObject");
     if container == 3 {
-        let mut terminal = record_fields(read_layout(reader, "FEdGraphTerminalType", path)?);
+        let mut terminal = record_fields(read_compiled_property(
+            reader,
+            "FEdGraphTerminalType",
+            path,
+        )?);
         convert_index(&mut terminal, "TerminalSubCategoryObject");
         fields.push(NativeProperty {
             name: Cow::Borrowed("PinValueType"),
@@ -63,22 +71,21 @@ pub(super) fn decode(
             custom_version(package, [0xD89B5E42, 0x24BD4D46, 0x8412ACA8, 0xDF641779]),
             Some(..36)
         ) {
-        static UE4_SUFFIX: once_cell::sync::Lazy<crate::native::NativeLayout> =
+        static UE4_SUFFIX: once_cell::sync::Lazy<CompiledLayout> =
             once_cell::sync::Lazy::new(|| {
-                let Some(crate::native::NativeLayout::Record { fields }) =
-                    embedded_source_model().native_layout("FEdGraphPinTypeSuffix")
+                let Some(layout) = embedded_source_model().native_layout("FEdGraphPinTypeSuffix")
                 else {
-                    unreachable!()
+                    unreachable!("embedded source model provides FEdGraphPinTypeSuffix")
                 };
-                crate::native::NativeLayout::Record {
-                    fields: fields
-                        .iter()
-                        .filter(|field| field.name != "bSerializeAsSinglePrecisionFloat")
-                        .cloned()
-                        .collect(),
+                match CompiledLayout::compile_record_without_field(
+                    layout,
+                    "bSerializeAsSinglePrecisionFloat",
+                ) {
+                    Ok(compiled) => compiled,
+                    Err(_) => unreachable!("embedded pin suffix layout must compile cleanly"),
                 }
             });
-        decode_native(reader, &UE4_SUFFIX, path).map_err(|failure| match failure {
+        decode_compiled_to_property(reader, &UE4_SUFFIX, path).map_err(|failure| match failure {
             NativeError::Archive(failure) => PropertyError::from(failure),
             NativeError::Layout(message) => error(
                 reader,
@@ -88,24 +95,24 @@ pub(super) fn decode(
             ),
         })?
     } else {
-        read_layout(reader, "FEdGraphPinTypeSuffix", path)?
+        read_compiled_property(reader, "FEdGraphPinTypeSuffix", path)?
     };
     let mut suffix = record_fields(suffix);
     convert_index(&mut suffix, "MemberParent");
     if let Some(field) = suffix.iter_mut().find(|v| v.name == "MemberGuid")
         && let PropertyValue::NativeStruct { fields } = &field.value
     {
-        let words: Vec<_> = fields
-            .iter()
-            .filter_map(|v| {
-                if let PropertyValue::Int(v) = v.value {
-                    Some(v as u32)
-                } else {
-                    None
+        let mut words = [0_u32; 4];
+        let mut count = 0_usize;
+        for v in fields {
+            if let PropertyValue::Int(v) = v.value {
+                if count < 4 {
+                    words[count] = v as u32;
                 }
-            })
-            .collect();
-        if words.len() == 4 {
+                count += 1;
+            }
+        }
+        if count == 4 {
             field.value = PropertyValue::Guid(crate::archive::Guid {
                 a: words[0],
                 b: words[1],
@@ -148,8 +155,8 @@ fn validate_references(
     Ok(())
 }
 
-fn record_fields(value: NativeValue) -> Vec<NativeProperty> {
-    let PropertyValue::NativeStruct { fields } = property(value) else {
+fn record_fields(value: PropertyValue) -> Vec<NativeProperty> {
+    let PropertyValue::NativeStruct { fields } = value else {
         unreachable!("source-checked pin fragments are records")
     };
     fields

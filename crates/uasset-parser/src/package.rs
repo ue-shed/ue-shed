@@ -503,11 +503,21 @@ impl Package {
         if name.number() == 0 {
             Some(std::borrow::Cow::Borrowed(base.as_str()))
         } else {
-            Some(std::borrow::Cow::Owned(format!(
-                "{base}_{}",
-                name.number() - 1
+            Some(std::borrow::Cow::Owned(format_numbered_name(
+                base.as_str(),
+                name.number() - 1,
             )))
         }
+    }
+
+    /// Resolves a name reference to its base table entry and Unreal instance number without
+    /// allocating a numbered string. A `number` of `0` means unsuffixed; `n > 0` renders as
+    /// `{base}_{n - 1}`.
+    #[inline]
+    #[must_use]
+    pub fn resolve_name_parts(&self, name: crate::archive::NameRef) -> Option<(&str, u32)> {
+        let base = self.names.get(usize::try_from(name.index().get()).ok()?)?;
+        Some((base.as_str(), name.number()))
     }
 
     /// Whether a name reference resolves (`resolve_name(name).is_some()`), without rendering it.
@@ -1409,6 +1419,15 @@ fn read_import_map_into<T>(
     let capacity = reader.checked_vec_capacity::<Import>(count, 28, "Imports.Count")?;
     imports.reserve(capacity);
 
+    let has_package_name = !summary
+        .versions
+        .package_flags
+        .contains(PackageFlags::FILTER_EDITOR_ONLY)
+        && summary
+            .versions
+            .is_at_least_ue4(UE4_NON_OUTER_PACKAGE_IMPORT);
+    let has_import_optional = summary.versions.is_at_least_ue5(UE5_OPTIONAL_RESOURCES);
+
     for index in 0..count {
         let path = IndexedPath::new("Imports", index);
         let class_package = reader.read_name_ref(&format_args!("{path}.ClassPackage"))?;
@@ -1418,24 +1437,21 @@ fn read_import_map_into<T>(
         let outer_index = PackageIndex::parse(reader.read_i32(&format_args!("{path}.OuterIndex"))?);
         let object_name = reader.read_name_ref(&format_args!("{path}.ObjectName"))?;
         validate_name_ref(names, object_name, &format_args!("{path}.ObjectName"))?;
-        let package_name = (!summary
-            .versions
-            .package_flags
-            .contains(PackageFlags::FILTER_EDITOR_ONLY)
-            && summary
-                .versions
-                .is_at_least_ue4(UE4_NON_OUTER_PACKAGE_IMPORT))
-        .then(|| {
+        let package_name = if has_package_name {
             let name = reader.read_name_ref(&format_args!("{path}.PackageName"))?;
             validate_name_ref(names, name, &format_args!("{path}.PackageName"))?;
-            Ok::<crate::archive::NameRef, PackageError>(name)
-        })
-        .transpose()?;
-        let import_optional = summary
-            .versions
-            .is_at_least_ue5(UE5_OPTIONAL_RESOURCES)
-            .then(|| read_archive_bool(reader, &format_args!("{path}.bImportOptional")))
-            .transpose()?;
+            Some(name)
+        } else {
+            None
+        };
+        let import_optional = if has_import_optional {
+            Some(read_archive_bool(
+                reader,
+                &format_args!("{path}.bImportOptional"),
+            )?)
+        } else {
+            None
+        };
 
         imports.push(keep(Import {
             class_package,
@@ -1487,89 +1503,207 @@ fn read_export_map_into<T>(
     let capacity = reader.checked_vec_capacity::<Export>(count, 64, "Exports.Count")?;
     exports.reserve(capacity);
 
-    for index in 0..count {
+    let versions = &summary.versions;
+    let has_template_index = versions.is_at_least_ue4(UE4_TEMPLATE_INDEX_IN_COOKED_EXPORTS);
+    let has_64bit_serial = versions.is_at_least_ue4(UE4_64BIT_EXPORTMAP_SERIALSIZES);
+    let has_package_guid = !versions.is_at_least_ue5(UE5_REMOVE_OBJECT_EXPORT_PACKAGE_GUID);
+    let has_inherited = versions.is_at_least_ue5(UE5_TRACK_OBJECT_EXPORT_IS_INHERITED);
+    let has_not_always_loaded = versions.is_at_least_ue4(UE4_LOAD_FOR_EDITOR_GAME);
+    let has_is_asset = versions.is_at_least_ue4(UE4_COOKED_ASSETS_IN_EDITOR_SUPPORT);
+    let has_generate_public_hash = versions.is_at_least_ue5(UE5_OPTIONAL_RESOURCES);
+    let has_preload_deps = versions.is_at_least_ue4(UE4_PRELOAD_DEPENDENCIES_IN_COOKED_EXPORTS);
+    let has_script_offsets = versions.is_at_least_ue5(UE5_SCRIPT_SERIALIZATION_OFFSET);
+    let file_len_u64 = crate::convert::u64_from_usize(file_len);
+
+    let mut start_index = 0_usize;
+    const UE5_MODERN_EXPORT_BYTES: usize = 112;
+    let is_modern_ue5 = has_template_index
+        && has_64bit_serial
+        && !has_package_guid
+        && has_inherited
+        && has_not_always_loaded
+        && has_is_asset
+        && has_generate_public_hash
+        && has_preload_deps
+        && has_script_offsets;
+
+    if is_modern_ue5
+        && let Some(total_bytes) = count.checked_mul(UE5_MODERN_EXPORT_BYTES)
+        && reader.remaining_usize() >= total_bytes
+    {
+        let slice = &reader.remaining_slice()[..total_bytes];
+        let mut parsed = 0_usize;
+        for chunk in slice.as_chunks::<UE5_MODERN_EXPORT_BYTES>().0 {
+            let class_index =
+                PackageIndex::parse(i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+            let super_index =
+                PackageIndex::parse(i32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
+            let template_index = PackageIndex::parse(i32::from_le_bytes([
+                chunk[8], chunk[9], chunk[10], chunk[11],
+            ]));
+            let outer_index = PackageIndex::parse(i32::from_le_bytes([
+                chunk[12], chunk[13], chunk[14], chunk[15],
+            ]));
+            let name_index = u32::from_le_bytes([chunk[16], chunk[17], chunk[18], chunk[19]]);
+            let name_number = u32::from_le_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
+            let object_flags = u32::from_le_bytes([chunk[24], chunk[25], chunk[26], chunk[27]]);
+            let serial_size = i64::from_le_bytes([
+                chunk[28], chunk[29], chunk[30], chunk[31], chunk[32], chunk[33], chunk[34],
+                chunk[35],
+            ]);
+            let serial_offset = i64::from_le_bytes([
+                chunk[36], chunk[37], chunk[38], chunk[39], chunk[40], chunk[41], chunk[42],
+                chunk[43],
+            ]);
+            let b_forced = u32::from_le_bytes([chunk[44], chunk[45], chunk[46], chunk[47]]);
+            let b_not_client = u32::from_le_bytes([chunk[48], chunk[49], chunk[50], chunk[51]]);
+            let b_not_server = u32::from_le_bytes([chunk[52], chunk[53], chunk[54], chunk[55]]);
+            let b_inherited = u32::from_le_bytes([chunk[56], chunk[57], chunk[58], chunk[59]]);
+            let package_flags = u32::from_le_bytes([chunk[60], chunk[61], chunk[62], chunk[63]]);
+            let b_not_always = u32::from_le_bytes([chunk[64], chunk[65], chunk[66], chunk[67]]);
+            let b_is_asset = u32::from_le_bytes([chunk[68], chunk[69], chunk[70], chunk[71]]);
+            let b_gen_hash = u32::from_le_bytes([chunk[72], chunk[73], chunk[74], chunk[75]]);
+            // bytes 76..96: PreloadDependencies (5 * i32 = 20 bytes skipped)
+            let script_start = i64::from_le_bytes([
+                chunk[96], chunk[97], chunk[98], chunk[99], chunk[100], chunk[101], chunk[102],
+                chunk[103],
+            ]);
+            let script_end = i64::from_le_bytes([
+                chunk[104], chunk[105], chunk[106], chunk[107], chunk[108], chunk[109], chunk[110],
+                chunk[111],
+            ]);
+
+            let valid_name = (name_index | name_number) & 0x8000_0000 == 0
+                && usize::try_from(name_index).is_ok_and(|index| index < names);
+            let valid_bools = (b_forced
+                | b_not_client
+                | b_not_server
+                | b_inherited
+                | b_not_always
+                | b_is_asset
+                | b_gen_hash)
+                & !1
+                == 0;
+            let valid_non_neg = (serial_size | serial_offset | script_start | script_end) >= 0;
+            let valid_span = valid_non_neg
+                && (serial_offset as u64)
+                    .checked_add(serial_size as u64)
+                    .is_some_and(|end| end <= file_len_u64);
+
+            if !(valid_name && valid_bools && valid_span) {
+                break;
+            }
+
+            exports.push(keep(Export {
+                class_index,
+                super_index,
+                template_index: Some(template_index),
+                outer_index,
+                object_name: crate::archive::NameRef::from_parts(name_index, name_number),
+                object_flags,
+                serial_size: serial_size as u64,
+                serial_offset: FileOffset(serial_offset as u64),
+                forced_export: b_forced != 0,
+                not_for_client: b_not_client != 0,
+                not_for_server: b_not_server != 0,
+                inherited_instance: Some(b_inherited != 0),
+                package_flags,
+                not_always_loaded_for_editor_game: Some(b_not_always != 0),
+                is_asset: Some(b_is_asset != 0),
+                generate_public_hash: Some(b_gen_hash != 0),
+                script_serialization_start_offset: Some(script_start as u64),
+                script_serialization_end_offset: Some(script_end as u64),
+                object_path: ObjectPath::empty(),
+                class_path: None,
+            }));
+            parsed += 1;
+        }
+        reader.advance_unchecked_bounded(parsed * UE5_MODERN_EXPORT_BYTES);
+        start_index = parsed;
+    }
+
+    for index in start_index..count {
         let path = IndexedPath::new("Exports", index);
         let class_index = PackageIndex::parse(reader.read_i32(&format_args!("{path}.ClassIndex"))?);
         let super_index = PackageIndex::parse(reader.read_i32(&format_args!("{path}.SuperIndex"))?);
-        let template_index = summary
-            .versions
-            .is_at_least_ue4(UE4_TEMPLATE_INDEX_IN_COOKED_EXPORTS)
-            .then(|| {
-                Ok::<PackageIndex, PackageError>(PackageIndex::parse(
-                    reader.read_i32(&format_args!("{path}.TemplateIndex"))?,
-                ))
-            })
-            .transpose()?;
+        let template_index = if has_template_index {
+            Some(PackageIndex::parse(
+                reader.read_i32(&format_args!("{path}.TemplateIndex"))?,
+            ))
+        } else {
+            None
+        };
         let outer_index = PackageIndex::parse(reader.read_i32(&format_args!("{path}.OuterIndex"))?);
         let object_name = reader.read_name_ref(&format_args!("{path}.ObjectName"))?;
         validate_name_ref(names, object_name, &format_args!("{path}.ObjectName"))?;
         let object_flags = reader.read_u32(&format_args!("{path}.ObjectFlags"))?;
-        let (serial_size, serial_offset) = read_export_serial_location(reader, summary, &path)?;
+        let (serial_size, serial_offset) = if has_64bit_serial {
+            let serial_size = read_non_negative_u64(reader, &format_args!("{path}.SerialSize"))?;
+            let serial_offset =
+                read_non_negative_u64(reader, &format_args!("{path}.SerialOffset"))?;
+            (serial_size, FileOffset(serial_offset))
+        } else {
+            let serial_size = read_non_negative_u32(reader, &format_args!("{path}.SerialSize"))?;
+            let serial_offset =
+                read_non_negative_u32(reader, &format_args!("{path}.SerialOffset"))?;
+            (u64::from(serial_size), FileOffset(u64::from(serial_offset)))
+        };
         let forced_export = read_archive_bool(reader, &format_args!("{path}.bForcedExport"))?;
         let not_for_client = read_archive_bool(reader, &format_args!("{path}.bNotForClient"))?;
         let not_for_server = read_archive_bool(reader, &format_args!("{path}.bNotForServer"))?;
-        if !summary
-            .versions
-            .is_at_least_ue5(UE5_REMOVE_OBJECT_EXPORT_PACKAGE_GUID)
-        {
+        if has_package_guid {
             reader.read_guid(&format_args!("{path}.PackageGuid"))?;
         }
-        let inherited_instance = summary
-            .versions
-            .is_at_least_ue5(UE5_TRACK_OBJECT_EXPORT_IS_INHERITED)
-            .then(|| read_archive_bool(reader, &format_args!("{path}.bIsInheritedInstance")))
-            .transpose()?;
+        let inherited_instance = if has_inherited {
+            Some(read_archive_bool(
+                reader,
+                &format_args!("{path}.bIsInheritedInstance"),
+            )?)
+        } else {
+            None
+        };
         let package_flags = reader.read_u32(&format_args!("{path}.PackageFlags"))?;
-        let not_always_loaded_for_editor_game = summary
-            .versions
-            .is_at_least_ue4(UE4_LOAD_FOR_EDITOR_GAME)
-            .then(|| {
-                read_archive_bool(
-                    reader,
-                    &format_args!("{path}.bNotAlwaysLoadedForEditorGame"),
-                )
-            })
-            .transpose()?;
-        let is_asset = summary
-            .versions
-            .is_at_least_ue4(UE4_COOKED_ASSETS_IN_EDITOR_SUPPORT)
-            .then(|| read_archive_bool(reader, &format_args!("{path}.bIsAsset")))
-            .transpose()?;
-        let generate_public_hash = summary
-            .versions
-            .is_at_least_ue5(UE5_OPTIONAL_RESOURCES)
-            .then(|| read_archive_bool(reader, &format_args!("{path}.bGeneratePublicHash")))
-            .transpose()?;
-        if summary
-            .versions
-            .is_at_least_ue4(UE4_PRELOAD_DEPENDENCIES_IN_COOKED_EXPORTS)
-        {
+        let not_always_loaded_for_editor_game = if has_not_always_loaded {
+            Some(read_archive_bool(
+                reader,
+                &format_args!("{path}.bNotAlwaysLoadedForEditorGame"),
+            )?)
+        } else {
+            None
+        };
+        let is_asset = if has_is_asset {
+            Some(read_archive_bool(reader, &format_args!("{path}.bIsAsset"))?)
+        } else {
+            None
+        };
+        let generate_public_hash = if has_generate_public_hash {
+            Some(read_archive_bool(
+                reader,
+                &format_args!("{path}.bGeneratePublicHash"),
+            )?)
+        } else {
+            None
+        };
+        if has_preload_deps {
             reader.skip(20, &format_args!("{path}.PreloadDependencies"))?;
         }
-        let (script_serialization_start_offset, script_serialization_end_offset) = if summary
-            .versions
-            .is_at_least_ue5(UE5_SCRIPT_SERIALIZATION_OFFSET)
-        {
-            (
-                Some(read_non_negative_u64(
-                    reader,
-                    &format_args!("{path}.ScriptSerializationStartOffset"),
-                )?),
-                Some(read_non_negative_u64(
-                    reader,
-                    &format_args!("{path}.ScriptSerializationEndOffset"),
-                )?),
-            )
-        } else {
-            (None, None)
-        };
+        let (script_serialization_start_offset, script_serialization_end_offset) =
+            if has_script_offsets {
+                (
+                    Some(read_non_negative_u64(
+                        reader,
+                        &format_args!("{path}.ScriptSerializationStartOffset"),
+                    )?),
+                    Some(read_non_negative_u64(
+                        reader,
+                        &format_args!("{path}.ScriptSerializationEndOffset"),
+                    )?),
+                )
+            } else {
+                (None, None)
+            };
 
-        validate_export_span(
-            serial_offset,
-            serial_size,
-            crate::convert::u64_from_usize(file_len),
-            &path,
-        )?;
+        validate_export_span(serial_offset, serial_size, file_len_u64, &path)?;
 
         exports.push(keep(Export {
             class_index,
@@ -1595,25 +1729,6 @@ fn read_export_map_into<T>(
         }));
     }
     Ok(())
-}
-
-fn read_export_serial_location(
-    reader: &mut Reader<'_>,
-    summary: &PackageSummary,
-    path: &(impl fmt::Display + ?Sized),
-) -> Result<(u64, FileOffset), PackageError> {
-    if summary
-        .versions
-        .is_at_least_ue4(UE4_64BIT_EXPORTMAP_SERIALSIZES)
-    {
-        let serial_size = read_non_negative_u64(reader, &format_args!("{path}.SerialSize"))?;
-        let serial_offset = read_non_negative_u64(reader, &format_args!("{path}.SerialOffset"))?;
-        Ok((serial_size, FileOffset(serial_offset)))
-    } else {
-        let serial_size = read_non_negative_u32(reader, &format_args!("{path}.SerialSize"))?;
-        let serial_offset = read_non_negative_u32(reader, &format_args!("{path}.SerialOffset"))?;
-        Ok((u64::from(serial_size), FileOffset(u64::from(serial_offset))))
-    }
 }
 
 #[inline]
@@ -1661,6 +1776,29 @@ fn resolve_name_ref<S: AsRef<str>>(
     resolve_name_ref_cow(names, name).map(Cow::into_owned)
 }
 
+fn format_u32_decimal(mut value: u32, buf: &mut [u8; 10]) -> &str {
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("")
+}
+
+fn format_numbered_name(base: &str, suffix: u32) -> String {
+    let mut digits = [0u8; 10];
+    let digits = format_u32_decimal(suffix, &mut digits);
+    let mut out = String::with_capacity(base.len() + 1 + digits.len());
+    out.push_str(base);
+    out.push('_');
+    out.push_str(digits);
+    out
+}
+
 fn resolve_name_ref_cow<S: AsRef<str>>(
     names: &[S],
     name: crate::archive::NameRef,
@@ -1670,8 +1808,23 @@ fn resolve_name_ref_cow<S: AsRef<str>>(
     if name.number() == 0 {
         Ok(Cow::Borrowed(base))
     } else {
-        Ok(Cow::Owned(format!("{}_{}", base, name.number() - 1)))
+        Ok(Cow::Owned(format_numbered_name(base, name.number() - 1)))
     }
+}
+
+fn join_object_path_name_ref(outer: &str, base: &str, number: u32) -> ObjectPath {
+    if number == 0 {
+        return join_object_path(outer, base);
+    }
+    let mut digits = [0u8; 10];
+    let digits = format_u32_decimal(number - 1, &mut digits);
+    let mut path = String::with_capacity(outer.len() + 1 + base.len() + 1 + digits.len());
+    path.push_str(outer);
+    path.push('.');
+    path.push_str(base);
+    path.push('_');
+    path.push_str(digits);
+    ObjectPath(path)
 }
 
 fn resolve_import_class_path(
@@ -1826,10 +1979,13 @@ impl<S: AsRef<str>> PathBuilder for ObjectPaths<'_, S> {
         export: &E,
         outer: Option<&ObjectPath>,
     ) -> Result<ObjectPath, PackageError> {
-        let object_name = resolve_name_ref_cow(self.names, export.object_name())?;
-        Ok(join_object_path(
+        let name = export.object_name();
+        validate_name_ref(self.names.len(), name, "NameRef")?;
+        let base = self.names[crate::convert::usize_from_u32(name.index().get())].as_ref();
+        Ok(join_object_path_name_ref(
             outer.map_or(self.package_name, ObjectPath::as_str),
-            &object_name,
+            base,
+            name.number(),
         ))
     }
 }

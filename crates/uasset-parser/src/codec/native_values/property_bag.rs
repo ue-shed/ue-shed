@@ -28,7 +28,7 @@ pub(super) fn decode(
             "property bags require verified custom version 3 (UE 5.7) or 5 (UE 5.8)",
         ));
     };
-    let has_data = property(read_layout(reader, TYPE, path)?);
+    let has_data = read_compiled_property(reader, TYPE, path)?;
     let mut fields = vec![
         named("CustomVersion", PropertyValue::Int(i64::from(version))),
         named("HasData", has_data.clone()),
@@ -36,17 +36,13 @@ pub(super) fn decode(
     if has_data == PropertyValue::Bool(false) {
         return Ok(PropertyValue::NativeStruct { fields });
     }
-    let count = reader.read_count(&format!("{path}.Descriptors"))?;
+    let count = reader.read_count(&format_args!("{path}.Descriptors"))?;
     let capacity = reader.checked_vec_capacity::<PropertyValue>(count, 34, path)?;
     let mut descriptors = Vec::with_capacity(capacity);
     let mut names = std::collections::HashSet::new();
     for index in 0..count {
-        let desc_path = format!("{path}.Descriptors[{index}]");
-        let prefix = property(read_layout(
-            reader,
-            "FPropertyBagDescriptorPrefix",
-            &desc_path,
-        )?);
+        let desc_path = format_args!("{path}.Descriptors[{index}]");
+        let prefix = read_compiled_property(reader, "FPropertyBagDescriptorPrefix", &desc_path)?;
         let name = generated(&prefix, "Name", reader, &desc_path)?.clone();
         let PropertyValue::Name(name_ref) = name else {
             unreachable!()
@@ -64,7 +60,10 @@ pub(super) fn decode(
         else {
             unreachable!()
         };
-        let words: Vec<_> = id.iter().map(|f| integer(&f.value) as u32).collect();
+        let mut words = [0_u32; 4];
+        for (slot, field) in words.iter_mut().zip(id.iter()) {
+            *slot = integer(&field.value) as u32;
+        }
         let mut desc = vec![
             named("Name", name),
             named(
@@ -104,7 +103,7 @@ pub(super) fn decode(
                 "property-bag container nesting exceeds two",
             ));
         }
-        let mut containers = Vec::new();
+        let mut containers = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let kind = match reader.read_u8(&desc_path)? {
                 1 => "array",
@@ -124,7 +123,7 @@ pub(super) fn decode(
         desc.push(named("ContainerTypes", PropertyValue::Array(containers)));
         let has_metadata = reader.read_bool(&desc_path)?;
         if has_metadata {
-            let metadata = property(read_layout(reader, "FPropertyBagMetadata", &desc_path)?);
+            let metadata = read_compiled_property(reader, "FPropertyBagMetadata", &desc_path)?;
             let PropertyValue::Array(entries) = &metadata else {
                 unreachable!()
             };
@@ -147,9 +146,8 @@ pub(super) fn decode(
             ));
         }
         if version == 5 {
-            let layout = crate::schema::embedded_property_bag_ue58_model()
-                .native_layout("FPropertyBagDescriptorV5Suffix")
-                .ok_or_else(|| {
+            let layout =
+                crate::schema::embedded_property_bag_ue58_v5_suffix().ok_or_else(|| {
                     error(
                         reader,
                         &desc_path,
@@ -157,16 +155,17 @@ pub(super) fn decode(
                         "the embedded UE 5.8 property-bag model has no descriptor suffix layout",
                     )
                 })?;
-            let suffix = decode_native(reader, layout, &desc_path)
-                .map(property)
-                .map_err(|failure| match failure {
-                    NativeError::Archive(e) => PropertyError::from(e),
-                    NativeError::Layout(message) => error(
-                        reader,
-                        &desc_path,
-                        PropertyErrorKind::UnsupportedCapability,
-                        message,
-                    ),
+            let suffix =
+                decode_compiled_to_property(reader, layout, &desc_path).map_err(|failure| {
+                    match failure {
+                        NativeError::Archive(e) => PropertyError::from(e),
+                        NativeError::Layout(message) => error(
+                            reader,
+                            &desc_path,
+                            PropertyErrorKind::UnsupportedCapability,
+                            message,
+                        ),
+                    }
                 })?;
             desc.push(named(
                 "PropertyFlags",

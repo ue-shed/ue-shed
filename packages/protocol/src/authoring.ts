@@ -1,6 +1,7 @@
-import { contractParser } from "./contract-parser.js";
+import { contractParser, type ContractParseError } from "./contract-parser.js";
+import { isValidAuthoringTableSnapshotV2 } from "./authoring-fast-validate.js";
 import { makeWireJsonSchemaDocument } from "./json-schema.js";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 /**
  * Newest `unreal-authoring` table snapshot version this package knows. Minor 1 added
@@ -509,11 +510,19 @@ export function editAuthoringText(
 	return identity ? { identity, kind: "text", value: content } : { kind: "text", value: content };
 }
 
-/** Decodes a v1 or v2 snapshot; fails with a `ContractParseError` on any other version or shape. */
-export const decodeAuthoringTableSnapshot = contractParser(
+const decodeAuthoringTableSnapshotSchema = contractParser(
 	AuthoringTableSnapshot,
 	"AuthoringTableSnapshot"
 );
+
+/** Decodes a v1 or v2 snapshot; fails with a `ContractParseError` on any other version or shape. */
+export const decodeAuthoringTableSnapshot = (
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- This is the external value boundary.
+	input: unknown
+): Effect.Effect<AuthoringTableSnapshot, ContractParseError> =>
+	isValidAuthoringTableSnapshotV2(input, true)
+		? Effect.succeed(input)
+		: decodeAuthoringTableSnapshotSchema(input);
 /** Decodes a 1.x table list; fails with a `ContractParseError` on any other version or shape. */
 export const decodeAuthoringTableList = contractParser(AuthoringTableList, "AuthoringTableList");
 /** Decodes one typed value; fails with a `ContractParseError` when the input is not a valid value. */

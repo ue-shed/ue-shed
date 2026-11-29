@@ -1,4 +1,5 @@
-import { contractParser } from "./contract-parser.js";
+import { contractParser, type ContractParseError } from "./contract-parser.js";
+import { isValidSavedAssetInspection } from "./uasset-inspection-fast-validate.js";
 import { Effect, Schema, Tuple } from "effect";
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -870,14 +871,22 @@ export type SavedAssetTextureExtractionEvent = Schema.Schema.Type<
 	typeof SavedAssetTextureExtractionEvent
 >;
 
+const decodeSavedAssetInspectionSchema = contractParser(
+	SavedAssetInspection,
+	"SavedAssetInspection"
+);
+
 /**
  * Decodes untrusted inspection JSON. Fails with a `ContractParseError` when the shape does not match or
  * `schema_version` is not 8.
  */
-export const decodeSavedAssetInspection = contractParser(
-	SavedAssetInspection,
-	"SavedAssetInspection"
-);
+export const decodeSavedAssetInspection = (
+	// oxlint-disable-next-line anti-slop/no-unknown-parameters -- This is the external value boundary.
+	input: unknown
+): Effect.Effect<SavedAssetInspection, ContractParseError> =>
+	isValidSavedAssetInspection(input, true)
+		? Effect.succeed(input)
+		: decodeSavedAssetInspectionSchema(input);
 /**
  * Decodes untrusted inspection JSON into the narrow catalog view. Fails with a `ContractParseError` when
  * the retained fields do not match or `schema_version` is not 8.

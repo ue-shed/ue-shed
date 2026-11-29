@@ -10,16 +10,16 @@ mod sampling;
 mod saved_structs;
 pub(super) use saved_structs::{field_path, optional_struct};
 mod property_bag;
-use crate::native::{NativeError, NativeValue, decode_native};
+use crate::native::{CompiledLayout, NativeError, decode_compiled_to_property};
 use crate::property::{NativeProperty, PropertyErrorKind};
-use crate::schema::{SchemaProvider, embedded_source_model};
+use crate::schema::{SchemaProvider, embedded_compiled_layout, embedded_source_model};
 
-pub(crate) fn read_layout(
+pub(crate) fn read_compiled_property(
     reader: &mut Reader<'_>,
     name: &str,
     path: &dyn std::fmt::Display,
-) -> Result<NativeValue, PropertyError> {
-    let layout = embedded_source_model().native_layout(name).ok_or_else(|| {
+) -> Result<PropertyValue, PropertyError> {
+    let layout = embedded_compiled_layout(name).ok_or_else(|| {
         error(
             reader,
             path,
@@ -27,7 +27,7 @@ pub(crate) fn read_layout(
             format!("missing native layout {name}"),
         )
     })?;
-    crate::native::decode_native_layout(reader, layout, path).map_err(|failure| match failure {
+    decode_compiled_to_property(reader, layout, path).map_err(|failure| match failure {
         NativeError::Archive(failure) => failure.into(),
         NativeError::Layout(message) => error(
             reader,
@@ -45,43 +45,6 @@ fn error(
     message: impl Into<String>,
 ) -> PropertyError {
     PropertyError::new(kind, Some(reader.tell()), path, message)
-}
-
-pub(crate) fn property(value: NativeValue) -> PropertyValue {
-    match value {
-        NativeValue::String(value) => PropertyValue::String(value),
-        NativeValue::Name(value) => PropertyValue::Name(value),
-        NativeValue::Int64(value) => PropertyValue::Int(value),
-        NativeValue::Int32(value) => PropertyValue::Int(i64::from(value)),
-        NativeValue::UInt8(value) => PropertyValue::UInt(u64::from(value)),
-        NativeValue::Float(value) => PropertyValue::Float(value),
-        NativeValue::Double(value) => PropertyValue::Double(value),
-        NativeValue::Bool(value) => PropertyValue::Bool(value),
-        NativeValue::Record(fields) => PropertyValue::NativeStruct {
-            fields: fields
-                .into_iter()
-                .filter_map(|(name, value)| {
-                    (!matches!(value, NativeValue::Padding)).then(|| NativeProperty {
-                        name: Cow::Owned(name),
-                        value: property(value),
-                    })
-                })
-                .collect(),
-        },
-        NativeValue::Array(values) => {
-            PropertyValue::Array(values.into_iter().map(property).collect())
-        }
-        NativeValue::Map(values) => PropertyValue::Map(
-            values
-                .into_iter()
-                .map(|(key, value)| MapEntry {
-                    key: property(key),
-                    value: property(value),
-                })
-                .collect(),
-        ),
-        NativeValue::Padding => unreachable!("padding is only emitted inside native records"),
-    }
 }
 
 /// Whether a recipe can bypass the conservative container fallback. UE5 Niagara
@@ -143,7 +106,7 @@ pub(super) fn known_struct(
             .map(PropertyValue::SoftObjectPath)
             .map(Some),
         "RichCurveKey" => {
-            let value = property(read_layout(reader, "FRichCurveKey", path)?);
+            let value = read_compiled_property(reader, "FRichCurveKey", path)?;
             Ok(Some(value))
         }
         "MovieSceneFloatChannel" | "MovieSceneDoubleChannel" => {
@@ -169,35 +132,35 @@ pub(super) fn known_struct(
                     "native numeric channels require a verified package and channel custom version",
                 ));
             }
+            let is_double = name == "MovieSceneDoubleChannel";
             if !show_curve {
                 // UE 4.27 MovieSceneFloatChannel.cpp FMovieSceneFloatChannel::Serialize,
                 // SerializeFloatChannelCompletely=12: the same 28-byte bulk values and
                 // tick/default fields as UE5, without FortniteMain's later ShowCurve.
-                static LAYOUTS: once_cell::sync::Lazy<Vec<crate::native::NativeLayout>> =
+                static LAYOUTS: once_cell::sync::Lazy<[CompiledLayout; 2]> =
                     once_cell::sync::Lazy::new(|| {
-                        ["MovieSceneFloatChannel", "MovieSceneDoubleChannel"]
-                            .into_iter()
-                            .map(|name| {
-                                let Some(crate::native::NativeLayout::Record { fields }) =
-                                    embedded_source_model().native_layout(&format!("F{name}"))
-                                else {
-                                    unreachable!()
-                                };
-                                crate::native::NativeLayout::Record {
-                                    fields: fields
-                                        .iter()
-                                        .filter(|field| field.name != "ShowCurve")
-                                        .cloned()
-                                        .collect(),
+                        let compile = |layout_name: &str| {
+                            let Some(layout) = embedded_source_model().native_layout(layout_name)
+                            else {
+                                unreachable!("embedded source model provides channel layouts")
+                            };
+                            match CompiledLayout::compile_record_without_field(layout, "ShowCurve")
+                            {
+                                Ok(compiled) => compiled,
+                                Err(_) => {
+                                    unreachable!("embedded channel layouts must compile cleanly")
                                 }
-                            })
-                            .collect()
+                            }
+                        };
+                        [
+                            compile("FMovieSceneFloatChannel"),
+                            compile("FMovieSceneDoubleChannel"),
+                        ]
                     });
-                let layout = &LAYOUTS[usize::from(name == "MovieSceneDoubleChannel")];
+                let layout = &LAYOUTS[usize::from(is_double)];
                 let value =
-                    decode_native(reader, layout, path)
-                        .map(property)
-                        .map_err(|failure| match failure {
+                    decode_compiled_to_property(reader, layout, path).map_err(|failure| {
+                        match failure {
                             NativeError::Archive(failure) => PropertyError::from(failure),
                             NativeError::Layout(message) => error(
                                 reader,
@@ -205,11 +168,17 @@ pub(super) fn known_struct(
                                 PropertyErrorKind::UnsupportedCapability,
                                 message,
                             ),
-                        })?;
+                        }
+                    })?;
                 validate_channel(&value, reader, path)?;
                 return Ok(Some(value));
             }
-            let value = property(read_layout(reader, &format!("F{name}"), path)?);
+            let layout_name = if is_double {
+                "FMovieSceneDoubleChannel"
+            } else {
+                "FMovieSceneFloatChannel"
+            };
+            let value = read_compiled_property(reader, layout_name, path)?;
             validate_channel(&value, reader, path)?;
             Ok(Some(value))
         }
@@ -437,7 +406,7 @@ fn generated_struct(
     package: &Package,
     path: &dyn std::fmt::Display,
 ) -> Result<Option<PropertyValue>, PropertyError> {
-    let Some(layout) = embedded_source_model().native_layout(type_path) else {
+    let Some(layout) = embedded_compiled_layout(type_path) else {
         return Ok(None);
     };
     if package.summary.versions.ue5 != crate::version::VersionContext::LATEST_SUPPORTED_UE5 {
@@ -448,9 +417,8 @@ fn generated_struct(
             "generated native properties require the verified UE 5.7 package revision",
         ));
     }
-    let value = crate::native::decode_native_layout(reader, layout, path)
-        .map(property)
-        .map_err(|failure| match failure {
+    let value =
+        decode_compiled_to_property(reader, layout, path).map_err(|failure| match failure {
             NativeError::Archive(failure) => PropertyError::from(failure),
             NativeError::Layout(message) => error(
                 reader,
@@ -579,14 +547,9 @@ fn instanced(
             "unsupported InstancedStruct custom version",
         ));
     }
-    let header = property(read_layout(reader, "FInstancedStructHeader", path)?);
-    let Some(PropertyValue::Int(raw_type)) = field(&header, "StructType") else {
-        unreachable!()
-    };
-    let Some(PropertyValue::Int(size)) = field(&header, "SerialSize") else {
-        unreachable!()
-    };
-    if *size < 0 {
+    let raw_type = reader.read_i32(&format_args!("{path}.StructType"))?;
+    let size = i64::from(reader.read_i32(&format_args!("{path}.SerialSize"))?);
+    if size < 0 {
         return Err(error(
             reader,
             path,
@@ -594,11 +557,11 @@ fn instanced(
             "negative InstancedStruct payload size",
         ));
     }
-    let struct_type = PackageIndex::from_raw(*raw_type as i32);
-    let payload = crate::archive::Span::new(reader.tell(), *size as u64)?;
-    let mut inner = reader.take_bounded(*size as u64, path)?;
+    let struct_type = PackageIndex::from_raw(raw_type);
+    let payload = crate::archive::Span::new(reader.tell(), size as u64)?;
+    let mut inner = reader.take_bounded(size as u64, path)?;
     let value = if struct_type == PackageIndex::Null {
-        if *size != 0 {
+        if size != 0 {
             Some(Box::new(PropertyValue::Raw {
                 reason: RawReason::DecoderRejected(
                     "InstancedStruct has no type for its saved payload".into(),

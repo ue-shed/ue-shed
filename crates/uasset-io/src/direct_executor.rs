@@ -136,6 +136,7 @@ pub(crate) struct SavedWorldOutput {
     pub(crate) partial: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn inspect_with_cancellation(
     path: &str,
     cancellation: &CancellationToken,
@@ -221,8 +222,7 @@ pub(crate) fn authoring_bytes_with_cancellation(
     bytes: &[u8],
     cancellation: &CancellationToken,
 ) -> Result<(AuthoringTableSnapshot, bool), Failure> {
-    let (inspection, partial) = inspect_bytes_with_cancellation(path, bytes, cancellation)?;
-    uasset_inspection::authoring::project_authoring_table(inspection, partial, &|stage| {
+    uasset_inspection::authoring::inspect_authoring_bytes_with_checkpoint(path, bytes, &|stage| {
         checkpoint(cancellation, stage).map_err(|error| {
             uasset_inspection::saved_inspection::InspectionError::new(
                 error.code,

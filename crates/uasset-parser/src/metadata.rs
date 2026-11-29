@@ -1,8 +1,6 @@
 //! UE 5.7 package metadata section. Header-only package reads never visit this section.
-use crate::archive::{Reader, Span};
-use crate::codec::native_values::{property, read_layout};
+use crate::archive::{NameRef, Reader, Span};
 use crate::package::{Package, PackageError, PackageErrorKind};
-use crate::property::PropertyValue;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -22,30 +20,6 @@ fn malformed(offset: u64, message: impl Into<String>) -> PackageError {
     )
 }
 
-fn layout(reader: &mut Reader<'_>, name: &str) -> Result<PropertyValue, PackageError> {
-    read_layout(reader, name, &"Package.MetaData")
-        .map(property)
-        .map_err(|error| {
-            PackageError::new(
-                match error.kind() {
-                    crate::property::PropertyErrorKind::ResourceLimit => {
-                        PackageErrorKind::ResourceLimit
-                    }
-                    crate::property::PropertyErrorKind::UnsupportedCapability
-                    | crate::property::PropertyErrorKind::UnsupportedVersion => {
-                        PackageErrorKind::UnsupportedCapability
-                    }
-                    crate::property::PropertyErrorKind::MalformedData => {
-                        PackageErrorKind::MalformedData
-                    }
-                },
-                error.offset(),
-                "Package.MetaData",
-                error.to_string(),
-            )
-        })
-}
-
 impl Package {
     /// Loads optional saved package/object annotations, bounded to the next known section.
     pub fn read_metadata(&self, source: &[u8]) -> Result<Option<PackageMetadata>, PackageError> {
@@ -58,43 +32,41 @@ impl Package {
             return Ok(None);
         };
         let length = source.len() as u64;
-        let mut boundaries = vec![
+        let mut end: Option<u64> = None;
+        let mut consider = |candidate: u64| {
+            if candidate > offset && candidate <= length {
+                end = Some(end.map_or(candidate, |current| current.min(candidate)));
+            }
+        };
+        for candidate in [
             length,
             u64::from(self.summary.total_header_size),
             self.summary.asset_registry_data_offset.get(),
             self.summary.bulk_data_start_offset,
             self.summary.thumbnail_table_offset.get(),
             self.summary.depends_offset.get(),
-        ];
-        boundaries.extend(self.exports.iter().map(|export| export.serial_offset.get()));
-        boundaries.extend(
-            [
-                self.summary.world_tile_info_data_offset,
-                self.summary.payload_toc_offset,
-                self.summary.data_resource_offset,
-                self.summary.searchable_names_offset,
-            ]
-            .into_iter()
-            .flatten()
-            .map(|offset| offset.get()),
-        );
-        let end = boundaries
-            .into_iter()
-            .filter(|end| *end > offset && *end <= length)
-            .min()
-            .ok_or_else(|| malformed(offset, "metadata offset is outside the package"))?;
+        ] {
+            consider(candidate);
+        }
+        for export in &self.exports {
+            consider(export.serial_offset.get());
+        }
+        for candidate in [
+            self.summary.world_tile_info_data_offset,
+            self.summary.payload_toc_offset,
+            self.summary.data_resource_offset,
+            self.summary.searchable_names_offset,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            consider(candidate.get());
+        }
+        let end = end.ok_or_else(|| malformed(offset, "metadata offset is outside the package"))?;
         let mut reader =
             Reader::new(source).bounded(Span::new(offset, end - offset)?, "Package.MetaData")?;
-        let PropertyValue::NativeStruct { fields } = layout(&mut reader, "FPackageMetaDataHeader")?
-        else {
-            unreachable!()
-        };
-        let PropertyValue::Int(objects) = fields[0].value else {
-            unreachable!()
-        };
-        let PropertyValue::Int(root) = fields[1].value else {
-            unreachable!()
-        };
+        let objects = reader.read_i32("Package.MetaData.ObjectCount")?;
+        let root = reader.read_i32("Package.MetaData.RootCount")?;
         if objects < 0 || root < 0 {
             return Err(malformed(offset, "negative package metadata count"));
         }
@@ -118,16 +90,18 @@ impl Package {
                 .ok_or_else(|| {
                     malformed(reader.tell() - 4, "invalid metadata soft-object-path index")
                 })?;
-            let PropertyValue::Map(entries) = layout(&mut reader, "FNameStringMap")? else {
-                unreachable!()
-            };
+            let entry_count = reader.read_count("Package.MetaData.Count")?;
+            reader.checked_vec_capacity::<(NameRef, String)>(
+                entry_count,
+                12,
+                "Package.MetaData",
+            )?;
             let mut values = BTreeMap::new();
-            for entry in entries {
-                let (PropertyValue::Name(name), PropertyValue::String(value)) =
-                    (entry.key, entry.value)
-                else {
-                    unreachable!()
-                };
+            for entry_index in 0..entry_count {
+                let name =
+                    reader.read_name_ref(&format_args!("Package.MetaData[{entry_index}].Key"))?;
+                let value =
+                    reader.read_fstring(&format_args!("Package.MetaData[{entry_index}].Value"))?;
                 let name = self
                     .resolve_name(name)
                     .ok_or_else(|| malformed(reader.tell(), "unresolved metadata name"))?;
@@ -140,17 +114,8 @@ impl Package {
             }
         }
         for _ in 0..root {
-            let PropertyValue::NativeStruct { mut fields } =
-                layout(&mut reader, "FNameStringPair")?
-            else {
-                unreachable!()
-            };
-            let (Some(PropertyValue::String(value)), Some(PropertyValue::Name(name))) = (
-                fields.pop().map(|field| field.value),
-                fields.pop().map(|field| field.value),
-            ) else {
-                unreachable!("the generated FNameStringPair layout is a name then a string")
-            };
+            let name = reader.read_name_ref("Package.MetaData.Name")?;
+            let value = reader.read_fstring("Package.MetaData.Value")?;
             let name = self
                 .resolve_name(name)
                 .ok_or_else(|| malformed(reader.tell(), "unresolved root metadata name"))?;

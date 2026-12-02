@@ -51,6 +51,7 @@ const allTests = [
 	"UEShed.Cameras.Rendering.OffscreenViewportCapture",
 	"UEShed.Cameras.Rendering.WireConformance",
 	"UEShed.Cameras.MapCapture.LitValidation",
+	"UEShed.Cameras.MapCapture.LitStreamingReadiness",
 	"UEShed.Cameras.MapCapture.FreezeState",
 	"UEShed.Cameras.MapCapture.FreezeOwnership",
 	"UEShed.Cameras.FailureJson",

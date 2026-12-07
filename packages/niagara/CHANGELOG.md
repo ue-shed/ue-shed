@@ -1,5 +1,14 @@
 # @ue-shed/niagara
 
+## 0.35.0
+
+### Patch Changes
+
+- Updated dependencies [bc28f99]
+- Updated dependencies [bc28f99]
+    - @ue-shed/engine@0.35.0
+    - @ue-shed/protocol@0.35.0
+
 ## 0.34.1
 
 ### Patch Changes

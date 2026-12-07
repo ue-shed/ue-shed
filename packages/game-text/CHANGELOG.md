@@ -1,5 +1,14 @@
 # @ue-shed/game-text
 
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/localization@0.35.1
+    - @ue-shed/protocol@0.35.1
+    - @ue-shed/unreal-assets@0.35.1
+    - @ue-shed/unreal-connection@0.35.1
+
 ## 0.35.0
 
 ### Patch Changes

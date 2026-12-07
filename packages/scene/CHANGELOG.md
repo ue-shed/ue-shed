@@ -1,5 +1,13 @@
 # @ue-shed/scene
 
+## 0.35.1
+
+### Patch Changes
+
+- a3eb66f: Include `UEShedScene` in the `editor-host` plugin bundle preset (`EDITOR_HOST_PLUGIN_IDS`) so editor hosts that install a single UE 5.6+ source bundle receive both `UEShedScene` and `UEShedSceneEditor`.
+- @ue-shed/protocol@0.35.1
+    - @ue-shed/unreal-connection@0.35.1
+
 ## 0.35.0
 
 ### Minor Changes

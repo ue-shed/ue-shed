@@ -408,7 +408,7 @@ importers:
         specifier: workspace:*
         version: link:../../packages/unreal-connection
       '@ue-shed/world':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../../packages/world
       effect:
         specifier: 'catalog:'
@@ -625,7 +625,7 @@ importers:
         version: 8.4.0(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
     optionalDependencies:
       '@ue-shed/engine-win32-x64':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../../packages/engine-win32-x64
 
   examples/authoring-headless:
@@ -1090,7 +1090,7 @@ importers:
   packages/blueprints:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
     devDependencies:
       effect:
@@ -1100,16 +1100,16 @@ importers:
   packages/cameras:
     dependencies:
       '@ue-shed/observability':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../observability
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
       '@ue-shed/world':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../world
     devDependencies:
       effect:
@@ -1138,10 +1138,10 @@ importers:
   packages/config-explorer:
     dependencies:
       '@ue-shed/engine':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
     devDependencies:
       '@effect/vitest':
@@ -1154,10 +1154,10 @@ importers:
   packages/engine:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
     devDependencies:
       '@effect/vitest':
@@ -1168,7 +1168,7 @@ importers:
         version: 4.1.7
     optionalDependencies:
       '@ue-shed/engine-win32-x64':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine-win32-x64
 
   packages/engine-win32-x64: {}
@@ -1191,16 +1191,16 @@ importers:
   packages/game-text:
     dependencies:
       '@ue-shed/localization':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../localization
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-assets':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-assets
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
       linebreak:
         specifier: 1.1.0
@@ -1213,16 +1213,16 @@ importers:
   packages/game-text-corpus:
     dependencies:
       '@ue-shed/game-text':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../game-text
       '@ue-shed/localization':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../localization
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-assets':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-assets
     devDependencies:
       effect:
@@ -1260,16 +1260,16 @@ importers:
   packages/localization:
     dependencies:
       '@ue-shed/config-explorer':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../config-explorer
       '@ue-shed/engine':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
     devDependencies:
       '@effect/vitest':
@@ -1282,10 +1282,10 @@ importers:
   packages/map-history:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-assets':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-assets
       p4client-ts:
         specifier: 0.16.0
@@ -1301,10 +1301,10 @@ importers:
   packages/niagara:
     dependencies:
       '@ue-shed/engine':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
     devDependencies:
       '@effect/vitest':
@@ -1357,16 +1357,16 @@ importers:
   packages/observatory:
     dependencies:
       '@ue-shed/engine':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine
       '@ue-shed/observability':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../observability
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
     devDependencies:
       effect:
@@ -1376,7 +1376,7 @@ importers:
   packages/plugin-distribution:
     dependencies:
       '@ue-shed/engine':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../engine
     devDependencies:
       '@effect/vitest':
@@ -1433,10 +1433,10 @@ importers:
   packages/scene:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
     devDependencies:
       effect:
@@ -1446,7 +1446,7 @@ importers:
   packages/uasset:
     optionalDependencies:
       '@ue-shed/uasset-win32-x64':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../uasset-win32-x64
 
   packages/uasset-inspection-wasm: {}
@@ -1492,7 +1492,7 @@ importers:
   packages/unreal-assets:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
     devDependencies:
       '@ue-shed/authoring':
@@ -1503,13 +1503,13 @@ importers:
         version: 4.1.7
     optionalDependencies:
       '@ue-shed/uasset-win32-x64':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../uasset-win32-x64
 
   packages/unreal-connection:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       unreal-rc:
         specifier: 0.6.0
@@ -1522,10 +1522,10 @@ importers:
   packages/world:
     dependencies:
       '@ue-shed/protocol':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../protocol
       '@ue-shed/unreal-connection':
-        specifier: workspace:0.35.0
+        specifier: workspace:0.35.1
         version: link:../unreal-connection
     devDependencies:
       effect:

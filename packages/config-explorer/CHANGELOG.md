@@ -1,5 +1,12 @@
 # @ue-shed/config-explorer
 
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/engine@0.35.1
+    - @ue-shed/protocol@0.35.1
+
 ## 0.35.0
 
 ### Patch Changes

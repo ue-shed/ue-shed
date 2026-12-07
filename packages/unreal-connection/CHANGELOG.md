@@ -1,5 +1,11 @@
 # @ue-shed/unreal-connection
 
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.1
+
 ## 0.35.0
 
 ### Patch Changes

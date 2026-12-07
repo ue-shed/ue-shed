@@ -63,6 +63,6 @@
 		"vite": "^8.4.0"
 	},
 	"optionalDependencies": {
-		"@ue-shed/engine-win32-x64": "workspace:0.35.0"
+		"@ue-shed/engine-win32-x64": "workspace:0.35.1"
 	}
 }

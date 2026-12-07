@@ -163,11 +163,12 @@ export const AUTHORING_AUTOMATION_PLUGIN_IDS = Object.freeze([
 	"UEShedAuthoring",
 	"UEShedAutomation"
 ]);
-/** Camera authoring, editor DataTable authoring and text key fixes for a host that offers them. */
+/** Camera authoring, editor DataTable authoring, text key fixes and scene overrides for a host that offers them. */
 export const EDITOR_HOST_PLUGIN_IDS = Object.freeze([
 	...CAMERA_AUTHORING_PLUGIN_IDS,
 	"UEShedAuthoring",
-	"UEShedGameText"
+	"UEShedGameText",
+	"UEShedScene"
 ]);
 /** Scene overrides capability (Runtime + Editor modules) with its Core dependency. */
 export const SCENE_PLUGIN_IDS = Object.freeze(["UEShedCore", "UEShedScene"]);

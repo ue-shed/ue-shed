@@ -1,12 +1,17 @@
 import { Effect } from "effect";
-import { withPreparedWorld, WorldPreparationError, type WorldRequirements } from "@ue-shed/world";
+import {
+	withPreparedWorld,
+	WorldPreparationError,
+	type WorldRequirements,
+	type WorldRequirements11
+} from "@ue-shed/world";
 import { renderCamera } from "./camera-render.js";
 import type { CameraFrameRequest, CameraRenderSessionRequest } from "./camera-render-schema.js";
 
 /** Prepare actor context or explicit ground bounds, render, then restore both scopes. */
 export const renderPreparedCamera = Effect.fn("CameraRenderer.renderPreparedCamera")(
 	function* (args: {
-		readonly preparation: WorldRequirements;
+		readonly preparation: WorldRequirements | WorldRequirements11;
 		readonly session: CameraRenderSessionRequest;
 		readonly frame: CameraFrameRequest;
 	}) {

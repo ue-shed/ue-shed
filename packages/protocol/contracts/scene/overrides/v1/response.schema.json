@@ -1,0 +1,1117 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://ue-shed.dev/contracts/scene/overrides/v1/response.schema.json",
+	"anyOf": [
+		{
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": ["described"]
+				},
+				"world": {
+					"type": "object",
+					"properties": {
+						"worldId": {
+							"type": "string",
+							"allOf": [
+								{
+									"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+								}
+							]
+						},
+						"worldType": {
+							"type": "string",
+							"enum": ["editor", "game", "pie"]
+						},
+						"mapPath": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"projectName": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"mapPackageDirty": {
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"worldId",
+						"worldType",
+						"mapPath",
+						"projectName",
+						"mapPackageDirty"
+					],
+					"additionalProperties": false
+				},
+				"runtime": {
+					"type": "object",
+					"properties": {
+						"producerKind": {
+							"type": "string",
+							"enum": ["unreal_editor", "unreal_runtime"]
+						},
+						"engineVersion": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"rhiName": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"featureLevel": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						}
+					},
+					"required": ["producerKind", "engineVersion", "rhiName", "featureLevel"],
+					"additionalProperties": false
+				},
+				"capabilities": {
+					"type": "object",
+					"properties": {
+						"editorModule": {
+							"type": "boolean"
+						},
+						"availableShowFlags": {
+							"type": "array",
+							"items": {
+								"type": "string",
+								"allOf": [
+									{
+										"minLength": 1
+									},
+									{
+										"maxLength": 1024
+									}
+								]
+							},
+							"allOf": [
+								{
+									"maxItems": 512
+								}
+							]
+						},
+						"supportsWorldRenderingToggle": {
+							"type": "boolean"
+						},
+						"supportsPsoCache": {
+							"type": "boolean"
+						},
+						"supportsAssetCompilation": {
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"editorModule",
+						"availableShowFlags",
+						"supportsWorldRenderingToggle",
+						"supportsPsoCache",
+						"supportsAssetCompilation"
+					],
+					"additionalProperties": false
+				},
+				"scalability": {
+					"type": "object",
+					"properties": {
+						"levels": {
+							"type": "object",
+							"properties": {
+								"resolutionQuality": {
+									"type": "number",
+									"allOf": [
+										{
+											"minimum": 10
+										},
+										{
+											"maximum": 200
+										}
+									]
+								},
+								"viewDistanceQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"antiAliasingQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"shadowQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"globalIlluminationQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"reflectionQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"postProcessQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"textureQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"effectsQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"foliageQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"shadingQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								},
+								"landscapeQuality": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4
+										}
+									]
+								}
+							},
+							"required": [
+								"resolutionQuality",
+								"viewDistanceQuality",
+								"antiAliasingQuality",
+								"shadowQuality",
+								"globalIlluminationQuality",
+								"reflectionQuality",
+								"postProcessQuality",
+								"textureQuality",
+								"effectsQuality",
+								"foliageQuality",
+								"shadingQuality",
+								"landscapeQuality"
+							],
+							"additionalProperties": false
+						},
+						"hash": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4294967295
+								}
+							]
+						}
+					},
+					"required": ["levels", "hash"],
+					"additionalProperties": false
+				},
+				"display": {
+					"type": "object",
+					"properties": {
+						"resolution": {
+							"type": "object",
+							"properties": {
+								"width": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 64
+										},
+										{
+											"maximum": 16384
+										}
+									]
+								},
+								"height": {
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 64
+										},
+										{
+											"maximum": 16384
+										}
+									]
+								}
+							},
+							"required": ["width", "height"],
+							"additionalProperties": false
+						},
+						"windowMode": {
+							"type": "string",
+							"enum": ["fullscreen", "windowed_fullscreen", "windowed"]
+						},
+						"vsync": {
+							"type": "boolean"
+						},
+						"frameRateLimit": {
+							"type": "number",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000
+								}
+							]
+						},
+						"dynamicResolution": {
+							"type": "boolean"
+						},
+						"screenPercentage": {
+							"type": "number",
+							"allOf": [
+								{
+									"minimum": 1
+								},
+								{
+									"maximum": 400
+								}
+							]
+						}
+					},
+					"required": [
+						"resolution",
+						"windowMode",
+						"vsync",
+						"frameRateLimit",
+						"dynamicResolution",
+						"screenPercentage"
+					],
+					"additionalProperties": false
+				},
+				"readiness": {
+					"type": "object",
+					"properties": {
+						"wantingStreamingResources": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"psoPrecompilesRemaining": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"psoBatchingPaused": {
+							"type": "boolean"
+						},
+						"remainingCompiledAssets": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"remainingShaderJobs": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"remainingDistanceFieldTasks": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						}
+					},
+					"required": [
+						"wantingStreamingResources",
+						"psoPrecompilesRemaining",
+						"psoBatchingPaused"
+					],
+					"additionalProperties": false
+				},
+				"contributors": {
+					"type": "object",
+					"properties": {
+						"directionalLights": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"skyLights": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"realTimeSkyLights": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"skyAtmospheres": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"volumetricClouds": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"exponentialHeightFogs": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"localFogVolumes": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						},
+						"postProcessVolumes": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 100000
+								}
+							]
+						}
+					},
+					"required": [
+						"directionalLights",
+						"skyLights",
+						"realTimeSkyLights",
+						"skyAtmospheres",
+						"volumetricClouds",
+						"exponentialHeightFogs",
+						"localFogVolumes",
+						"postProcessVolumes"
+					],
+					"additionalProperties": false
+				},
+				"activeLeases": {
+					"type": "object",
+					"properties": {
+						"total": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 1024
+								}
+							]
+						},
+						"viewOnly": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 1024
+								}
+							]
+						},
+						"globalOwner": {
+							"anyOf": [
+								{
+									"type": "string",
+									"allOf": [
+										{
+											"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+										}
+									]
+								},
+								{
+									"type": "null"
+								}
+							]
+						}
+					},
+					"required": ["total", "viewOnly", "globalOwner"],
+					"additionalProperties": false
+				}
+			},
+			"required": [
+				"status",
+				"world",
+				"runtime",
+				"capabilities",
+				"scalability",
+				"display",
+				"readiness",
+				"contributors",
+				"activeLeases"
+			],
+			"additionalProperties": false
+		},
+		{
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": ["flushed"]
+				},
+				"world": {
+					"type": "object",
+					"properties": {
+						"worldId": {
+							"type": "string",
+							"allOf": [
+								{
+									"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+								}
+							]
+						},
+						"worldType": {
+							"type": "string",
+							"enum": ["editor", "game", "pie"]
+						},
+						"mapPath": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"projectName": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"mapPackageDirty": {
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"worldId",
+						"worldType",
+						"mapPath",
+						"projectName",
+						"mapPackageDirty"
+					],
+					"additionalProperties": false
+				},
+				"completed": {
+					"type": "boolean"
+				},
+				"elapsedMs": {
+					"type": "number",
+					"allOf": [
+						{
+							"minimum": 0
+						},
+						{
+							"maximum": 600000
+						}
+					]
+				},
+				"timedOutSteps": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"allOf": [
+							{
+								"minLength": 1
+							},
+							{
+								"maxLength": 1024
+							}
+						]
+					},
+					"allOf": [
+						{
+							"maxItems": 16
+						}
+					]
+				},
+				"readiness": {
+					"type": "object",
+					"properties": {
+						"wantingStreamingResources": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"psoPrecompilesRemaining": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"psoBatchingPaused": {
+							"type": "boolean"
+						},
+						"remainingCompiledAssets": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"remainingShaderJobs": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						},
+						"remainingDistanceFieldTasks": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 10000000
+								}
+							]
+						}
+					},
+					"required": [
+						"wantingStreamingResources",
+						"psoPrecompilesRemaining",
+						"psoBatchingPaused"
+					],
+					"additionalProperties": false
+				}
+			},
+			"required": ["status", "world", "completed", "elapsedMs", "timedOutSteps", "readiness"],
+			"additionalProperties": false
+		},
+		{
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": ["active", "released"]
+				},
+				"world": {
+					"type": "object",
+					"properties": {
+						"worldId": {
+							"type": "string",
+							"allOf": [
+								{
+									"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+								}
+							]
+						},
+						"worldType": {
+							"type": "string",
+							"enum": ["editor", "game", "pie"]
+						},
+						"mapPath": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"projectName": {
+							"type": "string",
+							"allOf": [
+								{
+									"minLength": 1
+								},
+								{
+									"maxLength": 1024
+								}
+							]
+						},
+						"mapPackageDirty": {
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"worldId",
+						"worldType",
+						"mapPath",
+						"projectName",
+						"mapPackageDirty"
+					],
+					"additionalProperties": false
+				},
+				"leaseId": {
+					"type": "string",
+					"allOf": [
+						{
+							"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+						}
+					]
+				},
+				"revision": {
+					"type": "integer",
+					"allOf": [
+						{
+							"minimum": 0
+						},
+						{
+							"maximum": 1000000
+						}
+					]
+				},
+				"applied": {
+					"type": "object",
+					"properties": {
+						"showFlags": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 128
+								}
+							]
+						},
+						"postProcessFields": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 32
+								}
+							]
+						},
+						"hiddenPrimitives": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"showOnlyPrimitives": {
+							"anyOf": [
+								{
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4000000
+										}
+									]
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"timeMode": {
+							"type": "string",
+							"enum": [
+								"live",
+								"freeze_materials",
+								"freeze_materials_and_ticks",
+								"fixed"
+							]
+						},
+						"worldRendering": {
+							"anyOf": [
+								{
+									"type": "boolean"
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"screenMessages": {
+							"anyOf": [
+								{
+									"type": "boolean"
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"scalabilityHash": {
+							"anyOf": [
+								{
+									"type": "integer",
+									"allOf": [
+										{
+											"minimum": 0
+										},
+										{
+											"maximum": 4294967295
+										}
+									]
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"cvars": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 128
+								}
+							]
+						},
+						"psoBatching": {
+							"anyOf": [
+								{
+									"type": "string",
+									"enum": ["unchanged", "fast", "paused"]
+								},
+								{
+									"type": "null"
+								}
+							]
+						},
+						"editorPreviews": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 1000000
+								}
+							]
+						},
+						"editorViewportApplied": {
+							"type": "boolean"
+						}
+					},
+					"required": [
+						"showFlags",
+						"postProcessFields",
+						"hiddenPrimitives",
+						"showOnlyPrimitives",
+						"timeMode",
+						"worldRendering",
+						"screenMessages",
+						"scalabilityHash",
+						"cvars",
+						"psoBatching",
+						"editorPreviews",
+						"editorViewportApplied"
+					],
+					"additionalProperties": false
+				},
+				"issues": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"code": {
+								"type": "string",
+								"allOf": [
+									{
+										"minLength": 1
+									},
+									{
+										"maxLength": 1024
+									}
+								]
+							},
+							"subject": {
+								"type": "string",
+								"allOf": [
+									{
+										"minLength": 1
+									},
+									{
+										"maxLength": 1024
+									}
+								]
+							},
+							"message": {
+								"type": "string",
+								"allOf": [
+									{
+										"minLength": 1
+									},
+									{
+										"maxLength": 1024
+									}
+								]
+							}
+						},
+						"required": ["code", "subject", "message"],
+						"additionalProperties": false
+					},
+					"allOf": [
+						{
+							"maxItems": 128
+						}
+					]
+				}
+			},
+			"required": ["status", "world", "leaseId", "revision", "applied", "issues"],
+			"additionalProperties": false
+		},
+		{
+			"type": "object",
+			"properties": {
+				"status": {
+					"type": "string",
+					"enum": ["failed"]
+				},
+				"code": {
+					"type": "string",
+					"allOf": [
+						{
+							"minLength": 1
+						},
+						{
+							"maxLength": 1024
+						}
+					]
+				},
+				"message": {
+					"type": "string",
+					"allOf": [
+						{
+							"minLength": 1
+						},
+						{
+							"maxLength": 1024
+						}
+					]
+				},
+				"recovery": {
+					"type": "string",
+					"allOf": [
+						{
+							"minLength": 1
+						},
+						{
+							"maxLength": 1024
+						}
+					]
+				}
+			},
+			"required": ["status", "code", "message", "recovery"],
+			"additionalProperties": false
+		}
+	],
+	"$defs": {}
+}

@@ -21,6 +21,9 @@
 #include "Serialization/BufferArchive.h"
 #include "Serialization/JsonSerializer.h"
 #include "Serialization/JsonWriter.h"
+#include "WorldPartition/ActorDescContainerInstance.h"
+#include "WorldPartition/WorldPartition.h"
+#include "WorldPartition/WorldPartitionActorDescInstance.h"
 
 namespace
 {
@@ -200,6 +203,55 @@ TSharedRef<FJsonObject> VectorJson(const FVector &Value)
 	Json->SetNumberField(TEXT("y"), Value.Y);
 	Json->SetNumberField(TEXT("z"), Value.Z);
 	return Json;
+}
+
+const TCHAR *const UnloadedSubjectMessage = TEXT("The review subject exists in this World Partition map but is not loaded.");
+const TCHAR *const UnloadedSubjectRecovery =
+	TEXT("Load the subject's region, for example with world preparation targeting its actorGuid and containerId, "
+		 "then try again.");
+
+/**
+ * Descriptor evidence for an actor GUID that a partitioned editor world knows but has not loaded, or
+ * null when the world is not partitioned, has no such descriptor, or the actor is loaded. Only an
+ * actor in Level->Actors is a resolved subject; a deleted actor has no descriptor and stays missing.
+ * `containerId` uses world preparation's `<package>:<container>` form so the subject can be loaded.
+ */
+TSharedPtr<FJsonObject> UnloadedSubject(UWorld *World, const FString &ActorGuid)
+{
+	FGuid Guid;
+	UWorldPartition *Partition = World ? World->GetWorldPartition() : nullptr;
+	if (!Partition || !Partition->IsInitialized() ||
+		!FGuid::ParseExact(ActorGuid, EGuidFormats::UniqueObjectGuid, Guid) || !Guid.IsValid())
+		return nullptr;
+	const FWorldPartitionActorDescInstance *Descriptor = Partition->GetActorDescInstance(Guid);
+	if (!Descriptor || Descriptor->IsLoaded() || !Descriptor->GetContainerInstance())
+		return nullptr;
+	auto Out = MakeShared<FJsonObject>();
+	Out->SetStringField(TEXT("actorGuid"), Guid.ToString(EGuidFormats::UniqueObjectGuid).ToLower());
+	Out->SetStringField(TEXT("containerId"), Descriptor->GetContainerInstance()->GetContainerPackage().ToString() +
+												 TEXT(":") + Descriptor->GetContainerInstance()->GetContainerID().ToString());
+	Out->SetStringField(TEXT("label"), Descriptor->GetActorLabelOrName().ToString().Left(256));
+	const FBox Bounds = Descriptor->GetEditorBounds();
+	if (Bounds.IsValid)
+	{
+		auto Box = MakeShared<FJsonObject>();
+		Box->SetObjectField(TEXT("center"), VectorJson(Bounds.GetCenter()));
+		Box->SetObjectField(TEXT("extent"), VectorJson(Bounds.GetExtent()));
+		Out->SetObjectField(TEXT("editorBounds"), Box);
+	}
+	else
+		Out->SetField(TEXT("editorBounds"), MakeShared<FJsonValueNull>());
+	TArray<TSharedPtr<FJsonValue>> Layers;
+	for (const FName Layer : Descriptor->GetDataLayerInstanceNames().ToArray())
+		Layers.Add(MakeShared<FJsonValueString>(Layer.ToString()));
+	Out->SetArrayField(TEXT("dataLayers"), Layers);
+	Out->SetBoolField(TEXT("spatiallyLoaded"), Descriptor->GetIsSpatiallyLoaded());
+	const FText &Reason = Descriptor->GetUnloadedReason();
+	Out->SetStringField(TEXT("unloadedReason"),
+						Reason.IsEmpty() ? FString(TEXT("The actor's World Partition region or data layers are not "
+														"loaded in the editor."))
+										 : Reason.ToString().Left(1024));
+	return Out;
 }
 
 TSharedRef<FJsonObject> RotationJson(const FRotator &Value)
@@ -768,6 +820,14 @@ void UUEShedCameraReviewLibrary::InspectReviewSubjectByGuid(const FString &Actor
 	AActor *Actor = FindActorByGuid(World, ActorGuid);
 	if (Actor == nullptr)
 	{
+		if (const auto Unloaded = UnloadedSubject(World, ActorGuid))
+		{
+			// Minor 2 introduced this failure; every other response keeps minor 1.
+			Version->SetNumberField(TEXT("minor"), 2);
+			Result->SetObjectField(TEXT("unloadedSubject"), Unloaded);
+			Fail(TEXT("subject_unloaded"), UnloadedSubjectMessage, UnloadedSubjectRecovery);
+			return;
+		}
 		Fail(TEXT("subject_not_found"), TEXT("The persisted review subject was not found."),
 			 TEXT("Restore the authored actor or discard this authoring session."));
 		return;
@@ -967,8 +1027,14 @@ void UUEShedCameraReviewLibrary::ResolveReviewViewpoint(const FString &RequestJs
 		AActor *Actor = ReviewActor(World, *Subject, Valid);
 		if (!Valid || !Actor)
 		{
-			ResultJson = ReviewStageFailure(TEXT("subject_not_found"),
-											TEXT("Actor-relative cameras require their actor to be loaded."));
+			FString Guid;
+			const bool Unloaded = Valid && (*Subject)->TryGetStringField(TEXT("actorGuid"), Guid) &&
+								  UnloadedSubject(World, Guid).IsValid();
+			ResultJson = Unloaded ? ReviewStageFailure(TEXT("subject_unloaded"),
+													   TEXT("Actor-relative cameras require their actor to be "
+															"loaded; this World Partition actor is not."))
+								  : ReviewStageFailure(TEXT("subject_not_found"),
+													   TEXT("Actor-relative cameras require their actor to be loaded."));
 			return;
 		}
 		const FTransform Transform(Actor->GetActorRotation(), Actor->GetActorLocation());
@@ -1431,8 +1497,11 @@ void UUEShedCameraReviewLibrary::CaptureReviewView(const FString &RequestJson, F
 		SubjectActor = FindActorByGuid(World, ActorGuid);
 		if (SubjectActor == nullptr && !bIndependentCamera)
 		{
-			Fail(TEXT("subject_not_found"), TEXT("The Review View subject was not found."),
-				 TEXT("Restore the authored actor or update the Review View subject."), true);
+			if (UnloadedSubject(World, ActorGuid))
+				Fail(TEXT("subject_unloaded"), UnloadedSubjectMessage, UnloadedSubjectRecovery, true);
+			else
+				Fail(TEXT("subject_not_found"), TEXT("The Review View subject was not found."),
+					 TEXT("Restore the authored actor or update the Review View subject."), true);
 			return;
 		}
 		if (SubjectActor)

@@ -1721,6 +1721,114 @@ bool FUEShedOffscreenViewportCaptureTest::RunTest(const FString &Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEShedOffscreenScreenMessagesTest,
+                                 "UEShed.Cameras.Rendering.OffscreenScreenMessages",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUEShedOffscreenScreenMessagesTest::RunTest(const FString &Parameters)
+{
+	UWorld *World = GEditor ? GEditor->GetEditorWorldContext().World() : nullptr;
+	auto *Client = GCurrentLevelEditingViewportClient;
+	if (!World || !Client || !Client->Viewport || GEditor->PlayWorld || !GEngine)
+	{
+		AddError(TEXT("Open a rendering editor fixture without Play or Simulate."));
+		return false;
+	}
+	// What the live viewport would paint over a frame: stats, and a large on-screen message.
+	const bool BeforeStats = Client->ShouldShowStats();
+	const bool BeforeMessages = GAreScreenMessagesEnabled;
+	const bool BeforeEnabled = GEngine->bEnableOnScreenDebugMessages;
+	const bool BeforeDisplay = GEngine->bEnableOnScreenDebugMessagesDisplay;
+	const uint64 MessageKey = 0x5545536865644253ull;
+	Client->SetShowStats(true);
+	GAreScreenMessagesEnabled = true;
+	GEngine->bEnableOnScreenDebugMessages = true;
+	GEngine->bEnableOnScreenDebugMessagesDisplay = true;
+	ON_SCOPE_EXIT {
+		GEngine->RemoveOnScreenDebugMessage(MessageKey);
+		Client->SetShowStats(BeforeStats);
+		GAreScreenMessagesEnabled = BeforeMessages;
+		GEngine->bEnableOnScreenDebugMessages = BeforeEnabled;
+		GEngine->bEnableOnScreenDebugMessagesDisplay = BeforeDisplay;
+	};
+	struct FMessageProbe final : public FWorldSceneViewExtension
+	{
+		FMessageProbe(const FAutoRegister &AutoRegister, UWorld *InWorld, const FViewport *InLive)
+		    : FWorldSceneViewExtension(AutoRegister, InWorld), Live(InLive) {}
+		virtual void SetupView(FSceneViewFamily &Family, FSceneView &View) override
+		{
+			// Only the offscreen family: the live viewport may still draw between frames.
+			if (Family.RenderTarget == Live)
+				return;
+			++Views;
+			MessagesDuringDraw |= GAreScreenMessagesEnabled;
+			OnScreenDebugFlag |= Family.EngineShowFlags.OnScreenDebug != 0;
+		}
+		const FViewport *Live;
+		int32 Views = 0;
+		bool MessagesDuringDraw = false, OnScreenDebugFlag = false;
+	};
+	auto Probe = FSceneViewExtensions::NewExtension<FMessageProbe>(World, Client->Viewport);
+	auto Request = OffscreenRequest(World);
+	// Observation turns anti-aliasing and post processing off, so two frames of one pose match.
+	Request->GetObjectField(TEXT("policy"))->GetObjectField(TEXT("renderer"))->SetStringField(TEXT("profile"),
+	                                                                                        TEXT("observation"));
+	TSharedPtr<FJsonObject> Error;
+	auto Session = FUEShedCameraRenderSession::Open(Request, Error);
+	if (!Session)
+	{
+		AddError(UEShedCameraJsonText(Error));
+		return false;
+	}
+	ON_SCOPE_EXIT { Session->Close(); };
+	const auto Pose = UEShedCameraPose(FVector(1000, 1000, 900), FRotator(-30, -135, 0), 60, false);
+	auto Capture = [&](const TCHAR *Operation, FImage &Out) {
+		const auto Result = Session->RenderBlocking(UEShedRenderFrame(Session->Id(), Operation, Pose, 640, 360));
+		if (Result->GetStringField(TEXT("status")) != TEXT("captured"))
+		{
+			AddError(UEShedCameraJsonText(Result));
+			return false;
+		}
+		const FString Path = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("UEShed/CameraRenderStaging"),
+		                                     Result->GetObjectField(TEXT("artifact"))->GetStringField(TEXT("relativePath")));
+		if (!FImageUtils::LoadImage(*Path, Out))
+			return false;
+		Out.ChangeFormat(ERawImageFormat::BGRA8, EGammaSpace::sRGB);
+		return true;
+	};
+	FImage Plain, WithMessage;
+	if (!Capture(TEXT("plain"), Plain))
+		return false;
+	GEngine->AddOnScreenDebugMessage(MessageKey, 600.f, FColor::Magenta,
+	                                 TEXT("UE SHED OFFSCREEN BLEED PROBE UE SHED OFFSCREEN BLEED PROBE"), true,
+	                                 FVector2D(4, 4));
+	TestTrue(TEXT("The probe message is queued"), GEngine->OnScreenDebugMessageExists(MessageKey));
+	if (!Capture(TEXT("with-message"), WithMessage))
+		return false;
+	auto *Target = const_cast<FViewport *>(Session->OffscreenTarget());
+	TestTrue(TEXT("The offscreen target exists"), Target != nullptr);
+	TestTrue(TEXT("The offscreen target has no debug canvas"), Target && Target->GetDebugCanvas() == nullptr);
+	TestTrue(TEXT("The offscreen view was drawn"), Probe->Views > 0);
+	TestFalse(TEXT("Screen messages are off while the offscreen frame draws"), Probe->MessagesDuringDraw);
+	TestFalse(TEXT("The on-screen debug show flag is off for the offscreen frame"), Probe->OnScreenDebugFlag);
+	TestTrue(TEXT("Screen messages are back on after the draw"), GAreScreenMessagesEnabled);
+	int64 Changed = 0;
+	if (TestEqual(TEXT("Both frames are the same size"), WithMessage.RawData.Num(), Plain.RawData.Num()))
+		for (int64 I = 0; I + 3 < Plain.RawData.Num(); I += 4)
+		{
+			int32 Difference = 0;
+			for (int32 C = 0; C < 3; ++C)
+				Difference = FMath::Max(Difference, FMath::Abs(int32(Plain.RawData[I + C]) - int32(WithMessage.RawData[I + C])));
+			if (Difference > 40)
+				++Changed;
+		}
+	AddInfo(FString::Printf(TEXT("Pixels changed by the queued message: %lld"), Changed));
+	TestTrue(TEXT("The on-screen message does not paint into the offscreen frame"), Changed < 64);
+	Session->Close();
+	TestTrue(TEXT("Screen messages stay on after close"), GAreScreenMessagesEnabled);
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEShedCameraRenderContractTest, "UEShed.Cameras.Rendering.WireConformance",
 								 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 

@@ -8,7 +8,8 @@ import {
 	CAMERA_AUTHORING_PLUGIN_IDS,
 	EDITOR_HOST_PLUGIN_IDS,
 	NIAGARA_PLUGIN_IDS,
-	OBSERVATORY_PLUGIN_IDS
+	OBSERVATORY_PLUGIN_IDS,
+	SCENE_PLUGIN_IDS
 } from "./plugin-bundle.ts";
 import { validatePublicPluginBundle } from "./plugin-bundle.ts";
 import { PUBLIC_VERSION } from "./pack-public-packages.ts";
@@ -58,6 +59,11 @@ const presets = {
 		directory: "plugins-observatory",
 		plugins: OBSERVATORY_PLUGIN_IDS,
 		stem: `ue-shed-plugins-observatory-${PUBLIC_VERSION}`
+	},
+	scene: {
+		directory: "plugins-scene",
+		plugins: SCENE_PLUGIN_IDS,
+		stem: `ue-shed-plugins-scene-${PUBLIC_VERSION}`
 	}
 } as const;
 
@@ -69,10 +75,11 @@ if (
 	preset !== "authoring-automation" &&
 	preset !== "editor-host" &&
 	preset !== "niagara" &&
-	preset !== "observatory"
+	preset !== "observatory" &&
+	preset !== "scene"
 ) {
 	throw new Error(
-		"Usage: node scripts/release-plugin-bundle.ts <game-text|full|map-review|camera-authoring|authoring-automation|editor-host|niagara|observatory>"
+		"Usage: node scripts/release-plugin-bundle.ts <game-text|full|map-review|camera-authoring|authoring-automation|editor-host|niagara|observatory|scene>"
 	);
 }
 

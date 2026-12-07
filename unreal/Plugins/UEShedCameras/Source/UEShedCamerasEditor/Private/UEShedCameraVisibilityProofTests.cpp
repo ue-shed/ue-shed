@@ -19,6 +19,10 @@
 #include "Materials/MaterialExpressionConstant.h"
 #include "Materials/MaterialExpressionConstant3Vector.h"
 #include "Misc/AutomationTest.h"
+#include "PrimitiveSceneProxy.h"
+#include "RenderingThread.h"
+#include "RenderUtils.h"
+#include "RHIGlobals.h"
 #include "Misc/Paths.h"
 #include "Misc/ScopeExit.h"
 #include "SceneView.h"
@@ -90,9 +94,16 @@ bool FUEShedCameraVisibilityProofTest::RunTest(const FString &Parameters)
         Visibility->SetArrayField(TEXT("protect"), {});
         return Visibility;
     };
-    // Draws the actor visible, left out and visible again through both backends, and compares pixels.
-    // `Magenta` also requires the visible frames to show the proof material's own colour.
-    const auto Proves = [&](const TCHAR *Kind, AActor *Target, bool Magenta = false) {
+    enum class EBackend
+    {
+        Screenshot,
+        Offscreen,
+        SceneCapture
+    };
+    // Draws the actor visible, left out and visible again through each backend, and compares pixels.
+    // `Magenta` also requires the visible frames to show the proof material's own colour. `Offscreen`
+    // adds the offscreen viewport to the screenshot viewport and SceneCapture.
+    const auto Proves = [&](const TCHAR *Kind, AActor *Target, bool Magenta = false, bool Offscreen = false) {
         const auto Visibility = Hiding(Target);
         const auto Resolved = UEShedResolveCameraVisibility(W, Visibility);
         TestTrue(FString::Printf(TEXT("%s: resolves"), Kind), Resolved.Valid && Resolved.Hidden.Contains(Target));
@@ -101,13 +112,23 @@ bool FUEShedCameraVisibilityProofTest::RunTest(const FString &Parameters)
             AddError(FString::Printf(TEXT("%s: %s"), Kind, *Resolved.Message));
             return false;
         }
-        for (bool Viewport : {true, false})
+        TArray<EBackend> Backends = {EBackend::Screenshot, EBackend::SceneCapture};
+        if (Offscreen)
+            Backends.Insert(EBackend::Offscreen, 1);
+        for (const EBackend Backend : Backends)
         {
             TArray<FImage> Images;
             for (int32 Pass = 0; Pass < 3; ++Pass)
             {
-                auto Request = UEShedLegacyRenderRequest(FGuid::NewGuid().ToString(EGuidFormats::Digits), W, Viewport,
-                                                         TEXT("observation"));
+                auto Request = UEShedLegacyRenderRequest(FGuid::NewGuid().ToString(EGuidFormats::Digits), W,
+                                                         Backend != EBackend::SceneCapture, TEXT("observation"));
+                if (Backend == EBackend::Offscreen)
+                {
+                    auto Renderer = Request->GetObjectField(TEXT("policy"))->GetObjectField(TEXT("renderer"));
+                    Renderer->SetStringField(TEXT("strategy"), TEXT("offscreen_viewport"));
+                    Renderer->SetStringField(TEXT("resolution"), TEXT("native"));
+                    Renderer->SetStringField(TEXT("lod"), TEXT("natural"));
+                }
                 if (Pass == 1)
                     Request->GetObjectField(TEXT("policy"))->SetObjectField(TEXT("visibility"), Visibility);
                 TSharedPtr<FJsonObject> Error;
@@ -148,22 +169,24 @@ bool FUEShedCameraVisibilityProofTest::RunTest(const FString &Parameters)
                 if (FMath::Abs(int32(Images[0].RawData[I]) - int32(Images[2].RawData[I])) > 20)
                     ++Restored;
             }
-            const TCHAR *Backend = Viewport ? TEXT("viewport") : TEXT("scene-capture");
+            const TCHAR *Name = Backend == EBackend::Screenshot ? TEXT("viewport")
+                                : Backend == EBackend::Offscreen ? TEXT("offscreen-viewport")
+                                                                 : TEXT("scene-capture");
             const auto Centre = [&](int32 Pass) {
                 const int64 At = (int64(Images[Pass].SizeY / 2) * Images[Pass].SizeX + Images[Pass].SizeX / 2) * 4;
                 return FString::Printf(TEXT("%d/%d/%d"), Images[Pass].RawData[At + 2], Images[Pass].RawData[At + 1],
                                        Images[Pass].RawData[At]);
             };
             AddInfo(FString::Printf(TEXT("%s, %s: changed=%lld restored-difference=%lld centre rgb %s -> %s -> %s"),
-                                    Kind, Backend, Changed, Restored, *Centre(0), *Centre(1), *Centre(2)));
+                                    Kind, Name, Changed, Restored, *Centre(0), *Centre(1), *Centre(2)));
             if (Magenta)
             {
                 const int64 At = (int64(Images[0].SizeY / 2) * Images[0].SizeX + Images[0].SizeX / 2) * 4;
-                TestTrue(FString::Printf(TEXT("%s, %s: drawn with its own material"), Kind, Backend),
+                TestTrue(FString::Printf(TEXT("%s, %s: drawn with its own material"), Kind, Name),
                          Images[0].RawData[At + 2] > Images[0].RawData[At + 1] + 40);
             }
-            TestTrue(FString::Printf(TEXT("%s, %s: left out of actual pixels"), Kind, Backend), Changed > 1000);
-            TestTrue(FString::Printf(TEXT("%s, %s: restoration matches visible reference"), Kind, Backend),
+            TestTrue(FString::Printf(TEXT("%s, %s: left out of actual pixels"), Kind, Name), Changed > 1000);
+            TestTrue(FString::Printf(TEXT("%s, %s: restoration matches visible reference"), Kind, Name),
                      Restored < Changed / 10);
         }
         return true;
@@ -222,13 +245,28 @@ bool FUEShedCameraVisibilityProofTest::RunTest(const FString &Parameters)
     Visibility->SetArrayField(TEXT("hide"), {MakeShared<FJsonValueObject>(Missing)});
     TestFalse(TEXT("Missing actors are explicit failures"), UEShedResolveCameraVisibility(W, Visibility).Valid);
 
+    // A Nanite mesh: built with Nanite data, so where the RHI supports Nanite it draws through
+    // Nanite's own cull and raster passes rather than the fallback mesh.
     auto *NaniteMesh = DuplicateObject<UStaticMesh>(Cube, GetTransientPackage());
     NaniteMesh->SetFlags(RF_Transient);
     UEShedCameraEngine::NaniteSettings(NaniteMesh).bEnabled = true;
+    NaniteMesh->Build(true);
+    FAssetCompilingManager::Get().FinishAllCompilation();
     ColumnMesh->SetStaticMesh(NaniteMesh);
-    const auto Unsupported = UEShedResolveCameraVisibility(W, Hiding(Column));
-    TestFalse(TEXT("Nanite-configured geometry is refused"), Unsupported.Valid);
-    TestFalse(TEXT("Unsupported geometry explains its limitation"), Unsupported.Message.IsEmpty());
+    ColumnMesh->MarkRenderStateDirty();
+    W->SendAllEndOfFrameUpdates();
+    FlushRenderingCommands();
+    TestTrue(TEXT("The Nanite proof mesh has Nanite data"), NaniteMesh->HasValidNaniteData());
+    const bool NaniteRhi = UseNanite(GMaxRHIShaderPlatform);
+    const bool NaniteProxy = ColumnMesh->SceneProxy && ColumnMesh->SceneProxy->IsNaniteMesh();
+    if (NaniteRhi)
+        TestTrue(TEXT("The Nanite mesh draws through Nanite"), NaniteProxy);
+    else
+        AddWarning(TEXT("This RHI does not support Nanite; the Nanite proof covers only its fallback mesh."));
+    const auto Nanite = UEShedResolveCameraVisibility(W, Hiding(Column));
+    TestTrue(TEXT("Nanite geometry can be left out"), Nanite.Valid && Nanite.Hidden.Contains(Column));
+    if (!Proves(NaniteProxy ? TEXT("Nanite static mesh") : TEXT("Nanite fallback mesh"), Column, false, true))
+        return false;
     ColumnMesh->SetStaticMesh(Cube);
     Retire(Column);
 

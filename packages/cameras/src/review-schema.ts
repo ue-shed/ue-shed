@@ -1,4 +1,5 @@
 import { contractParseError, contractParser } from "@ue-shed/protocol";
+import type { WorldExtent, WorldTarget } from "@ue-shed/world";
 import { Effect, Schema, Predicate } from "effect";
 import { CameraAuthoredVisibility } from "./camera-visibility.js";
 import {
@@ -597,7 +598,7 @@ const ReviewSelectionContract = Schema.Struct({
 	name: Schema.Literal("ue-shed-review-selection"),
 	version: Schema.Struct({
 		major: Schema.Literal(1),
-		minor: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 1 }))
+		minor: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2 }))
 	})
 });
 
@@ -641,16 +642,71 @@ const ReviewSubjectInspectionFailure = Schema.Struct({
 });
 
 /**
+ * World Partition descriptor of a subject the editor knows but has not loaded. `containerId` is
+ * world preparation's `<package>:<container>` identity, so `unloadedSubjectWorldTarget` can load
+ * it; `editorBounds` is null when the descriptor has none; `dataLayers` are data layer instance
+ * names; `unloadedReason` is Unreal's own explanation or a generic one.
+ */
+export const ReviewUnloadedSubject = Schema.Struct({
+	actorGuid: ReviewSubjectActorGuid,
+	containerId: NonEmptyString,
+	dataLayers: Schema.Array(NonEmptyString),
+	editorBounds: Schema.NullOr(
+		Schema.Struct({ center: ReviewVector, extent: NonNegativeReviewVector })
+	),
+	label: NonEmptyString,
+	spatiallyLoaded: Schema.Boolean,
+	unloadedReason: NonEmptyString
+});
+export type ReviewUnloadedSubject = Schema.Schema.Type<typeof ReviewUnloadedSubject>;
+
+/**
+ * The subject's actor GUID names a World Partition descriptor whose actor is not loaded (selection
+ * 1.2). It is distinct from `subject_not_found`, which means no loaded actor and no descriptor: a
+ * deleted or never-saved actor.
+ */
+const ReviewSubjectUnloadedFailure = Schema.Struct({
+	code: Schema.Literal("subject_unloaded"),
+	contract: ReviewSelectionContract,
+	message: NonEmptyString,
+	recovery: NonEmptyString,
+	retrySafe: Schema.Boolean,
+	status: Schema.Literal("failed"),
+	unloadedSubject: ReviewUnloadedSubject
+});
+
+/**
  * Resolved subject evidence or typed inspection failure. The response preserves
- * unavailable/missing subject state instead of fabricating bounds.
+ * unavailable/missing subject state instead of fabricating bounds; an unloaded World Partition
+ * subject carries its descriptor instead.
  */
 export const ReviewSubjectInspectionResponse = Schema.Union([
 	ReviewSelectionSuccess,
-	ReviewSubjectInspectionFailure
+	ReviewSubjectInspectionFailure,
+	ReviewSubjectUnloadedFailure
 ]);
 export type ReviewSubjectInspectionResponse = Schema.Schema.Type<
 	typeof ReviewSubjectInspectionResponse
 >;
+
+/**
+ * A world preparation actor target that loads an unloaded subject with `contextExtent` around it.
+ * Converts Unreal's `UniqueObjectGuid` form to world preparation's lower-case hyphenated GUID.
+ */
+export function unloadedSubjectWorldTarget(
+	subject: ReviewUnloadedSubject,
+	contextExtent: WorldExtent
+): Extract<WorldTarget, { readonly kind: "actor" }> {
+	const digits = subject.actorGuid.replaceAll("-", "").toLowerCase();
+	return {
+		actor: {
+			actorGuid: `${digits.slice(0, 8)}-${digits.slice(8, 12)}-${digits.slice(12, 16)}-${digits.slice(16, 20)}-${digits.slice(20)}`,
+			containerId: subject.containerId
+		},
+		contextExtent,
+		kind: "actor"
+	};
+}
 
 /** Prefers durable authored identity while retaining a path only as inspectable fallback evidence. */
 export function subjectLocatorFromSelection(
@@ -2236,11 +2292,19 @@ export const ReviewAuthoringSessionPatch = Schema.Struct({
 export type ReviewAuthoringSessionPatch = Schema.Schema.Type<typeof ReviewAuthoringSessionPatch>;
 
 /**
- * Resumable, stale, missing-review-set or corrupt recovery outcome. Stale sessions retain
- * reasons and evidence; hosts must reconcile them before approving an old candidate.
+ * Resumable, stale, subject-unloaded, missing-review-set or corrupt recovery outcome. Stale
+ * sessions retain reasons and evidence; hosts must reconcile them before approving an old
+ * candidate. A subject-unloaded session is unchanged: load the World Partition region its
+ * `unloadedSubject` names, then resume again.
  */
 export const ReviewAuthoringSessionRecovery = Schema.Union([
 	Schema.Struct({ status: Schema.Literal("resumable"), session: ReviewAuthoringSession }),
+	Schema.Struct({
+		recovery: NonEmptyString,
+		session: ReviewAuthoringSession,
+		status: Schema.Literal("subject_unloaded"),
+		unloadedSubject: ReviewUnloadedSubject
+	}),
 	Schema.Struct({
 		recovery: NonEmptyString,
 		reasons: Schema.Array(

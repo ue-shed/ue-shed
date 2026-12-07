@@ -5,14 +5,21 @@ import {
 	type CompanionCapabilityManifest
 } from "@ue-shed/protocol";
 import { RemoteControlClient, type RemoteControlClientError } from "@ue-shed/unreal-connection";
-import { type Brand, Context, Duration, Effect, Layer, Schedule, Schema } from "effect";
+import { type Brand, Clock, Context, Duration, Effect, Layer, Ref, Schedule, Schema } from "effect";
+import {
+	bootPhaseRecovery,
+	editorBootPhaseOf,
+	EditorBootProgress,
+	processIsRunning,
+	readAppendedLogLines
+} from "./editor-boot-progress.js";
 
 const coreObjectPath = "/Script/UEShedCore.Default__UEShedCoreLibrary";
 
 /**
- * Connection transport, manifest-contract, project-identity or readiness-deadline failure.
- * Cause retains the underlying transport/parser error; retrySafe alone does not authorize a
- * readiness retry.
+ * Connection transport, manifest-contract, project-identity, readiness-deadline or process-exit
+ * failure. Cause retains the underlying transport/parser error; retrySafe alone does not authorize
+ * a readiness retry. `bootProgress` is the last boot phase seen, when readiness watched the boot.
  */
 export class EditorConnectionError extends Schema.TaggedError<
 	EditorConnectionError,
@@ -22,9 +29,11 @@ export class EditorConnectionError extends Schema.TaggedError<
 		"transport_failure",
 		"contract_failure",
 		"project_mismatch",
-		"readiness_timeout"
+		"readiness_timeout",
+		"process_exited"
 	]),
 	endpoint: Schema.String,
+	bootProgress: Schema.optionalKey(EditorBootProgress),
 	...ErrorGuidanceFields,
 	...ErrorCauseFields
 }) {}
@@ -42,13 +51,18 @@ export interface EditorConnectionRequest {
 }
 
 /**
- * Connection request with Effect duration overrides for polling and deadline. Defaults are
- * 500 milliseconds between attempts and a three-minute deadline; only transient transport
- * failures are retried.
+ * Polls every `pollInterval` (500 ms) until `timeout` (3 min), retrying only transient transport
+ * failures. `logPath` reports each boot phase from that log to `onProgress` every
+ * `progressInterval` (1 s) and names it in a timeout; `processId` fails with `process_exited`
+ * once that process is gone. Without them readiness behaves as before.
  */
 export interface EditorReadinessRequest extends EditorConnectionRequest {
 	readonly pollInterval?: Duration.Input;
 	readonly timeout?: Duration.Input;
+	readonly logPath?: string;
+	readonly processId?: number;
+	readonly progressInterval?: Duration.Input;
+	readonly onProgress?: (progress: EditorBootProgress) => Effect.Effect<void>;
 }
 
 /**
@@ -149,27 +163,102 @@ export const EditorConnectionLive = Layer.effect(
 			request: EditorReadinessRequest
 		) {
 			const endpoint = normalizedEndpoint(request.endpoint);
-			return yield* connect(request).pipe(
+			const ready = connect(request).pipe(
 				Effect.retry({
 					schedule: Schedule.spaced(request.pollInterval ?? "500 millis"),
 					while: (error) =>
 						error.code === "transport_failure" &&
 						error.retrySafe &&
 						error.nextStep === "retry"
-				}),
+				})
+			);
+			const watched =
+				request.logPath !== undefined ||
+				request.processId !== undefined ||
+				request.onProgress !== undefined;
+			const progress = yield* Ref.make<EditorBootProgress | undefined>(undefined);
+			const started = yield* Clock.currentTimeMillis;
+			const report = Effect.fn("EditorConnection.reportBootPhase")(function* (
+				phase: EditorBootProgress["phase"],
+				line?: string
+			) {
+				const now = yield* Clock.currentTimeMillis;
+				const candidate = EditorBootProgress.make({
+					phase,
+					elapsedMs: Math.max(0, now - started),
+					...(line === undefined ? undefined : { logLine: line.slice(0, 512) })
+				});
+				const next = yield* Ref.modify(progress, (current) =>
+					current?.phase === phase ? [undefined, current] : [candidate, candidate]
+				);
+				if (next === undefined) return;
+				yield* Effect.annotateCurrentSpan("editor.boot.phase", phase);
+				if (request.onProgress) yield* request.onProgress(next);
+			});
+			const interval = request.progressInterval ?? "1 second";
+			const logPath = request.logPath;
+			const tail =
+				logPath === undefined
+					? Effect.never
+					: Effect.gen(function* () {
+							const state = { offset: 0, pending: Buffer.alloc(0) };
+							return yield* Effect.gen(function* () {
+								let latest:
+									| { phase: EditorBootProgress["phase"]; line: string }
+									| undefined;
+								for (const line of yield* readAppendedLogLines(logPath, state)) {
+									const phase = editorBootPhaseOf(line);
+									if (phase !== undefined) latest = { phase, line };
+								}
+								if (latest !== undefined) yield* report(latest.phase, latest.line);
+								yield* Effect.sleep(interval);
+							}).pipe(Effect.forever);
+						});
+			const processId = request.processId;
+			const liveness =
+				processId === undefined
+					? Effect.never
+					: Effect.gen(function* () {
+							while (processIsRunning(processId)) yield* Effect.sleep(interval);
+							const last = yield* Ref.get(progress);
+							return yield* new EditorConnectionError({
+								code: "process_exited",
+								endpoint,
+								message: `Unreal Editor (process ${processId}) exited before it became ready${last === undefined ? "" : `, while ${last.phase.replaceAll("_", " ")}`}.`,
+								recovery:
+									logPath === undefined
+										? "Inspect the editor log in the project's Saved/Logs folder and the launch arguments before retrying."
+										: `Inspect the editor log at ${logPath} and the launch arguments before retrying.`,
+								retrySafe: true,
+								nextStep: "escalate",
+								...(last === undefined ? undefined : { bootProgress: last })
+							});
+						});
+			const observed = watched
+				? Effect.gen(function* () {
+						yield* report("booting_engine");
+						return yield* Effect.raceFirst(ready, Effect.raceFirst(tail, liveness));
+					})
+				: ready;
+			return yield* observed.pipe(
 				Effect.timeoutOrElse({
 					duration: request.timeout ?? "3 minutes",
 					orElse: () =>
-						Effect.fail(
-							new EditorConnectionError({
-								code: "readiness_timeout",
-								endpoint,
-								message: "Unreal Editor did not become ready before the deadline.",
-								recovery:
-									"Inspect the editor log, Remote Control port, and enabled UEShedCore plugin.",
-								retrySafe: true,
-								nextStep: "retry"
-							})
+						Effect.flatMap(Ref.get(progress), (last) =>
+							Effect.fail(
+								new EditorConnectionError({
+									code: "readiness_timeout",
+									endpoint,
+									message:
+										last === undefined
+											? "Unreal Editor did not become ready before the deadline."
+											: `Unreal Editor did not become ready before the deadline; it was last ${last.phase.replaceAll("_", " ")}.`,
+									recovery: bootPhaseRecovery(last),
+									retrySafe: true,
+									nextStep: "retry",
+									...(last === undefined ? undefined : { bootProgress: last })
+								})
+							)
 						)
 				})
 			);

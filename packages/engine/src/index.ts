@@ -7,6 +7,7 @@ export {
 	type EditorReadinessRequest,
 	makeEditorConnectionTestLayer
 } from "./editor-connection.js";
+export { EditorBootPhase, EditorBootProgress, editorBootPhaseOf } from "./editor-boot-progress.js";
 export {
 	EditorPlaySession,
 	type EditorPlaySessionApi,
@@ -101,6 +102,7 @@ export {
 	reservedUnrealEditorArgument,
 	UnrealEditorArgument,
 	type UnrealEditorLaunchOptions,
+	unrealCleanWorldPartitionStartupArgument,
 	UnrealEditorLaunchOptionFields,
 	UnrealStartupMap
 } from "./editor-launch-options.js";

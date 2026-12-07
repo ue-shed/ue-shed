@@ -26,6 +26,7 @@
 		"@ue-shed/project-custodian": "workspace:*",
 		"@ue-shed/protocol": "workspace:*",
 		"@ue-shed/scenarios": "workspace:*",
+		"@ue-shed/scene": "workspace:*",
 		"@ue-shed/unreal-assets": "workspace:*",
 		"@ue-shed/unreal-connection": "workspace:*",
 		"@ue-shed/world": "workspace:0.34.1",

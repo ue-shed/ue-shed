@@ -1,7 +1,5 @@
 #include "UEShedCameraVisibility.h"
-#include "UEShedCameraEngine.h"
-#include "Components/StaticMeshComponent.h"
-#include "Engine/StaticMesh.h"
+#include "Components/PrimitiveComponent.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "LandscapeComponent.h"
@@ -62,13 +60,13 @@ namespace
 /**
  * Why a component can't be left out, or null when it can. A view hides a component by its scene
  * ID before the renderer looks at what kind of geometry or material it is, so every kind is left
- * out the same way; these two are refused only because no pixel proof covers them yet.
+ * out the same way. Nanite meshes are too: Nanite's instance cull (FPrimitiveFilter_CS in
+ * NaniteCullRaster.cpp, UE 5.7 and 5.8) drops the view's hidden primitives, and the visibility
+ * proof draws a Nanite mesh through every backend. Terrain is refused only because no pixel proof
+ * covers it yet.
  */
 const TCHAR *UnsupportedGeometry(const UPrimitiveComponent *Component)
 {
-    if (const auto *Mesh = Cast<UStaticMeshComponent>(Component))
-        if (Mesh->GetStaticMesh() && UEShedCameraEngine::NaniteSettings(Mesh->GetStaticMesh()).bEnabled)
-            return TEXT("Nanite meshes can't be left out of shots yet.");
     if (Component->IsA<ULandscapeComponent>())
         return TEXT("Terrain can't be left out of shots yet.");
     return nullptr;
@@ -79,7 +77,9 @@ TSharedPtr<FJsonObject> UEShedCameraVisibilityCapabilities()
     auto Result = MakeShared<FJsonObject>();
     Result->SetNumberField(TEXT("version"), 1);
     Result->SetNumberField(TEXT("maximumActorsPerList"), 256);
-    // The wire name of the first proven scope, kept for strict clients. Preflight answers per actor.
+    // The wire name of the first proven scope, kept for strict clients of the v1, v2 and v3
+    // capability responses (their schemas close this object). Nanite meshes are left out too;
+    // preflight answers for a particular actor.
     Result->SetStringField(TEXT("geometry"), TEXT("loaded_non_nanite_opaque_static_mesh_actors"));
     Result->SetBoolField(TEXT("viewport"), true);
     Result->SetBoolField(TEXT("sceneCapture"), true);

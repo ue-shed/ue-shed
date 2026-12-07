@@ -1,0 +1,32 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "flush",
+	"flush": {
+		"world": {
+			"worldId": "world-1",
+			"worldType": "editor",
+			"mapPath": "/Game/Fixture/L_Map",
+			"projectName": "Fixture",
+			"mapPackageDirty": false
+		},
+		"streaming": {
+			"mode": "stream_all",
+			"timeLimitMs": 10000
+		},
+		"pso": {
+			"mode": "drain_then_pause",
+			"timeLimitMs": 30000
+		},
+		"assetCompilation": {
+			"finishAll": true,
+			"timeLimitMs": 30000
+		},
+		"recaptureSky": true
+	}
+}

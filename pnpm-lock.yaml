@@ -398,6 +398,9 @@ importers:
       '@ue-shed/scenarios':
         specifier: workspace:*
         version: link:../../packages/scenarios
+      '@ue-shed/scene':
+        specifier: workspace:*
+        version: link:../../packages/scene
       '@ue-shed/unreal-assets':
         specifier: workspace:*
         version: link:../../packages/unreal-assets
@@ -1426,6 +1429,19 @@ importers:
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.7(effect@4.1.7)(vitest@5.1.2)
+
+  packages/scene:
+    dependencies:
+      '@ue-shed/protocol':
+        specifier: workspace:0.34.1
+        version: link:../protocol
+      '@ue-shed/unreal-connection':
+        specifier: workspace:0.34.1
+        version: link:../unreal-connection
+    devDependencies:
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.7
 
   packages/uasset:
     optionalDependencies:

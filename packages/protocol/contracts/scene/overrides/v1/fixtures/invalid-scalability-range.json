@@ -1,0 +1,24 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "acquire",
+	"leaseId": "scene-scalability",
+	"leaseMs": 60000,
+	"overrides": {
+		"world": {
+			"worldId": "world-1",
+			"worldType": "editor",
+			"mapPath": "/Game/Fixture/L_Map",
+			"projectName": "Fixture",
+			"mapPackageDirty": false
+		},
+		"scalability": {
+			"shadowQuality": 9
+		}
+	}
+}

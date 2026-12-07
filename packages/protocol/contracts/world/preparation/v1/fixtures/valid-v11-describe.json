@@ -1,0 +1,10 @@
+{
+	"contract": {
+		"name": "ue-shed-world-preparation",
+		"version": {
+			"major": 1,
+			"minor": 1
+		}
+	},
+	"action": "describe"
+}

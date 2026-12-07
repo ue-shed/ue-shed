@@ -38,7 +38,7 @@ bool FUEShedWorldPreparationTest::RunTest(const FString &Parameters)
 	TArray<FString> Fixtures;
 	IFileManager::Get().FindFiles(Fixtures, *FPaths::Combine(FixtureDirectory, TEXT("*.json")),
 								  true, false);
-	TestEqual(TEXT("Authoritative fixture count"), Fixtures.Num(), 6);
+	TestEqual(TEXT("Authoritative fixture count"), Fixtures.Num(), 10);
 	for (const auto &File : Fixtures)
 	{
 		FString Input, Output;
@@ -386,6 +386,175 @@ bool FUEShedWorldLeaseLifecycleTest::RunTest(const FString &Parameters)
 			  Execute(TEXT("acquire"), TEXT("after-retention"))->GetStringField(TEXT("status")),
 			  FString(TEXT("ready")));
 	Execute(TEXT("release"), TEXT("after-retention"));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEShedWorldSpatialTest, "UEShed.World.Spatial",
+								 EAutomationTestFlags::EditorContext |
+									 EAutomationTestFlags::EngineFilter)
+
+bool FUEShedWorldSpatialTest::RunTest(const FString &Parameters)
+{
+	using FJson = TSharedPtr<FJsonObject>;
+	auto Object = []() { return MakeShared<FJsonObject>(); };
+	if (!GEditor || !GEditor->GetEditorWorldContext().World() || GEditor->PlayWorld)
+		return false;
+	const FString Previous = GEditor->GetEditorWorldContext().World()->GetOutermost()->GetName();
+	if (GEditor->GetEditorWorldContext().World()->GetOutermost()->IsDirty())
+	{
+		AddError(TEXT("Run in a clean disposable automation project."));
+		return false;
+	}
+	ON_SCOPE_EXIT
+	{
+		UEditorLoadingAndSavingUtils::LoadMap(Previous);
+	};
+	UWorld *World = GEditor->NewMap(true);
+	if (!World || !World->GetWorldPartition())
+		return false;
+	World->GetWorldPartition()->SetEnableStreaming(true);
+	const FString Map =
+		TEXT("/Game/WorldSpatialFixture/L_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	if (!UEditorLoadingAndSavingUtils::SaveMap(World, Map))
+		return false;
+	TArray<UPackage *> Packages;
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		FActorSpawnParameters Spawn;
+		Spawn.bCreateActorPackage = true;
+		auto *Actor = World->SpawnActor<AStaticMeshActor>(
+			FVector(Index * 150000.0, Index * 50000.0, 100.0), FRotator::ZeroRotator, Spawn);
+		Actor->SetActorLabel(FString::Printf(TEXT("SpatialActor_%d"), Index));
+		Actor->GetStaticMeshComponent()->SetStaticMesh(
+			LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+		Packages.Add(Actor->GetExternalPackage());
+	}
+	Packages.Add(World->GetOutermost());
+	if (!UEditorLoadingAndSavingUtils::SavePackages(Packages, false))
+		return false;
+	GEditor->NewMap();
+	World = UEditorLoadingAndSavingUtils::LoadMap(Map);
+	if (!World || !World->GetWorldPartition())
+		return false;
+
+	auto Contract11 = Object(), Version11 = Object();
+	Version11->SetNumberField(TEXT("major"), 1);
+	Version11->SetNumberField(TEXT("minor"), 1);
+	Contract11->SetStringField(TEXT("name"), TEXT("ue-shed-world-preparation"));
+	Contract11->SetObjectField(TEXT("version"), Version11);
+
+	auto DescribeReq = Object();
+	DescribeReq->SetObjectField(TEXT("contract"), Contract11);
+	DescribeReq->SetStringField(TEXT("action"), TEXT("describe"));
+	auto Described = FUEShedWorldPreparation::Execute(DescribeReq);
+	if (!TestEqual(TEXT("1.1 describe succeeds"), Described->GetStringField(TEXT("status")),
+				   FString(TEXT("described"))))
+		return false;
+	TestTrue(TEXT("1.1 describe returns editorWorldBounds"),
+			 Described->HasField(TEXT("editorWorldBounds")) &&
+				 Described->TryGetField(TEXT("editorWorldBounds"))->Type == EJson::Object);
+	TestTrue(TEXT("1.1 describe returns dataLayers array"),
+			 Described->HasField(TEXT("dataLayers")));
+	TestFalse(TEXT("1.1 describe dataLayers not truncated"),
+			  Described->GetBoolField(TEXT("dataLayersTruncated")));
+
+	const FJson Identity = Described->GetObjectField(TEXT("world"));
+	auto WorldBoundsTarget = Object();
+	WorldBoundsTarget->SetStringField(TEXT("kind"), TEXT("world_bounds"));
+	auto Requirements = Object();
+	Requirements->SetObjectField(TEXT("world"), Identity);
+	Requirements->SetArrayField(TEXT("targets"), {MakeShared<FJsonValueObject>(WorldBoundsTarget)});
+	Requirements->SetArrayField(TEXT("dataLayers"), {});
+	Requirements->SetNumberField(TEXT("maximumActors"), 500000);
+	Requirements->SetStringField(TEXT("loaderMode"), TEXT("spatial"));
+	Requirements->SetBoolField(TEXT("includeNestedContainers"), true);
+	Requirements->SetStringField(TEXT("detail"), TEXT("summary"));
+	Requirements->SetStringField(TEXT("persistence"), TEXT("lease"));
+
+	auto Release = [&](const FString &LeaseId) {
+		auto O = Object();
+		O->SetObjectField(TEXT("contract"), Contract11);
+		O->SetStringField(TEXT("action"), TEXT("release"));
+		O->SetStringField(TEXT("leaseId"), LeaseId);
+		O->SetStringField(TEXT("worldId"), Identity->GetStringField(TEXT("worldId")));
+		return FUEShedWorldPreparation::Execute(O);
+	};
+	auto Poll = [&](const FString &LeaseId) {
+		auto O = Object();
+		O->SetObjectField(TEXT("contract"), Contract11);
+		O->SetStringField(TEXT("action"), TEXT("poll"));
+		O->SetStringField(TEXT("leaseId"), LeaseId);
+		O->SetStringField(TEXT("worldId"), Identity->GetStringField(TEXT("worldId")));
+		return FUEShedWorldPreparation::Execute(O);
+	};
+	ON_SCOPE_EXIT
+	{
+		Release(TEXT("spatial-sync"));
+		Release(TEXT("spatial-async"));
+		Release(TEXT("spatial-cancel"));
+	};
+
+	auto SyncReq = Object();
+	SyncReq->SetObjectField(TEXT("contract"), Contract11);
+	SyncReq->SetStringField(TEXT("action"), TEXT("acquire"));
+	SyncReq->SetStringField(TEXT("leaseId"), TEXT("spatial-sync"));
+	SyncReq->SetNumberField(TEXT("leaseMs"), 120000);
+	SyncReq->SetObjectField(TEXT("requirements"), Requirements);
+	auto SyncRes = FUEShedWorldPreparation::Execute(SyncReq);
+	TestEqual(TEXT("Whole-world spatial sync load becomes ready"),
+			  SyncRes->GetStringField(TEXT("status")), FString(TEXT("ready")));
+	TestEqual(TEXT("Summary mode omits actor list"), SyncRes->GetArrayField(TEXT("actors")).Num(),
+			  0);
+	const FJson SyncSummary = SyncRes->GetObjectField(TEXT("summary"));
+	TestTrue(TEXT("Summary counts loaded spatial actors"),
+			 SyncSummary->GetIntegerField(TEXT("loaded")) >= 3);
+	TestEqual(TEXT("Summary reports zero unloaded actors"),
+			  SyncSummary->GetIntegerField(TEXT("unloaded")), 0);
+	TestFalse(TEXT("Spatial load does not dirty map"), World->GetOutermost()->IsDirty());
+	TestEqual(TEXT("Spatial sync lease releases cleanly"),
+			  Release(TEXT("spatial-sync"))->GetStringField(TEXT("status")),
+			  FString(TEXT("released")));
+	CollectGarbage(GARBAGE_COLLECTION_KEEPFLAGS);
+
+	auto AsyncReq = Object();
+	AsyncReq->SetObjectField(TEXT("contract"), Contract11);
+	AsyncReq->SetStringField(TEXT("action"), TEXT("acquire"));
+	AsyncReq->SetStringField(TEXT("leaseId"), TEXT("spatial-async"));
+	AsyncReq->SetNumberField(TEXT("leaseMs"), 120000);
+	AsyncReq->SetStringField(TEXT("execution"), TEXT("async"));
+	AsyncReq->SetObjectField(TEXT("requirements"), Requirements);
+	auto AsyncRes = FUEShedWorldPreparation::Execute(AsyncReq);
+	TestEqual(TEXT("Async spatial acquire starts loading"),
+			  AsyncRes->GetStringField(TEXT("status")), FString(TEXT("loading")));
+	const FJson Progress = AsyncRes->GetObjectField(TEXT("progress"));
+	const int32 TotalChunks = Progress->GetIntegerField(TEXT("totalChunks"));
+	TestTrue(TEXT("Async acquire sliced into chunks"), TotalChunks >= 1);
+	for (int32 Step = 0; Step < TotalChunks; ++Step)
+		UEShedWorldPreparationTest::StepAsync();
+	auto AsyncDone = Poll(TEXT("spatial-async"));
+	TestEqual(TEXT("Async spatial acquire finishes ready"),
+			  AsyncDone->GetStringField(TEXT("status")), FString(TEXT("ready")));
+	TestEqual(TEXT("All async chunks completed"),
+			  AsyncDone->GetObjectField(TEXT("progress"))->GetIntegerField(TEXT("completedChunks")),
+			  TotalChunks);
+	TestEqual(TEXT("Async lease releases cleanly"),
+			  Release(TEXT("spatial-async"))->GetStringField(TEXT("status")),
+			  FString(TEXT("released")));
+
+	auto CancelReq = Object();
+	CancelReq->SetObjectField(TEXT("contract"), Contract11);
+	CancelReq->SetStringField(TEXT("action"), TEXT("acquire"));
+	CancelReq->SetStringField(TEXT("leaseId"), TEXT("spatial-cancel"));
+	CancelReq->SetNumberField(TEXT("leaseMs"), 120000);
+	CancelReq->SetStringField(TEXT("execution"), TEXT("async"));
+	CancelReq->SetObjectField(TEXT("requirements"), Requirements);
+	TestEqual(TEXT("Mid-load cancel starts loading"),
+			  FUEShedWorldPreparation::Execute(CancelReq)->GetStringField(TEXT("status")),
+			  FString(TEXT("loading")));
+	TestEqual(TEXT("Mid-load cancel releases cleanly"),
+			  Release(TEXT("spatial-cancel"))->GetStringField(TEXT("status")),
+			  FString(TEXT("released")));
+	TestFalse(TEXT("Map remains clean after all spatial tests"), World->GetOutermost()->IsDirty());
 	return true;
 }
 #endif

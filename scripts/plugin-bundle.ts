@@ -169,11 +169,19 @@ export const EDITOR_HOST_PLUGIN_IDS = Object.freeze([
 	"UEShedAuthoring",
 	"UEShedGameText"
 ]);
+/** Scene overrides capability (Runtime + Editor modules) with its Core dependency. */
+export const SCENE_PLUGIN_IDS = Object.freeze(["UEShedCore", "UEShedScene"]);
 /** Plugins shipped only in the full bundle; every other plugin must belong to a preset. */
 export const FULL_BUNDLE_ONLY_PLUGIN_IDS = Object.freeze(["UEShedAssetAudits", "UEShedScenarios"]);
 
 function bundleContracts(pluginIds: ReadonlySet<string>) {
 	const contracts: Array<{ name: string; version: { major: number; minor: number } }> = [];
+	if (pluginIds.has("UEShedWorld")) {
+		contracts.push({ name: "ue-shed-world-preparation", version: { major: 1, minor: 1 } });
+	}
+	if (pluginIds.has("UEShedScene")) {
+		contracts.push({ name: "ue-shed-scene-overrides", version: { major: 1, minor: 0 } });
+	}
 	if (pluginIds.has("UEShedCameras")) {
 		contracts.push({ name: "ue-shed-review-capture", version: { major: 1, minor: 5 } });
 	}

@@ -59,7 +59,8 @@ const validFixtures: ReadonlyArray<{
 	{ file: "capture-legacy.json", schema: ReviewCaptureResponse },
 	{ file: "capture-failure.json", schema: ReviewCaptureResponse },
 	{ file: "selection-selected.json", schema: ReviewSelectionResponse },
-	{ file: "selection-subject-not-found.json", schema: ReviewSubjectInspectionResponse }
+	{ file: "selection-subject-not-found.json", schema: ReviewSubjectInspectionResponse },
+	{ file: "selection-subject-unloaded.json", schema: ReviewSubjectInspectionResponse }
 ];
 
 const invalidFixtures: ReadonlyArray<{

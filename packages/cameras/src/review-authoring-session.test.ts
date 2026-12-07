@@ -19,10 +19,12 @@ import { makeReviewRepositoryTestLayer, ReviewStorageError } from "./review-repo
 import {
 	decodeReviewSet,
 	ReviewSetId,
+	ReviewSubjectActorGuid,
 	ReviewViewId,
 	FramingParameters,
 	type ReviewSet,
-	type ReviewSelectionResponse
+	type ReviewSelectionResponse,
+	type ReviewSubjectInspectionResponse
 } from "./review-schema.js";
 
 const reviewSetPath = "C:/Fixture/.ue-shed/review/sets/fixture.json";
@@ -97,10 +99,7 @@ async function makeProjectRoot(): Promise<string> {
 }
 
 function sessionLayer(args: {
-	readonly inspectSubject: () => Extract<
-		ReviewSelectionResponse,
-		{ readonly status: "selected" }
-	>;
+	readonly inspectSubject: () => ReviewSubjectInspectionResponse;
 	readonly loadSet?: () => ReviewSet;
 	readonly loadSetFailure?: ReviewStorageError;
 	readonly onSave: (reviewSet: ReviewSet) => void;
@@ -208,6 +207,72 @@ describe("ReviewAuthoringSessions", () => {
 		);
 		expect(resumed).toMatchObject({ status: "resumable", session: { id: created.id } });
 		expect(savedSets).toBe(0);
+	});
+
+	it("keeps a draft whose World Partition subject is unloaded, and marks a missing one stale", async () => {
+		const projectRoot = await makeProjectRoot();
+		let inspected: ReviewSubjectInspectionResponse = selection;
+		const layer = sessionLayer({ inspectSubject: () => inspected, onSave: () => undefined });
+		const created = await withSessions(layer, (sessions) =>
+			sessions.create({
+				candidates: generateFramingCandidates(selection),
+				projectRoot,
+				reviewSetPath,
+				selection,
+				sessionId: "unloaded-subject",
+				viewId: "structure-context"
+			})
+		);
+		const path = reviewAuthoringSessionPath({ id: created.id, projectRoot });
+		const before = await readFile(path, "utf8");
+		const unloadedSubject = {
+			actorGuid: ReviewSubjectActorGuid.make("00000001-00000002-00000003-00000004"),
+			containerId: "/Game/Fixture/Maps/L_Partitioned:00000000000000000000000000000000",
+			dataLayers: [],
+			editorBounds: { center: { x: 0, y: 0, z: 250 }, extent: { x: 600, y: 450, z: 250 } },
+			label: "Review Subject",
+			spatiallyLoaded: true,
+			unloadedReason:
+				"The actor's World Partition region or data layers are not loaded in the editor."
+		};
+		const failure = {
+			contract: {
+				name: "ue-shed-review-selection" as const,
+				version: { major: 1 as const, minor: 2 }
+			},
+			message: "The review subject exists in this World Partition map but is not loaded.",
+			recovery: "Load the subject's region, then try again.",
+			retrySafe: true,
+			status: "failed" as const
+		};
+		inspected = { ...failure, code: "subject_unloaded", unloadedSubject };
+		const resume = () =>
+			withSessions(layer, (sessions) =>
+				sessions.resume({
+					endpoint: "http://127.0.0.1:30001",
+					projectRoot,
+					sessionId: created.id
+				})
+			);
+		const unloaded = await resume();
+		expect(unloaded).toMatchObject({
+			status: "subject_unloaded",
+			session: { id: created.id, lifecycle: created.lifecycle },
+			unloadedSubject
+		});
+		expect(unloaded.status === "subject_unloaded" && unloaded.recovery).toContain(
+			"Load the subject's region"
+		);
+		expect(await readFile(path, "utf8")).toBe(before);
+		inspected = selection;
+		expect(await resume()).toMatchObject({ status: "resumable" });
+		inspected = {
+			...failure,
+			code: "subject_not_found",
+			contract: { ...failure.contract, version: { major: 1, minor: 1 } }
+		};
+		expect(await resume()).toMatchObject({ reasons: ["actor_missing"], status: "stale" });
+		expect(await readFile(path, "utf8")).not.toBe(before);
 	});
 
 	it.each([

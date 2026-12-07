@@ -43,6 +43,7 @@ export const ueShedPluginRoot = join(repositoryRoot, "unreal", "Plugins");
 export const ueShedPluginIds = Object.freeze([
 	"UEShedCore",
 	"UEShedWorld",
+	"UEShedScene",
 	"UEShedAuthoring",
 	"UEShedAutomation",
 	"UEShedCameras",

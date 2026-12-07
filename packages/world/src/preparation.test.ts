@@ -1,5 +1,6 @@
 import { it, expect } from "@effect/vitest";
 import { Cause, Deferred, Effect, Exit, Fiber, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { RemoteControlClientError, type RemoteControlClientApi } from "@ue-shed/unreal-connection";
 import {
 	makeWorldPreparation,
@@ -13,7 +14,9 @@ import {
 	WorldLeaseId,
 	WorldRequest,
 	worldPreparationContract,
+	worldPreparationContract11,
 	type WorldRequirements,
+	type WorldRequirements11,
 	type WorldSnapshot
 } from "./schema.js";
 
@@ -80,7 +83,8 @@ const evidence = (status: WorldSnapshot["status"], revision = 0): WorldSnapshot 
 function harness(
 	override: (
 		request: WorldRequest
-	) => Effect.Effect<unknown, RemoteControlClientError> | undefined = () => undefined
+	) => Effect.Effect<unknown, RemoteControlClientError> | undefined = () => undefined,
+	capabilities: ReadonlyArray<string> = ["world.preparation.v1", "world.preparation.spatial.v1"]
 ) {
 	const calls: WorldRequest[] = [];
 	let revision = 0;
@@ -91,7 +95,7 @@ function harness(
 					return {
 						schemaVersion: 1,
 						producerKind: "unreal_editor",
-						capabilities: ["world.preparation.v1"],
+						capabilities,
 						worldPreparationObjectPath: "/Script/Test"
 					};
 				const request = yield* decodeWorldRequestJson(call.parameters.RequestJson).pipe(
@@ -850,5 +854,118 @@ it.effect("reconciles a retained lease identity acquired with different requirem
 			retrySafe: true,
 			nextStep: "retry"
 		});
+	})
+);
+
+it.effect("returns editor world bounds and Data Layers through describeDetailed (1.1)", () =>
+	Effect.gen(function* () {
+		const h = harness((request) =>
+			request.action === "describe"
+				? Effect.succeed({
+						status: "described",
+						world,
+						editorWorldBounds: {
+							center: { x: 100, y: 200, z: 0 },
+							extent: { x: 50000, y: 50000, z: 5000 }
+						},
+						dataLayers: [
+							{
+								assetPath: "/Game/Layers/Env.Env",
+								parentAssetPath: null,
+								loaded: false,
+								visible: true,
+								effectiveLoaded: false,
+								effectiveVisible: true
+							}
+						],
+						dataLayersTruncated: false
+					})
+				: undefined
+		);
+		const detailed = yield* h.api.describeDetailed;
+		expect(h.calls[0]?.contract).toEqual(worldPreparationContract11);
+		expect(detailed.editorWorldBounds?.extent.x).toBe(50000);
+		expect(detailed.dataLayers).toHaveLength(1);
+		expect(detailed.dataLayersTruncated).toBe(false);
+	})
+);
+
+it.effect("requires world.preparation.spatial.v1 capability before sending 1.1 requests", () =>
+	Effect.gen(function* () {
+		const h = harness(() => undefined, ["world.preparation.v1"]);
+		expect((yield* h.api.describe).worldId).toBe(world.worldId);
+		const error = yield* Effect.flip(h.api.describeDetailed);
+		expect(error.code).toBe("capability_unavailable");
+		expect(error.nextStep).toBe("fix_input");
+	})
+);
+
+it.effect("polls chunked async spatial loading until ready and reports progress", () =>
+	Effect.gen(function* () {
+		let pollCount = 0;
+		const seenProgress: number[] = [];
+		const spatialRequirements: WorldRequirements11 = {
+			world,
+			targets: [{ kind: "world_bounds" }],
+			dataLayers: [],
+			maximumActors: 250000,
+			loaderMode: "spatial",
+			includeNestedContainers: true,
+			detail: "summary",
+			persistence: "lease"
+		};
+		const h = harness((request) => {
+			if (request.action === "acquire")
+				return Effect.succeed({
+					...evidence("loading"),
+					progress: { completedChunks: 0, totalChunks: 2, loadedActors: 0 }
+				});
+			if (request.action === "poll") {
+				pollCount += 1;
+				if (pollCount === 1)
+					return Effect.succeed({
+						...evidence("loading"),
+						progress: { completedChunks: 1, totalChunks: 2, loadedActors: 120 }
+					});
+				return Effect.succeed({
+					...evidence("ready"),
+					summary: {
+						totalDescriptors: 240,
+						loaded: 240,
+						registered: 240,
+						unloaded: 0,
+						nestedContainers: 3,
+						dataLayerBlocked: 0
+					},
+					progress: { completedChunks: 2, totalChunks: 2, loadedActors: 240 }
+				});
+			}
+			return undefined;
+		});
+		const fiber = yield* Effect.scoped(
+			Effect.gen(function* () {
+				const lease = yield* h.api.acquire(spatialRequirements, {
+					leaseId: id,
+					execution: "async",
+					pollInterval: "100 millis",
+					onProgress: (snap) =>
+						Effect.sync(() => {
+							if (snap.progress) seenProgress.push(snap.progress.completedChunks);
+						})
+				});
+				const snap = yield* lease.inspect;
+				return snap.summary;
+			})
+		).pipe(Effect.forkChild);
+		yield* TestClock.adjust("100 millis");
+		yield* TestClock.adjust("100 millis");
+		const summary = yield* Fiber.join(fiber);
+		expect(seenProgress).toEqual([0, 1]);
+		expect(summary?.nestedContainers).toBe(3);
+		const firstCall = h.calls[0];
+		expect(firstCall?.contract).toEqual(worldPreparationContract11);
+		expect(firstCall?.action).toBe("acquire");
+		if (firstCall && "execution" in firstCall) expect(firstCall.execution).toBe("async");
+		expect(h.calls.at(-1)?.action).toBe("release");
 	})
 );

@@ -1645,7 +1645,11 @@ export const WorkbenchMapReviewLive = Layer.effect(
 								Effect.map((recovered): MapReviewAuthoringResult => {
 									if (recovered.status === "resumable")
 										return authoringResult(recovered.session);
-									if (recovered.status === "stale") {
+									// The draft is kept; its subject waits for its World Partition region.
+									if (
+										recovered.status === "stale" ||
+										recovered.status === "subject_unloaded"
+									) {
 										return authoringResult(
 											recovered.session,
 											recovered.recovery

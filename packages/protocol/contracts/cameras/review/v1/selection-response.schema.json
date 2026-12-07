@@ -42,6 +42,28 @@
 				"recovery": { "type": "string", "minLength": 1 },
 				"retrySafe": { "type": "boolean" }
 			}
+		},
+		{
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"contract",
+				"status",
+				"code",
+				"message",
+				"recovery",
+				"retrySafe",
+				"unloadedSubject"
+			],
+			"properties": {
+				"contract": { "$ref": "#/$defs/contract" },
+				"status": { "const": "failed" },
+				"code": { "const": "subject_unloaded" },
+				"message": { "type": "string", "minLength": 1 },
+				"recovery": { "type": "string", "minLength": 1 },
+				"retrySafe": { "type": "boolean" },
+				"unloadedSubject": { "$ref": "#/$defs/unloadedSubject" }
+			}
 		}
 	],
 	"$defs": {
@@ -90,6 +112,45 @@
 				"center": { "$ref": "#/$defs/vector" },
 				"extent": { "$ref": "#/$defs/vector" },
 				"rotation": { "$ref": "#/$defs/rotation" }
+			}
+		},
+		"unloadedSubject": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": [
+				"actorGuid",
+				"containerId",
+				"label",
+				"editorBounds",
+				"dataLayers",
+				"spatiallyLoaded",
+				"unloadedReason"
+			],
+			"properties": {
+				"actorGuid": {
+					"type": "string",
+					"pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{8}){3}$",
+					"not": { "const": "00000000-00000000-00000000-00000000" }
+				},
+				"containerId": { "type": "string", "minLength": 1 },
+				"label": { "type": "string", "minLength": 1 },
+				"editorBounds": {
+					"oneOf": [
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["center", "extent"],
+							"properties": {
+								"center": { "$ref": "#/$defs/vector" },
+								"extent": { "$ref": "#/$defs/vector" }
+							}
+						},
+						{ "type": "null" }
+					]
+				},
+				"dataLayers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+				"spatiallyLoaded": { "type": "boolean" },
+				"unloadedReason": { "type": "string", "minLength": 1 }
 			}
 		},
 		"pose": {

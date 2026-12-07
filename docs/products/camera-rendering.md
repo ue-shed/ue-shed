@@ -365,7 +365,7 @@ setting.
 
 An optional `policy.visibility` contains loaded-actor hide/protect lists. Check the `authoredVisibility`
 capability first. A hidden actor is left out with every component it draws and the child actors
-those components spawned, whatever the material. Nanite meshes and terrain are not supported yet, and
+those components spawned, whatever the material, Nanite meshes included. Terrain is not supported yet, and
 an actor that draws nothing has nothing to leave out; these and missing, unloaded or ambiguous
 references fail explicitly. The capability's `geometry` value names the first proven scope and is
 kept unchanged for strict clients, so ask preflight about a particular actor. Protection overrides hiding, including

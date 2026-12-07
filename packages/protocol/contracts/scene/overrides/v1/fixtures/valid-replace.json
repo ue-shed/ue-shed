@@ -1,0 +1,23 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "replace",
+	"leaseId": "scene-visual",
+	"worldId": "world-1",
+	"revision": 1,
+	"overrides": {
+		"world": {
+			"worldId": "world-1",
+			"worldType": "editor",
+			"mapPath": "/Game/Fixture/L_Map",
+			"projectName": "Fixture",
+			"mapPackageDirty": false
+		},
+		"showFlags": [{ "name": "Cloud", "enabled": true }]
+	}
+}

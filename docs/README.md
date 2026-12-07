@@ -47,8 +47,12 @@ should follow [Website and illustrated guides](engineering/website.md).
   saved-package summaries, specialized asset panels, and typed property trees; available on the
   public website at `/inspect`.
 
-- [Shared world preparation](products/world-preparation.md) — actor context, selective editor loading,
-  scoped ownership, readiness evidence and capture composition.
+- [Shared world preparation](products/world-preparation.md) — actor context, selective and spatial
+  editor loading, scoped ownership, readiness evidence and capture composition.
+
+- [Scene overrides](products/scene-overrides.md) — non-destructive Runtime and Editor scene
+  overrides (show flags, post-process, view-local visibility, scalability, CVars, world rendering,
+  and explicit flushes) for visual captures and performance testing.
 
 - [Shared camera rendering](products/camera-rendering.md) — public editor-world rendering lifecycle,
   backend policies, compatibility and downstream adoption.

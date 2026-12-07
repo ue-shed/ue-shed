@@ -1,0 +1,38 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "acquire",
+	"leaseId": "scene-perf",
+	"leaseMs": 60000,
+	"overrides": {
+		"world": {
+			"worldId": "world-game-1",
+			"worldType": "game",
+			"mapPath": "/Game/Fixture/L_Map",
+			"projectName": "Fixture",
+			"mapPackageDirty": false
+		},
+		"worldRendering": false,
+		"screenMessages": false,
+		"scalability": {
+			"overall": 2,
+			"viewDistanceQuality": 3
+		},
+		"display": {
+			"vsync": false,
+			"frameRateLimit": 0,
+			"dynamicResolution": false,
+			"screenPercentage": 25
+		},
+		"cvars": [
+			{ "name": "r.VolumetricCloud", "value": 0 },
+			{ "name": "r.GTSyncType", "value": 0 }
+		],
+		"psoBatching": "paused"
+	}
+}

@@ -14,9 +14,12 @@
 #include "WorldPartition/DataLayer/DataLayerAsset.h"
 #include "WorldPartition/DataLayer/DataLayerInstance.h"
 #include "WorldPartition/DataLayer/DataLayerManager.h"
+#include "WorldPartition/DataLayer/ExternalDataLayerInstance.h"
 #include "WorldPartition/LoaderAdapter/LoaderAdapterActorList.h"
+#include "WorldPartition/LoaderAdapter/LoaderAdapterShape.h"
 #include "WorldPartition/WorldPartition.h"
 #include "WorldPartition/WorldPartitionActorDescInstance.h"
+#include "WorldPartition/WorldPartitionEditorLoaderAdapter.h"
 
 #if WITH_DEV_AUTOMATION_TESTS
 namespace UEShedWorldPreparationTest
@@ -32,6 +35,11 @@ constexpr int32 MaximumActiveLeases = 128;
 // Active leases reserve a recovery slot so release never needs new capacity.
 constexpr int32 MaximumRecoverySlots = 4096;
 constexpr double RetentionSeconds = 120;
+constexpr int32 MaxInventory = 4000000;
+constexpr int32 MaxDataLayersDescribed = 512;
+constexpr double AsyncChunkTargetExtent = 100000.0;
+constexpr int32 AsyncMaxGridAxis = 8;
+
 double NowSeconds()
 {
 #if WITH_DEV_AUTOMATION_TESTS
@@ -72,13 +80,26 @@ FString JsonText(const FJson &O)
 		TJsonWriterFactory<TCHAR, TCondensedJsonPrintPolicy<TCHAR>>::Create(&Text));
 	return Text;
 }
-bool Fields(const FJson &O, std::initializer_list<const TCHAR *> Keys)
+bool Fields(const FJson &O, std::initializer_list<const TCHAR *> Required,
+			std::initializer_list<const TCHAR *> Optional = {})
 {
-	if (!O || O->Values.Num() != static_cast<int32>(Keys.size()))
+	if (!O)
 		return false;
-	for (const TCHAR *Key : Keys)
+	for (const TCHAR *Key : Required)
 		if (!O->HasField(Key))
 			return false;
+	for (const auto &Pair : O->Values)
+	{
+		bool Allowed = false;
+		for (const TCHAR *Key : Required)
+			if (Pair.Key == Key)
+				Allowed = true;
+		for (const TCHAR *Key : Optional)
+			if (Pair.Key == Key)
+				Allowed = true;
+		if (!Allowed)
+			return false;
+	}
 	return true;
 }
 bool Text(const FJson &O, const TCHAR *Key, int32 Maximum = 1024)
@@ -147,7 +168,7 @@ FBox ReadBox(const FJson &O)
 				  Extent = ReadVector(Child(O, TEXT("extent")));
 	return FBox(Center - Extent, Center + Extent);
 }
-bool ValidTargets(const FJson &O)
+bool ValidTargets(const FJson &O, int32 Minor)
 {
 	const FValues *Targets;
 	if (!O || !O->TryGetArrayField(TEXT("targets"), Targets) || Targets->Num() > 64)
@@ -157,7 +178,8 @@ bool ValidTargets(const FJson &O)
 		const FJson *Target;
 		if (!V || !V->TryGetObject(Target))
 			return false;
-		if (Str(*Target, TEXT("kind")) == TEXT("region"))
+		const FString Kind = Str(*Target, TEXT("kind"));
+		if (Kind == TEXT("region"))
 		{
 			auto R = Child(*Target, TEXT("region"));
 			if (!Fields(*Target, {TEXT("kind"), TEXT("region")}) ||
@@ -170,7 +192,7 @@ bool ValidTargets(const FJson &O)
 				!FMath::IsFinite(Box.GetCenter().Z))
 				return false;
 		}
-		else if (Str(*Target, TEXT("kind")) == TEXT("actor"))
+		else if (Kind == TEXT("actor"))
 		{
 			auto A = Child(*Target, TEXT("actor"));
 			FGuid Guid;
@@ -182,15 +204,27 @@ bool ValidTargets(const FJson &O)
 				!Vector(Child(*Target, TEXT("contextExtent")), true))
 				return false;
 		}
+		else if (Minor >= 1 && Kind == TEXT("world_bounds"))
+		{
+			if (!Fields(*Target, {TEXT("kind")}))
+				return false;
+		}
 		else
 			return false;
 	}
 	return true;
 }
-bool ValidRequirements(const FJson &O)
+bool ValidRequirements(const FJson &O, int32 Minor)
 {
-	if (!Fields(O, {TEXT("world"), TEXT("targets"), TEXT("dataLayers"), TEXT("maximumActors")}) ||
-		!ValidTargets(O) || !Number(O, TEXT("maximumActors"), 1, 100000))
+	const bool ValidKeys =
+		Minor >= 1
+			? Fields(O, {TEXT("world"), TEXT("targets"), TEXT("dataLayers"), TEXT("maximumActors")},
+					 {TEXT("loaderMode"), TEXT("includeNestedContainers"), TEXT("detail"),
+					  TEXT("persistence")})
+			: Fields(O,
+					 {TEXT("world"), TEXT("targets"), TEXT("dataLayers"), TEXT("maximumActors")});
+	if (!ValidKeys || !ValidTargets(O, Minor) ||
+		!Number(O, TEXT("maximumActors"), 1, Minor >= 1 ? MaxInventory : 100000))
 		return false;
 	auto W = Child(O, TEXT("world"));
 	if (!Fields(W, {TEXT("worldId"), TEXT("mapPath"), TEXT("projectName"), TEXT("partitioned"),
@@ -208,6 +242,30 @@ bool ValidRequirements(const FJson &O)
 		if (!V || !V->TryGetObject(L) ||
 			!Fields(*L, {TEXT("assetPath"), TEXT("loaded"), TEXT("visible")}) ||
 			!Text(*L, TEXT("assetPath")) || !Bool(*L, TEXT("loaded")) || !Bool(*L, TEXT("visible")))
+			return false;
+	}
+	if (Minor >= 1)
+	{
+		const FString Mode =
+			O->HasField(TEXT("loaderMode")) ? Str(O, TEXT("loaderMode")) : TEXT("actor_list");
+		if (Mode != TEXT("actor_list") && Mode != TEXT("spatial"))
+			return false;
+		if (O->HasField(TEXT("includeNestedContainers")) &&
+			!Bool(O, TEXT("includeNestedContainers")))
+			return false;
+		const bool Nested = O->HasField(TEXT("includeNestedContainers")) &&
+							O->GetBoolField(TEXT("includeNestedContainers"));
+		if (Nested && Mode != TEXT("spatial"))
+			return false;
+		const FString Detail =
+			O->HasField(TEXT("detail")) ? Str(O, TEXT("detail")) : TEXT("actors");
+		if (Detail != TEXT("actors") && Detail != TEXT("summary"))
+			return false;
+		const FString Persistence =
+			O->HasField(TEXT("persistence")) ? Str(O, TEXT("persistence")) : TEXT("lease");
+		if (Persistence != TEXT("lease") && Persistence != TEXT("editor_region"))
+			return false;
+		if (Persistence == TEXT("editor_region") && Mode != TEXT("spatial"))
 			return false;
 	}
 	return true;
@@ -256,6 +314,26 @@ FJson WorldIdentity(UWorld *World)
 						World->GetWorldPartition()->IsStreamingEnabledInEditor());
 	return O;
 }
+FBox ComputeEditorWorldBounds(UWorld *World)
+{
+	if (auto *WP = World->GetWorldPartition())
+	{
+		const FBox Bounds = WP->GetEditorWorldBounds();
+		if (Bounds.IsValid && !Bounds.Min.ContainsNaN() && !Bounds.Max.ContainsNaN())
+			return Bounds;
+		return FBox(ForceInit);
+	}
+	FBox Combined(ForceInit);
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		if (It->HasAnyFlags(RF_Transient))
+			continue;
+		const FBox ActorBounds = It->GetComponentsBoundingBox(true);
+		if (ActorBounds.IsValid)
+			Combined += ActorBounds;
+	}
+	return Combined;
+}
 FString ContainerId(const FWorldPartitionHandle &H)
 {
 	return H->GetContainerInstance()->GetContainerPackage().ToString() + TEXT(":") +
@@ -293,15 +371,35 @@ struct FLayer
 	TWeakObjectPtr<UDataLayerInstance> Layer;
 	bool Loaded, Visible, AppliedLoaded, AppliedVisible;
 };
+struct FSummaryCounts
+{
+	int32 TotalDescriptors = 0;
+	int32 Loaded = 0;
+	int32 Registered = 0;
+	int32 Unloaded = 0;
+	int32 NestedContainers = 0;
+	int32 DataLayerBlocked = 0;
+};
 struct FLease
 {
 	FString Id;
+	int32 ContractMinor = 0;
+	bool SpatialMode = false;
+	bool IncludeNestedContainers = false;
+	bool SummaryDetail = false;
+	bool PersistEditorRegion = false;
+	bool AsyncExecution = false;
+	bool Loading = false;
+	int32 CompletedChunks = 0;
+	int32 TotalChunks = 0;
+	TArray<FBox> PendingChunks;
 	FJson Requirements, World, Input, LastReplacement;
 	TWeakObjectPtr<UWorld> WorldPtr;
 	TArray<FActor> Actors;
 	TArray<FBox> Regions;
 	TArray<FLayer> Layers;
 	TUniquePtr<FLoaderAdapterActorList> Loader;
+	TArray<TUniquePtr<FLoaderAdapterShape>> ShapeLoaders;
 	FValues Issues;
 	int32 Revision = 0;
 	double Touched = NowSeconds(), LeaseSeconds = 120, ClosedAt = 0;
@@ -335,47 +433,266 @@ FJson AdmissionFailure(bool NeedsActiveLease)
 	return nullptr;
 }
 
+bool IsDataLayerBlocked(const FWorldPartitionHandle &Handle, const UDataLayerManager *Manager)
+{
+	if (!Handle.IsValid() || !Manager)
+		return false;
+	const FDataLayerInstanceNames &Names = Handle->GetDataLayerInstanceNames();
+	if (Names.IsEmpty())
+		return false;
+	const TArray<const UDataLayerInstance *> Instances =
+		Manager->GetDataLayerInstances(Names.ToArray());
+	if (Instances.IsEmpty())
+		return false;
+	bool bHasExternal = false, bExternalLoaded = false;
+	bool bHasRegular = false, bRegularLoaded = false;
+	for (const UDataLayerInstance *Instance : Instances)
+	{
+		if (!Instance)
+			continue;
+		if (Instance->IsA<UExternalDataLayerInstance>())
+		{
+			bHasExternal = true;
+			bExternalLoaded |= Instance->IsEffectiveLoadedInEditor();
+		}
+		else
+		{
+			bHasRegular = true;
+			bRegularLoaded |= Instance->IsEffectiveLoadedInEditor();
+		}
+	}
+	if (bHasExternal && !bExternalLoaded)
+		return true;
+	if (bHasRegular && !bRegularLoaded)
+		return true;
+	return false;
+}
+
+void LoadShapeBox(FLease &Lease, const FBox &Box)
+{
+	UWorld *World = Lease.WorldPtr.Get();
+	UWorldPartition *WP = World ? World->GetWorldPartition() : nullptr;
+	if (!WP || !Box.IsValid)
+		return;
+	if (Lease.PersistEditorRegion)
+	{
+		UWorldPartitionEditorLoaderAdapter *EditorAdapter =
+			WP->CreateEditorLoaderAdapter<FLoaderAdapterShape>(
+				World, Box, TEXT("UE Shed Prepared Region"));
+		if (EditorAdapter && EditorAdapter->GetLoaderAdapter())
+		{
+			EditorAdapter->GetLoaderAdapter()->SetUserCreated(true);
+			EditorAdapter->GetLoaderAdapter()->Load();
+		}
+		return;
+	}
+	auto Adapter = MakeUnique<FLoaderAdapterShape>(World, Box, TEXT("UE Shed Lease Region"));
+	Adapter->Load();
+	Lease.ShapeLoaders.Add(MoveTemp(Adapter));
+}
+
+void BuildChunksForBox(const FBox &Box, TArray<FBox> &OutChunks)
+{
+	if (!Box.IsValid)
+		return;
+	const FVector Size = Box.GetSize();
+	const int32 Nx = FMath::Clamp(
+		static_cast<int32>(FMath::CeilToDouble(Size.X / AsyncChunkTargetExtent)), 1,
+		AsyncMaxGridAxis);
+	const int32 Ny = FMath::Clamp(
+		static_cast<int32>(FMath::CeilToDouble(Size.Y / AsyncChunkTargetExtent)), 1,
+		AsyncMaxGridAxis);
+	const double StepX = Size.X / Nx;
+	const double StepY = Size.Y / Ny;
+	for (int32 Iy = 0; Iy < Ny; ++Iy)
+		for (int32 Ix = 0; Ix < Nx; ++Ix)
+		{
+			const double MinX = Box.Min.X + Ix * StepX;
+			const double MaxX = Ix + 1 == Nx ? Box.Max.X : Box.Min.X + (Ix + 1) * StepX;
+			const double MinY = Box.Min.Y + Iy * StepY;
+			const double MaxY = Iy + 1 == Ny ? Box.Max.Y : Box.Min.Y + (Iy + 1) * StepY;
+			OutChunks.Add(FBox(FVector(MinX, MinY, Box.Min.Z), FVector(MaxX, MaxY, Box.Max.Z)));
+		}
+}
+
+void StepAsyncLoads()
+{
+	for (auto &Pair : Leases)
+	{
+		auto &L = *Pair.Value;
+		if (L.Closed || !L.Loading || !L.WorldPtr.IsValid())
+			continue;
+		if (L.CompletedChunks < L.PendingChunks.Num())
+		{
+			LoadShapeBox(L, L.PendingChunks[L.CompletedChunks]);
+			++L.CompletedChunks;
+			L.Touched = NowSeconds();
+		}
+		if (L.CompletedChunks >= L.PendingChunks.Num())
+		{
+			L.PendingChunks.Reset();
+			L.Loading = false;
+			L.Touched = NowSeconds();
+		}
+	}
+}
+
+FJson WriteSummary(const FSummaryCounts &S)
+{
+	auto O = Obj();
+	O->SetNumberField(TEXT("totalDescriptors"), S.TotalDescriptors);
+	O->SetNumberField(TEXT("loaded"), S.Loaded);
+	O->SetNumberField(TEXT("registered"), S.Registered);
+	O->SetNumberField(TEXT("unloaded"), S.Unloaded);
+	O->SetNumberField(TEXT("nestedContainers"), S.NestedContainers);
+	O->SetNumberField(TEXT("dataLayerBlocked"), S.DataLayerBlocked);
+	return O;
+}
+
 FJson Snapshot(FLease &Lease, bool Planned = false)
 {
 	FValues Actors, Issues = Lease.Issues, Regions;
+	FSummaryCounts Summary;
 	if (!Lease.Closed)
 	{
-		for (const auto &A : Lease.Actors)
+		UWorld *World = Lease.WorldPtr.Get();
+		const UDataLayerManager *LayerManager =
+			World ? UDataLayerManager::GetDataLayerManager(World) : nullptr;
+		if (Lease.SpatialMode && Lease.SummaryDetail)
 		{
-			auto O = Obj();
-			auto *Loaded = A.Loaded();
-			const FBox Bounds = A.Bounds();
-			O->SetStringField(TEXT("actorGuid"), A.Guid());
-			O->SetStringField(TEXT("containerId"), A.Container());
-			O->SetStringField(TEXT("label"), A.Handle.IsValid()
-												 ? A.Handle->GetActorLabel().ToString()
-											 : Loaded ? Loaded->GetActorLabel()
-													  : TEXT(""));
-			const UClass *Class = A.Handle.IsValid() ? A.Handle->GetActorNativeClass()
-								  : Loaded			 ? Loaded->GetClass()
-													 : nullptr;
-			O->SetStringField(TEXT("classPath"), Class ? Class->GetPathName() : TEXT("unknown"));
-			if (Bounds.IsValid)
-				O->SetObjectField(TEXT("region"), WriteBox(Bounds));
-			else
-				O->SetField(TEXT("region"), MakeShared<FJsonValueNull>());
-			O->SetBoolField(TEXT("spatiallyLoaded"),
-							A.Handle.IsValid() && A.Handle->GetIsSpatiallyLoaded());
-			O->SetBoolField(TEXT("loaded"), Loaded != nullptr);
-			O->SetBoolField(TEXT("registered"),
-							Loaded && Loaded->HasActorRegisteredAllComponents());
-			O->SetBoolField(TEXT("visible"),
-							Loaded && !Loaded->IsHiddenEd() && !Loaded->IsHidden());
-			O->SetBoolField(TEXT("dependency"), A.Dependency);
-			Actors.Add(MakeShared<FJsonValueObject>(O));
-			if (!Loaded)
-				Issue(Issues, TEXT("actor_unloaded"), A.Guid(),
-					  A.Handle.IsValid() && !A.Handle->GetUnloadedReason().IsEmpty()
-						  ? A.Handle->GetUnloadedReason().ToString()
-						  : TEXT("The requested actor is not loaded."));
-			else if (!Loaded->HasActorRegisteredAllComponents())
-				Issue(Issues, TEXT("actor_unregistered"), A.Guid(),
-					  TEXT("Actor components are not registered."));
+			if (auto *WP = World ? World->GetWorldPartition() : nullptr)
+			{
+				for (FActorDescContainerInstanceCollection::TIterator<> It(WP); It; ++It)
+				{
+					if (!It->IsEditorRelevant())
+						continue;
+					const FBox Bounds = It->GetEditorBounds();
+					bool Matches = false;
+					for (const FBox &R : Lease.Regions)
+						if (Bounds.IsValid && Bounds.Intersect(R))
+						{
+							Matches = true;
+							break;
+						}
+					if (!Matches)
+						continue;
+					FWorldPartitionHandle Handle(It->GetContainerInstance(), It->GetGuid());
+					++Summary.TotalDescriptors;
+					if (Handle.IsValid() && Handle->IsChildContainerInstance())
+						++Summary.NestedContainers;
+					AActor *Loaded = Handle.IsValid() ? Handle->GetActor(false) : nullptr;
+					if (Loaded)
+					{
+						++Summary.Loaded;
+						if (Loaded->HasActorRegisteredAllComponents())
+							++Summary.Registered;
+						else if (!Lease.Loading)
+							Issue(Issues, TEXT("actor_unregistered"),
+								  Handle->GetGuid().ToString(EGuidFormats::DigitsWithHyphensLower),
+								  TEXT("Actor components are not registered."));
+					}
+					else
+					{
+						++Summary.Unloaded;
+						const bool BlockedByLayer = IsDataLayerBlocked(Handle, LayerManager);
+						if (BlockedByLayer)
+							++Summary.DataLayerBlocked;
+						if (!Lease.Loading && !Planned)
+							Issue(Issues, TEXT("actor_unloaded"),
+								  Handle.IsValid()
+									  ? Handle->GetGuid().ToString(
+											EGuidFormats::DigitsWithHyphensLower)
+									  : TEXT("unknown"),
+								  Handle.IsValid() && !Handle->GetUnloadedReason().IsEmpty()
+									  ? Handle->GetUnloadedReason().ToString()
+									  : TEXT("The requested actor is not loaded."));
+					}
+				}
+			}
+			else if (World)
+			{
+				for (TActorIterator<AActor> It(World); It; ++It)
+				{
+					if (It->HasAnyFlags(RF_Transient))
+						continue;
+					const FBox Bounds = It->GetComponentsBoundingBox(true);
+					bool Matches = false;
+					for (const FBox &R : Lease.Regions)
+						if (Bounds.IsValid && Bounds.Intersect(R))
+						{
+							Matches = true;
+							break;
+						}
+					if (!Matches)
+						continue;
+					++Summary.TotalDescriptors;
+					++Summary.Loaded;
+					if (It->HasActorRegisteredAllComponents())
+						++Summary.Registered;
+				}
+			}
+		}
+		else
+		{
+			for (const auto &A : Lease.Actors)
+			{
+				auto *Loaded = A.Loaded();
+				const FBox Bounds = A.Bounds();
+				++Summary.TotalDescriptors;
+				if (A.Handle.IsValid() && A.Handle->IsChildContainerInstance())
+					++Summary.NestedContainers;
+				if (Loaded)
+				{
+					++Summary.Loaded;
+					if (Loaded->HasActorRegisteredAllComponents())
+						++Summary.Registered;
+				}
+				else
+				{
+					++Summary.Unloaded;
+					if (IsDataLayerBlocked(A.Handle, LayerManager))
+						++Summary.DataLayerBlocked;
+				}
+				if (!Lease.SummaryDetail)
+				{
+					auto O = Obj();
+					O->SetStringField(TEXT("actorGuid"), A.Guid());
+					O->SetStringField(TEXT("containerId"), A.Container());
+					O->SetStringField(TEXT("label"), A.Handle.IsValid()
+														 ? A.Handle->GetActorLabel().ToString()
+													 : Loaded ? Loaded->GetActorLabel()
+															  : TEXT(""));
+					const UClass *Class = A.Handle.IsValid() ? A.Handle->GetActorNativeClass()
+										  : Loaded			 ? Loaded->GetClass()
+															 : nullptr;
+					O->SetStringField(TEXT("classPath"),
+									  Class ? Class->GetPathName() : TEXT("unknown"));
+					if (Bounds.IsValid)
+						O->SetObjectField(TEXT("region"), WriteBox(Bounds));
+					else
+						O->SetField(TEXT("region"), MakeShared<FJsonValueNull>());
+					O->SetBoolField(TEXT("spatiallyLoaded"),
+									A.Handle.IsValid() && A.Handle->GetIsSpatiallyLoaded());
+					O->SetBoolField(TEXT("loaded"), Loaded != nullptr);
+					O->SetBoolField(TEXT("registered"),
+									Loaded && Loaded->HasActorRegisteredAllComponents());
+					O->SetBoolField(TEXT("visible"),
+									Loaded && !Loaded->IsHiddenEd() && !Loaded->IsHidden());
+					O->SetBoolField(TEXT("dependency"), A.Dependency);
+					Actors.Add(MakeShared<FJsonValueObject>(O));
+				}
+				if (!Lease.Loading)
+				{
+					if (!Loaded)
+						Issue(Issues, TEXT("actor_unloaded"), A.Guid(),
+							  A.Handle.IsValid() && !A.Handle->GetUnloadedReason().IsEmpty()
+								  ? A.Handle->GetUnloadedReason().ToString()
+								  : TEXT("The requested actor is not loaded."));
+					else if (!Loaded->HasActorRegisteredAllComponents())
+						Issue(Issues, TEXT("actor_unregistered"), A.Guid(),
+							  TEXT("Actor components are not registered."));
+				}
+			}
 		}
 		for (const auto &L : Lease.Layers)
 			if (!L.Layer.IsValid() || L.Layer->IsEffectiveLoadedInEditor() != L.AppliedLoaded ||
@@ -389,6 +706,7 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 	auto O = Obj();
 	O->SetStringField(TEXT("status"), Lease.Closed		 ? TEXT("released")
 									  : Planned			 ? TEXT("planned")
+									  : Lease.Loading	 ? TEXT("loading")
 									  : Issues.IsEmpty() ? TEXT("ready")
 														 : TEXT("blocked"));
 	O->SetObjectField(TEXT("world"), Lease.World);
@@ -398,6 +716,18 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 	O->SetArrayField(TEXT("actors"), Actors);
 	O->SetArrayField(TEXT("issues"), Issues);
 	O->SetStringField(TEXT("renderReadiness"), TEXT("not_assessed"));
+	if (Lease.ContractMinor >= 1)
+	{
+		O->SetObjectField(TEXT("summary"), WriteSummary(Summary));
+		if (Lease.TotalChunks > 0)
+		{
+			auto P = Obj();
+			P->SetNumberField(TEXT("completedChunks"), Lease.CompletedChunks);
+			P->SetNumberField(TEXT("totalChunks"), Lease.TotalChunks);
+			P->SetNumberField(TEXT("loadedActors"), Summary.Loaded);
+			O->SetObjectField(TEXT("progress"), P);
+		}
+	}
 	return O;
 }
 FJson RenewedSnapshot(FLease &Lease)
@@ -408,13 +738,26 @@ FJson RenewedSnapshot(FLease &Lease)
 	Lease.Touched = NowSeconds();
 	return Result;
 }
+void UnloadOwnedLoaders(FLease &Lease)
+{
+	Lease.PendingChunks.Reset();
+	Lease.Loading = false;
+	if (Lease.Loader && Lease.WorldPtr.IsValid())
+		Lease.Loader->Unload();
+	Lease.Loader.Reset();
+	if (Lease.WorldPtr.IsValid())
+	{
+		for (auto &Shape : Lease.ShapeLoaders)
+			if (Shape)
+				Shape->Unload();
+	}
+	Lease.ShapeLoaders.Reset();
+}
 bool Close(FLease &Lease)
 {
 	if (Lease.Closed)
 		return Lease.Issues.IsEmpty();
-	if (Lease.Loader && Lease.WorldPtr.IsValid())
-		Lease.Loader->Unload();
-	Lease.Loader.Reset();
+	UnloadOwnedLoaders(Lease);
 	Lease.Actors.Reset();
 	auto *Subsystem = GEditor ? GEditor->GetEditorSubsystem<UDataLayerEditorSubsystem>() : nullptr;
 	for (auto &L : Lease.Layers)
@@ -449,10 +792,6 @@ FJson Select(FLease &Lease)
 {
 	UWorld *World = Lease.WorldPtr.Get();
 	const int32 Budget = Lease.Requirements->GetIntegerField(TEXT("maximumActors"));
-	// The inventory covers the whole world before targets are applied; maximumActors bounds what is
-	// selected. This guard only stops runaway memory, so a large World Partition map still prepares
-	// a small area.
-	constexpr int32 MaxInventory = 4000000;
 	TArray<FActor> Inventory;
 	if (auto *WP = World->GetWorldPartition())
 	{
@@ -465,7 +804,8 @@ FJson Select(FLease &Lease)
 			Inventory.Add(MoveTemp(A));
 			if (Inventory.Num() > MaxInventory)
 				return Fail(TEXT("budget_exceeded"),
-							TEXT("The world has more than 4,000,000 actor descriptors, the native scan limit."));
+							TEXT("The world has more than 4,000,000 actor descriptors, the native "
+								 "scan limit."));
 		}
 	}
 	else
@@ -478,7 +818,8 @@ FJson Select(FLease &Lease)
 			Inventory.Add(MoveTemp(A));
 			if (Inventory.Num() > MaxInventory)
 				return Fail(TEXT("budget_exceeded"),
-							TEXT("The world has more than 4,000,000 loaded actors, the native scan limit."));
+							TEXT("The world has more than 4,000,000 loaded actors, the native scan "
+								 "limit."));
 		}
 	TSet<FString> Selected;
 	auto Add = [&](const FActor &A, bool Dependency) {
@@ -494,9 +835,21 @@ FJson Select(FLease &Lease)
 	for (const auto &V : Array(Lease.Requirements, TEXT("targets")))
 	{
 		auto T = V->AsObject();
+		const FString Kind = Str(T, TEXT("kind"));
 		FBox B(ForceInit);
-		if (Str(T, TEXT("kind")) == TEXT("region"))
+		if (Kind == TEXT("region"))
 			B = ReadBox(Child(T, TEXT("region")));
+		else if (Kind == TEXT("world_bounds"))
+		{
+			B = ComputeEditorWorldBounds(World);
+			if (!B.IsValid)
+			{
+				if (World->GetWorldPartition())
+					B = FBox(FVector(-HALF_WORLD_MAX), FVector(HALF_WORLD_MAX));
+				else
+					continue;
+			}
+		}
 		else
 		{
 			auto Identity = Child(T, TEXT("actor"));
@@ -510,7 +863,8 @@ FJson Select(FLease &Lease)
 				return Fail(
 					TEXT("actor_missing"),
 					TEXT("The actor instance is absent from the supported editor inventory."));
-			Add(*Actor, false);
+			if (!Lease.SpatialMode || !Lease.SummaryDetail)
+				Add(*Actor, false);
 			B = Actor->Bounds();
 			if (!B.IsValid)
 				return Fail(TEXT("bounds_unavailable"),
@@ -521,6 +875,41 @@ FJson Select(FLease &Lease)
 							TEXT("Actor context exceeds the region extent limit."));
 		}
 		Lease.Regions.Add(B);
+	}
+	if (Lease.SpatialMode)
+	{
+		int32 Count = 0;
+		for (const FActor &A : Inventory)
+		{
+			bool Matches = false;
+			for (const FBox &B : Lease.Regions)
+				if (A.Bounds().IsValid && A.Bounds().Intersect(B))
+				{
+					Matches = true;
+					break;
+				}
+			if (!Matches)
+				continue;
+			++Count;
+			if (Count > Budget)
+				return Fail(TEXT("budget_exceeded"),
+							TEXT("Intersecting descriptor count exceeds maximumActors before "
+								 "loading."));
+			if (!Lease.IncludeNestedContainers && A.Handle.IsValid() &&
+				A.Handle->IsChildContainerInstance())
+				return Fail(TEXT("container_unavailable"),
+							TEXT("Nested actor containers require includeNestedContainers in "
+								 "spatial mode; no partial area was loaded."));
+			if (!Lease.SummaryDetail)
+			{
+				if (Count > 100000)
+					return Fail(TEXT("budget_exceeded"),
+								TEXT("Detailed actor snapshots support at most 100,000 actors. "
+									 "Use detail: \"summary\" for larger spatial selections."));
+				Add(A, false);
+			}
+		}
+		return nullptr;
 	}
 	for (const FActor &A : Inventory)
 		for (const FBox &B : Lease.Regions)
@@ -552,6 +941,9 @@ FJson Select(FLease &Lease)
 			Add(A, true);
 		}
 	}
+	if (!Lease.SummaryDetail && Lease.Actors.Num() > 100000)
+		return Fail(TEXT("budget_exceeded"),
+					TEXT("Detailed actor snapshots support at most 100,000 actors."));
 	// Unreal stores a recursive reference map for every root. Bound that expansion as well as
 	// unique actors, and reject graphs deeper than the native recursive loader can safely visit.
 	int32 ReferenceCount = 0, EdgeCount = 0;
@@ -643,12 +1035,47 @@ void Load(FLease &Lease)
 #endif
 	if (!Lease.WorldPtr->GetWorldPartition())
 		return;
+	if (Lease.SpatialMode)
+	{
+		if (Lease.AsyncExecution)
+		{
+			Lease.PendingChunks.Reset();
+			for (const FBox &Box : Lease.Regions)
+				BuildChunksForBox(Box, Lease.PendingChunks);
+			Lease.CompletedChunks = 0;
+			Lease.TotalChunks = Lease.PendingChunks.Num();
+			Lease.Loading = Lease.TotalChunks > 0;
+			return;
+		}
+		Lease.CompletedChunks = 0;
+		Lease.TotalChunks = 0;
+		Lease.Loading = false;
+		for (const FBox &Box : Lease.Regions)
+			LoadShapeBox(Lease, Box);
+		return;
+	}
 	TArray<FWorldPartitionHandle> Handles;
 	for (const auto &A : Lease.Actors)
 		if (!A.Dependency && A.Handle.IsValid())
 			Handles.Add(A.Handle);
 	Lease.Loader = MakeUnique<FLoaderAdapterActorList>(Lease.WorldPtr.Get());
 	Lease.Loader->AddActors(Handles);
+}
+void ConfigureLeaseOptions(FLease &Lease, const FJson &Requirements, int32 Minor,
+						   const FJson &Request)
+{
+	Lease.ContractMinor = Minor;
+	Lease.SpatialMode = Minor >= 1 && Requirements->HasField(TEXT("loaderMode")) &&
+						Str(Requirements, TEXT("loaderMode")) == TEXT("spatial");
+	Lease.IncludeNestedContainers =
+		Minor >= 1 && Requirements->HasField(TEXT("includeNestedContainers")) &&
+		Requirements->GetBoolField(TEXT("includeNestedContainers"));
+	Lease.SummaryDetail = Minor >= 1 && Requirements->HasField(TEXT("detail")) &&
+						  Str(Requirements, TEXT("detail")) == TEXT("summary");
+	Lease.PersistEditorRegion = Minor >= 1 && Requirements->HasField(TEXT("persistence")) &&
+								Str(Requirements, TEXT("persistence")) == TEXT("editor_region");
+	Lease.AsyncExecution = Minor >= 1 && Request && Request->HasField(TEXT("execution")) &&
+						   Str(Request, TEXT("execution")) == TEXT("async");
 }
 void Sweep()
 {
@@ -670,6 +1097,13 @@ void Sweep()
 }
 } // namespace
 
+#if WITH_DEV_AUTOMATION_TESTS
+void UEShedWorldPreparationTest::StepAsync()
+{
+	StepAsyncLoads();
+}
+#endif
+
 TSharedPtr<FJsonObject> FUEShedWorldPreparation::Describe()
 {
 	if (auto *World = EditorWorld())
@@ -686,19 +1120,34 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 	if (!Fields(C, {TEXT("name"), TEXT("version")}) ||
 		Str(C, TEXT("name")) != TEXT("ue-shed-world-preparation") ||
 		!Fields(V, {TEXT("major"), TEXT("minor")}) || !Number(V, TEXT("major"), 1, 1) ||
-		!Number(V, TEXT("minor"), 0, 0))
-		return Fail(TEXT("invalid_request"), TEXT("Expected world preparation contract 1.0."));
+		!Number(V, TEXT("minor"), 0, 1))
+		return Fail(TEXT("invalid_request"), TEXT("Expected world preparation contract 1.0 or 1.1."));
+	const int32 Minor = V->GetIntegerField(TEXT("minor"));
 	const FString Action = Str(Request, TEXT("action"));
 	if (Action == TEXT("release") || Action == TEXT("poll") || Action == TEXT("replace"))
 	{
 		const bool Replace = Action == TEXT("replace");
-		if (!(Replace ? Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("leaseId"),
-										 TEXT("worldId"), TEXT("revision"), TEXT("targets")})
-					  : Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("leaseId"),
-										 TEXT("worldId")})) ||
-			!Identifier(Request, TEXT("leaseId")) || !Identifier(Request, TEXT("worldId")) ||
-			(Replace && (!Number(Request, TEXT("revision"), 1, 1000000) || !ValidTargets(Request))))
+		const bool ValidShape =
+			Replace
+				? (Minor >= 1
+					   ? Fields(Request,
+								{TEXT("contract"), TEXT("action"), TEXT("leaseId"), TEXT("worldId"),
+								 TEXT("revision"), TEXT("targets")},
+								{TEXT("execution")})
+					   : Fields(Request,
+								{TEXT("contract"), TEXT("action"), TEXT("leaseId"), TEXT("worldId"),
+								 TEXT("revision"), TEXT("targets")}))
+				: Fields(Request,
+						 {TEXT("contract"), TEXT("action"), TEXT("leaseId"), TEXT("worldId")});
+		if (!ValidShape || !Identifier(Request, TEXT("leaseId")) ||
+			!Identifier(Request, TEXT("worldId")) ||
+			(Replace &&
+			 (!Number(Request, TEXT("revision"), 1, 1000000) || !ValidTargets(Request, Minor))))
 			return Fail(TEXT("invalid_request"), TEXT("Invalid lease request."));
+		if (Replace && Minor >= 1 && Request->HasField(TEXT("execution")) &&
+			Str(Request, TEXT("execution")) != TEXT("sync") &&
+			Str(Request, TEXT("execution")) != TEXT("async"))
+			return Fail(TEXT("invalid_request"), TEXT("Invalid replacement execution mode."));
 		auto *Found = Leases.Find(Str(Request, TEXT("leaseId")));
 		if (!Found && Action == TEXT("release"))
 		{
@@ -713,6 +1162,7 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 				return Error;
 			auto Cancelled = MakeShared<FLease>();
 			Cancelled->Id = Str(Request, TEXT("leaseId"));
+			Cancelled->ContractMinor = Minor;
 			Cancelled->World = Identity;
 			Cancelled->WorldPtr = World;
 			Cancelled->Closed = true;
@@ -743,30 +1193,46 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 			if (Revision != L.Revision + 1)
 				return Fail(TEXT("revision_conflict"),
 							TEXT("Replacement must follow the active revision."));
+			const bool AsyncReplace = Minor >= 1 && Request->HasField(TEXT("execution")) &&
+									  Str(Request, TEXT("execution")) == TEXT("async");
+			if (AsyncReplace && !L.SpatialMode)
+				return Fail(TEXT("invalid_request"),
+							TEXT("Async execution requires spatial loaderMode."));
 			FLease Next;
 			Next.Id = L.Id;
 			Next.World = L.World;
 			Next.WorldPtr = L.WorldPtr;
 			Next.Requirements = MakeShared<FJsonObject>(*L.Requirements);
 			Next.Requirements->SetArrayField(TEXT("targets"), Array(Request, TEXT("targets")));
+			ConfigureLeaseOptions(Next, Next.Requirements, L.ContractMinor, Request);
 			if (auto Error = Select(Next))
 				return Error;
-			TSet<FString> TransitionalActors;
-			for (const auto &A : L.Actors)
-				TransitionalActors.Add(A.Container() + TEXT(":") + A.Guid());
-			for (const auto &A : Next.Actors)
-				TransitionalActors.Add(A.Container() + TEXT(":") + A.Guid());
-			if (TransitionalActors.Num() > L.Requirements->GetIntegerField(TEXT("maximumActors")))
-				return Fail(TEXT("budget_exceeded"),
-							TEXT("Replacement overlap exceeds maximumActors. Replace with an empty "
-								 "selection before moving to a disjoint area, or increase the "
-								 "initial budget."));
+			if (!L.SpatialMode)
+			{
+				TSet<FString> TransitionalActors;
+				for (const auto &A : L.Actors)
+					TransitionalActors.Add(A.Container() + TEXT(":") + A.Guid());
+				for (const auto &A : Next.Actors)
+					TransitionalActors.Add(A.Container() + TEXT(":") + A.Guid());
+				if (TransitionalActors.Num() >
+					L.Requirements->GetIntegerField(TEXT("maximumActors")))
+					return Fail(
+						TEXT("budget_exceeded"),
+						TEXT("Replacement overlap exceeds maximumActors. Replace with an empty "
+							 "selection before moving to a disjoint area, or increase the "
+							 "initial budget."));
+			}
 			// Keep the old region available during admission/loading, then release only this
 			// owner's references.
 			Load(Next);
-			if (L.Loader)
-				L.Loader->Unload();
+			UnloadOwnedLoaders(L);
 			L.Loader = MoveTemp(Next.Loader);
+			L.ShapeLoaders = MoveTemp(Next.ShapeLoaders);
+			L.PendingChunks = MoveTemp(Next.PendingChunks);
+			L.CompletedChunks = Next.CompletedChunks;
+			L.TotalChunks = Next.TotalChunks;
+			L.Loading = Next.Loading;
+			L.AsyncExecution = Next.AsyncExecution;
 			L.Actors = MoveTemp(Next.Actors);
 			L.Regions = MoveTemp(Next.Regions);
 			L.Requirements = Next.Requirements;
@@ -788,20 +1254,78 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 		auto O = Obj();
 		O->SetStringField(TEXT("status"), TEXT("described"));
 		O->SetObjectField(TEXT("world"), Identity);
+		if (Minor >= 1)
+		{
+			const FBox WorldBounds = ComputeEditorWorldBounds(World);
+			if (WorldBounds.IsValid)
+				O->SetObjectField(TEXT("editorWorldBounds"), WriteBox(WorldBounds));
+			else
+				O->SetField(TEXT("editorWorldBounds"), MakeShared<FJsonValueNull>());
+			FValues Layers;
+			bool Truncated = false;
+			if (auto *Manager = UDataLayerManager::GetDataLayerManager(World))
+			{
+				Manager->ForEachDataLayerInstance([&](UDataLayerInstance *Candidate) {
+					if (!Candidate || !Candidate->GetAsset())
+						return true;
+					if (Layers.Num() >= MaxDataLayersDescribed)
+					{
+						Truncated = true;
+						return false;
+					}
+					auto Entry = Obj();
+					Entry->SetStringField(TEXT("assetPath"),
+										  Candidate->GetAsset()->GetPathName());
+					const UDataLayerInstance *Parent = Candidate->GetParent();
+					if (Parent && Parent->GetAsset())
+						Entry->SetStringField(TEXT("parentAssetPath"),
+											  Parent->GetAsset()->GetPathName());
+					else
+						Entry->SetField(TEXT("parentAssetPath"), MakeShared<FJsonValueNull>());
+					Entry->SetBoolField(TEXT("loaded"), Candidate->IsLoadedInEditor());
+					Entry->SetBoolField(TEXT("visible"), Candidate->IsVisible());
+					Entry->SetBoolField(TEXT("effectiveLoaded"),
+										Candidate->IsEffectiveLoadedInEditor());
+					Entry->SetBoolField(TEXT("effectiveVisible"), Candidate->IsEffectiveVisible());
+					Layers.Add(MakeShared<FJsonValueObject>(Entry));
+					return true;
+				});
+			}
+			O->SetArrayField(TEXT("dataLayers"), Layers);
+			O->SetBoolField(TEXT("dataLayersTruncated"), Truncated);
+		}
 		return O;
 	}
 	const bool Acquire = Action == TEXT("acquire"), Plan = Action == TEXT("plan");
-	if ((!Acquire && !Plan) ||
-		!(Acquire ? Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("leaseId"),
-									 TEXT("leaseMs"), TEXT("requirements")})
-				  : Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("requirements")})) ||
-		!ValidRequirements(Child(Request, TEXT("requirements"))) ||
+	const bool ValidAcquireOrPlan =
+		Acquire
+			? (Minor >= 1
+				   ? Fields(Request,
+							{TEXT("contract"), TEXT("action"), TEXT("leaseId"), TEXT("leaseMs"),
+							 TEXT("requirements")},
+							{TEXT("execution")})
+				   : Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("leaseId"),
+									  TEXT("leaseMs"), TEXT("requirements")}))
+			: Fields(Request, {TEXT("contract"), TEXT("action"), TEXT("requirements")});
+	if ((!Acquire && !Plan) || !ValidAcquireOrPlan ||
+		!ValidRequirements(Child(Request, TEXT("requirements")), Minor) ||
 		(Acquire && (!Identifier(Request, TEXT("leaseId")) ||
 					 !Number(Request, TEXT("leaseMs"), 1000, 120000))))
 		return Fail(TEXT("invalid_request"),
 					TEXT("Invalid world requirements or acquisition limits."));
 	auto Requirements = Child(Request, TEXT("requirements")),
 		 Expected = Child(Requirements, TEXT("world"));
+	if (Acquire && Minor >= 1 && Request->HasField(TEXT("execution")))
+	{
+		const FString Execution = Str(Request, TEXT("execution"));
+		const FString Mode = Requirements->HasField(TEXT("loaderMode"))
+								 ? Str(Requirements, TEXT("loaderMode"))
+								 : TEXT("actor_list");
+		if ((Execution != TEXT("sync") && Execution != TEXT("async")) ||
+			(Execution == TEXT("async") && Mode != TEXT("spatial")))
+			return Fail(TEXT("invalid_request"),
+						TEXT("Async execution requires spatial loaderMode."));
+	}
 	for (const TCHAR *Key : {TEXT("worldId"), TEXT("mapPath"), TEXT("projectName")})
 		if (Str(Expected, Key) != Str(Identity, Key))
 			return Fail(TEXT("world_changed"),
@@ -835,6 +1359,7 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 	L->World = Identity;
 	L->WorldPtr = World;
 	L->Input = MakeShared<FJsonObject>(*Request);
+	ConfigureLeaseOptions(*L, Requirements, Minor, Request);
 	if (auto Error = Select(*L))
 		return Error;
 	if (Plan)
@@ -857,6 +1382,7 @@ void FUEShedWorldPreparation::Startup()
 {
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) {
 														  Sweep();
+														  StepAsyncLoads();
 														  return true;
 													  }),
 													  0.25f);

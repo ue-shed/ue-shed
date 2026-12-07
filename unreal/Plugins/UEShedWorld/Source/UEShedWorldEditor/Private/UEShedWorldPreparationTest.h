@@ -8,5 +8,6 @@ namespace UEShedWorldPreparationTest
 {
 extern TFunction<double()> Clock;
 extern TFunction<void()> BeforeLoad;
+void StepAsync();
 } // namespace UEShedWorldPreparationTest
 #endif

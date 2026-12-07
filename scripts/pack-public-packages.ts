@@ -75,6 +75,7 @@ export const PUBLIC_PACKAGES: readonly PublicPackage[] = [
 	{ name: ENGINE_WINDOWS_PACKAGE_NAME, directory: "packages/engine-win32-x64" },
 	{ name: "@ue-shed/cameras", directory: "packages/cameras" },
 	{ name: "@ue-shed/world", directory: "packages/world" },
+	{ name: "@ue-shed/scene", directory: "packages/scene" },
 	{ name: "@ue-shed/observatory", directory: "packages/observatory" },
 	{ name: WASM_PACKAGE_NAME, directory: "packages/uasset-inspection-wasm" },
 	{ name: "@ue-shed/uasset-win32-x64", directory: "packages/uasset-win32-x64" },
@@ -509,6 +510,7 @@ function validateExactPackageGraph(manifests: readonly PackedPackage[]) {
 	}
 	requirePeerDependency(byName.get("@ue-shed/blueprints"), "effect", effectPeerRange, failures);
 	requirePeerDependency(byName.get("@ue-shed/world"), "effect", effectPeerRange, failures);
+	requirePeerDependency(byName.get("@ue-shed/scene"), "effect", effectPeerRange, failures);
 	requirePeerDependency(protocol, "effect", effectPeerRange, failures);
 	requirePeerDependency(observability, "effect", effectPeerRange, failures);
 	requirePeerDependency(observability, "@effect/opentelemetry", effectPeerRange, failures);

@@ -13,10 +13,13 @@ import {
 	decodeReviewSelectionResponse,
 	decodeReviewSubjectInspectionResponse,
 	ReviewSubjectActorGuid,
-	ReviewSubjectProjection
+	ReviewSubjectProjection,
+	unloadedSubjectWorldTarget
 } from "./review-schema.js";
+import { WorldTarget } from "@ue-shed/world";
 
 const decodeJson = Schema.decodeUnknownSync(Schema.Json);
+const decodeWorldTarget = Schema.decodeUnknownSync(WorldTarget);
 const isContractParseError = Schema.is(ContractParseError);
 const decodeReviewSubjectProjectionResult = Schema.decodeUnknownResult(ReviewSubjectProjection);
 const contractDirectory = fileURLToPath(
@@ -228,6 +231,53 @@ describe("Map Review language-neutral wire contracts", () => {
 			actorGuid: "00000001-00000002-00000003-00000004",
 			status: "selected"
 		});
+	});
+
+	it("tells an unloaded World Partition subject apart from a missing one", () => {
+		// SAFETY: this checked-in schema document owns the properties inspected by the test.
+		const contract = json("selection-response.schema.json") as {
+			readonly oneOf: readonly {
+				readonly properties?: { readonly code?: { readonly const?: string } };
+				readonly required?: readonly string[];
+			}[];
+		};
+		const unloadedVariant = contract.oneOf.find(
+			(variant) => variant.properties?.code?.const === "subject_unloaded"
+		);
+		expect(unloadedVariant?.required).toContain("unloadedSubject");
+		const fixture = json("fixtures/selection-subject-unloaded.json");
+		const unloaded = decodeSubject(fixture);
+		if (unloaded.status !== "failed" || unloaded.code !== "subject_unloaded")
+			throw new Error("The unloaded fixture must decode as subject_unloaded.");
+		expect(unloaded.contract.version.minor).toBe(2);
+		expect(unloaded.unloadedSubject).toMatchObject({
+			actorGuid: "00000001-00000002-00000003-00000004",
+			dataLayers: ["DL_Fixture"],
+			editorBounds: { center: { x: 200, y: -300, z: 100 } },
+			spatiallyLoaded: true
+		});
+		expect(
+			decodeWorldTarget(
+				unloadedSubjectWorldTarget(unloaded.unloadedSubject, { x: 1000, y: 1000, z: 500 })
+			)
+		).toEqual({
+			actor: {
+				actorGuid: "00000001-0000-0002-0000-000300000004",
+				containerId: "/Game/Fixture/Maps/L_Partitioned:00000000000000000000000000000000"
+			},
+			contextExtent: { x: 1000, y: 1000, z: 500 },
+			kind: "actor"
+		});
+		// Selection never reports it, and the descriptor is required evidence.
+		expect(() => Effect.runSync(decodeReviewSelectionResponse(fixture))).toThrow();
+		const { unloadedSubject: descriptor, ...withoutDescriptor } = unloaded;
+		expect(() => decodeSubject(withoutDescriptor)).toThrow();
+		expect(
+			decodeSubject({ ...unloaded, unloadedSubject: { ...descriptor, editorBounds: null } })
+		).toMatchObject({ unloadedSubject: { editorBounds: null } });
+		expect(decodeSubject(json("fixtures/selection-subject-not-found.json"))).not.toHaveProperty(
+			"unloadedSubject"
+		);
 	});
 
 	it("keeps optional assessment capabilities factual and policy-free", () => {

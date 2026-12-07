@@ -1,0 +1,43 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "acquire",
+	"leaseId": "scene-visual",
+	"leaseMs": 120000,
+	"overrides": {
+		"world": {
+			"worldId": "world-1",
+			"worldType": "editor",
+			"mapPath": "/Game/Fixture/L_Map",
+			"projectName": "Fixture",
+			"mapPackageDirty": false
+		},
+		"showFlags": [
+			{ "name": "Cloud", "enabled": false },
+			{ "name": "Fog", "enabled": false },
+			{ "name": "VolumetricFog", "enabled": false },
+			{ "name": "OnScreenDebug", "enabled": false }
+		],
+		"postProcess": {
+			"fixedEV100": 0,
+			"vignetteIntensity": 0
+		},
+		"visibility": {
+			"mode": "hide",
+			"rules": [
+				{ "kind": "class_path", "classPath": "/Script/Engine.VolumetricCloud" },
+				{ "kind": "actor_tag", "tag": "WeatherOverlay" }
+			]
+		},
+		"time": {
+			"mode": "freeze_materials"
+		},
+		"screenMessages": false,
+		"editorPreviews": true
+	}
+}

@@ -50,6 +50,7 @@ paths). They are not living guidance — prefer product docs, ADRs, and active p
 
 | Plan                                                          | Title                                                                | Status                                                        |
 | ------------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------- |
+| [065](065-world-partition-and-scene-overrides.md)             | World Partition spatial loading and composable scene overrides       | DONE — portable, release, and UE 5.7/5.8 (66/66) verified     |
 | [056](056-localization-at-real-project-scale.md)              | Game Text localization at real-project scale                         | DONE — portable gate, UE 5.7/5.8 lane and a real project read |
 | [055](055-editor-foreground-responsiveness.md)                | Keep Unreal responsive while UE Shed is in the foreground            | DONE — portable and UE 5.7/5.8 live lanes passed              |
 | [051](051-localization-workspace.md)                          | Build the Game Text localization workspace                           | DONE — portable gate and UE 5.7/5.8/4.27 lanes passed         |

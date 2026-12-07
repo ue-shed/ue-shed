@@ -26,6 +26,7 @@ import { projectIndexCommand } from "./commands/project-index.js";
 import { codeCommand } from "./commands/code.js";
 import { reviewCommand } from "./commands/review.js";
 import { cameraCommand } from "./commands/camera-render.js";
+import { sceneCommand } from "./commands/scene.js";
 import { worldCommand } from "./commands/world.js";
 import { scenarioCommand } from "./commands/scenario.js";
 import { localizationCommand } from "./commands/localization.js";
@@ -60,6 +61,7 @@ export const cliCommand = Command.make("ue-shed").pipe(
 		codeCommand,
 		reviewCommand,
 		cameraCommand,
+		sceneCommand,
 		worldCommand,
 		pluginsCommand
 	])

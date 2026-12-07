@@ -149,17 +149,20 @@ function harness(
 	capabilities: ReadonlyArray<string> = ["scene.overrides.v1", "scene.overrides.editor.v1"]
 ) {
 	const calls: SceneRequest[] = [];
+	const negotiation = { calls: 0, capabilities };
 	let revision = 0;
 	const client: RemoteControlClientApi = {
 		request: (call) =>
 			Effect.gen(function* () {
-				if (call.functionName === "GetCapabilityManifest")
+				if (call.functionName === "GetCapabilityManifest") {
+					negotiation.calls += 1;
 					return {
 						schemaVersion: 1,
 						producerKind: "unreal_editor",
-						capabilities,
+						capabilities: negotiation.capabilities,
 						sceneOverridesObjectPath: "/Script/UEShedScene.Default__UEShedSceneLibrary"
 					};
+				}
 				const request = yield* decodeSceneRequestJson(call.parameters.RequestJson).pipe(
 					Effect.orDie
 				);
@@ -187,7 +190,7 @@ function harness(
 				).pipe(Effect.orDie);
 			})
 	};
-	return { api: makeSceneOverrides(client, "http://fixture"), calls };
+	return { api: makeSceneOverrides(client, "http://fixture"), calls, negotiation };
 }
 
 it("decodes only known scene override error codes and has unique recovery messages", () => {
@@ -375,4 +378,70 @@ it.effect(
 			expect(Cause.hasInterrupts(interruptExit.cause)).toBe(true);
 			expect(failedRelease.calls.at(-1)?.action).toBe("release");
 		})
+);
+
+it.effect("negotiates the capability manifest once across describe, flush and a lease", () =>
+	Effect.gen(function* () {
+		const h = harness();
+		yield* h.api.describe();
+		yield* h.api.flush({ world, recaptureSky: true });
+		yield* Effect.scoped(
+			Effect.gen(function* () {
+				const lease = yield* h.api.acquire(visualSpec, { leaseId: id });
+				yield* lease.inspect;
+				yield* lease.replace({ ...visualSpec, showFlags: [] });
+			})
+		);
+		expect(h.calls.map((request) => request.action)).toEqual([
+			"describe",
+			"flush",
+			"acquire",
+			"poll",
+			"replace",
+			"release"
+		]);
+		expect(h.negotiation.calls).toBe(1);
+	})
+);
+
+it.effect("renegotiates the capability manifest after a lost response before retrying", () =>
+	Effect.gen(function* () {
+		let replaces = 0;
+		const h = harness((request) =>
+			request.action === "replace" && ++replaces === 1
+				? Effect.fail(connectionLost)
+				: undefined
+		);
+		yield* Effect.scoped(
+			Effect.gen(function* () {
+				const lease = yield* h.api.acquire(visualSpec, { leaseId: id });
+				expect(h.negotiation.calls).toBe(1);
+				expect((yield* lease.replace({ ...visualSpec, showFlags: [] })).revision).toBe(1);
+				expect(h.negotiation.calls).toBe(2);
+				yield* lease.inspect;
+			})
+		);
+		expect(h.negotiation.calls).toBe(2);
+		expect(h.calls.at(-1)?.action).toBe("release");
+	})
+);
+
+it.effect("renegotiates a cached manifest once before reporting a missing editor capability", () =>
+	Effect.gen(function* () {
+		const h = harness(() => undefined, ["scene.overrides.v1"]);
+		const flushSpec: SceneFlushSpec = {
+			world,
+			assetCompilation: { finishAll: true, timeLimitMs: 1000 }
+		};
+		yield* h.api.describe();
+		expect((yield* Effect.flip(h.api.flush(flushSpec))).code).toBe(
+			"editor_capability_unavailable"
+		);
+		expect(h.negotiation.calls).toBe(2);
+		h.negotiation.capabilities = ["scene.overrides.v1", "scene.overrides.editor.v1"];
+		expect((yield* h.api.flush(flushSpec)).completed).toBe(true);
+		expect(h.negotiation.calls).toBe(3);
+		yield* h.api.flush(flushSpec);
+		expect(h.negotiation.calls).toBe(3);
+	})
 );

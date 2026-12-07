@@ -307,6 +307,8 @@ class FUEShedSceneEditorModule final : public IModuleInterface
 			const double Deadline = FPlatformTime::Seconds() + (TimeLimitMs / 1000.0);
 			while (FPlatformTime::Seconds() < Deadline)
 			{
+				// GShaderCompilingManager registers itself with FAssetCompilingManager (UE 5.7 and
+				// 5.8), so this also pumps finished shader jobs (its ProcessAsyncTasks is private).
 				FAssetCompilingManager::Get().ProcessAsyncTasks(true);
 				if (GDistanceFieldAsyncQueue)
 					GDistanceFieldAsyncQueue->ProcessAsyncTasks(true);

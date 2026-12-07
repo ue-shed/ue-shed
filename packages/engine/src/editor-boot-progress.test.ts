@@ -108,6 +108,57 @@ it("reads appended whole lines and starts over when the log is replaced", async 
 	expect(await read()).toEqual(["new"]);
 });
 
+/** `count` numbered 100-byte log lines starting at `first`. */
+function fillerLines(first: number, count: number): string {
+	return Array.from({ length: count }, (_, index) =>
+		`LogFiller: line ${String(first + index).padStart(8, "0")} `.padEnd(99, "x")
+	)
+		.map((line) => `${line}\n`)
+		.join("");
+}
+const fillerLine = /^LogFiller: line \d{8} x+$/u;
+
+it("starts a large existing log at the first whole line of its last 4 MiB", async () => {
+	const path = await logFile();
+	await writeFile(path, `${fillerLines(0, 60000)}LogLoad: LoadMap: /Game/Large\n`);
+	const state = { offset: 0, pending: Buffer.alloc(0) };
+	const lines = await Effect.runPromise(readAppendedLogLines(path, state));
+	expect(state.offset).toBe(60000 * 100 + 30);
+	expect(lines.at(-1)).toBe("LogLoad: LoadMap: /Game/Large");
+	expect(lines.slice(0, -1).every((line) => fillerLine.test(line) && line.length === 99)).toBe(
+		true
+	);
+	expect(lines.length).toBe(Math.floor((4 * 1024 * 1024 - 30) / 100) + 1);
+	expect(lines[0]).toContain(`line ${String(60000 - lines.length + 1).padStart(8, "0")} `);
+});
+
+it("keeps the first line when the attach window starts on a line boundary", async () => {
+	const path = await logFile();
+	const window = 4 * 1024 * 1024;
+	const line = `${"y".repeat(window / 4 - 1)}\n`;
+	await writeFile(path, `${"z".repeat(1023)}\n${line.repeat(4)}`);
+	const lines = await Effect.runPromise(
+		readAppendedLogLines(path, { offset: 0, pending: Buffer.alloc(0) })
+	);
+	expect(lines).toHaveLength(4);
+});
+
+it("catches up on more than 4 MiB appended between reads", async () => {
+	const path = await logFile();
+	await writeFile(path, "LogInit: Display: Starting Game.\n");
+	const state = { offset: 0, pending: Buffer.alloc(0) };
+	const read = () => Effect.runPromise(readAppendedLogLines(path, state));
+	expect(await read()).toEqual(["LogInit: Display: Starting Game."]);
+	await appendFile(path, `${fillerLines(0, 100000)}LogLoad: LoadMap: /Game/Burst\n`);
+	const lines = await read();
+	expect(lines).toHaveLength(100001);
+	expect(lines[0]).toContain("line 00000000 ");
+	expect(lines.at(-1)).toBe("LogLoad: LoadMap: /Game/Burst");
+	await appendFile(path, fillerLines(0, 200000));
+	expect(await read()).toHaveLength(Math.floor((16 * 1024 * 1024) / 100));
+	expect(await read()).toHaveLength(200000 - Math.floor((16 * 1024 * 1024) / 100));
+});
+
 it("reports each boot phase from the log until the editor answers", async () => {
 	const path = await logFile();
 	await writeFile(path, "LogInit: Display: Starting\n");

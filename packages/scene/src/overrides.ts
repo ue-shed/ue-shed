@@ -10,14 +10,17 @@ import {
 	Exit,
 	Layer,
 	Metric,
+	Option,
 	PubSub,
 	Schedule,
 	Schema,
 	Scope,
 	Semaphore,
-	Stream
+	Stream,
+	SynchronizedRef
 } from "effect";
 import {
+	type CompanionCapabilityManifest,
 	decodeCompanionCapabilityManifest,
 	ErrorCauseFields,
 	ErrorGuidanceFields
@@ -220,6 +223,39 @@ function requiresEditorCapability(request: SceneRequest): boolean {
 	return false;
 }
 
+interface NegotiatedManifest {
+	readonly manifest: CompanionCapabilityManifest;
+	/** Whether the manifest came from an earlier negotiation rather than this request. */
+	readonly cached: boolean;
+}
+
+/** The scene overrides object path the manifest offers for this request, or why it cannot. */
+function sceneOverridesObjectPath(
+	manifest: CompanionCapabilityManifest,
+	request: SceneRequest
+): Effect.Effect<string, SceneOverrideError> {
+	if (!manifest.capabilities.includes("scene.overrides.v1") || !manifest.sceneOverridesObjectPath)
+		return Effect.fail(
+			failure(
+				"capability_unavailable",
+				request.action,
+				"Enable a matching UEShedScene plugin in the connected Unreal process."
+			)
+		);
+	if (
+		requiresEditorCapability(request) &&
+		!manifest.capabilities.includes("scene.overrides.editor.v1")
+	)
+		return Effect.fail(
+			failure(
+				"editor_capability_unavailable",
+				request.action,
+				"This request requires an Unreal Editor session with UEShedSceneEditor enabled."
+			)
+		);
+	return Effect.succeed(manifest.sceneOverridesObjectPath);
+}
+
 export interface SceneAcquireOptions {
 	readonly leaseId?: SceneLeaseId;
 	readonly leaseMs?: number;
@@ -282,14 +318,11 @@ export function makeSceneOverrides(
 	options: SceneOverridesOptions = {}
 ): SceneOverridesApi {
 	const requestTimeout = options.requestTimeout ?? "30 seconds";
-	const execute = Effect.fn("SceneOverrides.execute")(function* (input: SceneRequest) {
-		const request = yield* decode(SceneRequest, input, input.action);
-		yield* Metric.update(operations, request.action);
-		yield* Effect.annotateCurrentSpan({
-			"scene.action": request.action,
-			"unreal.endpoint": endpoint
-		});
-		const manifest = yield* client
+	// One negotiation serves every request until a call fails or a capability looks missing:
+	// either can mean Unreal restarted with a different plugin set.
+	const manifestCache = SynchronizedRef.makeUnsafe(Option.none<CompanionCapabilityManifest>());
+	const fetchManifest = (action: string) =>
+		client
 			.request({
 				endpoint,
 				objectPath: "/Script/UEShedCore.Default__UEShedCoreLibrary",
@@ -303,41 +336,73 @@ export function makeSceneOverrides(
 				Effect.mapError((cause) =>
 					failure(
 						"connection_failed",
-						request.action,
+						action,
 						"The scene overrides capability could not be negotiated.",
 						undefined,
 						cause
 					)
 				)
 			);
-		if (
-			!manifest.capabilities.includes("scene.overrides.v1") ||
-			!manifest.sceneOverridesObjectPath
-		)
-			return yield* failure(
-				"capability_unavailable",
-				request.action,
-				"Enable a matching UEShedScene plugin in the connected Unreal process."
-			);
-		if (
-			requiresEditorCapability(request) &&
-			!manifest.capabilities.includes("scene.overrides.editor.v1")
-		)
-			return yield* failure(
-				"editor_capability_unavailable",
-				request.action,
-				"This request requires an Unreal Editor session with UEShedSceneEditor enabled."
-			);
+	const negotiate = (action: string) =>
+		SynchronizedRef.modifyEffect(
+			manifestCache,
+			(
+				current
+			): Effect.Effect<
+				readonly [NegotiatedManifest, Option.Option<CompanionCapabilityManifest>],
+				SceneOverrideError
+			> =>
+				Option.isSome(current)
+					? Effect.succeed([{ manifest: current.value, cached: true }, current])
+					: fetchManifest(action).pipe(
+							Effect.map((manifest) => [
+								{ manifest, cached: false },
+								Option.some(manifest)
+							])
+						)
+		);
+	const invalidateManifest = SynchronizedRef.set(
+		manifestCache,
+		Option.none<CompanionCapabilityManifest>()
+	);
+	const renegotiatedObjectPath = Effect.fn("SceneOverrides.renegotiate")(function* (
+		request: SceneRequest
+	) {
+		yield* invalidateManifest;
+		const fresh = yield* negotiate(request.action);
+		return yield* sceneOverridesObjectPath(fresh.manifest, request);
+	});
+	// A cached manifest that lacks a capability is renegotiated once before the request fails.
+	const resolveObjectPath = Effect.fn("SceneOverrides.negotiate")(function* (
+		request: SceneRequest
+	) {
+		const { manifest, cached } = yield* negotiate(request.action);
+		const offered = sceneOverridesObjectPath(manifest, request);
+		return yield* cached
+			? offered.pipe(
+					Effect.catchTag("SceneOverrideError", () => renegotiatedObjectPath(request))
+				)
+			: offered;
+	});
+	const execute = Effect.fn("SceneOverrides.execute")(function* (input: SceneRequest) {
+		const request = yield* decode(SceneRequest, input, input.action);
+		yield* Metric.update(operations, request.action);
+		yield* Effect.annotateCurrentSpan({
+			"scene.action": request.action,
+			"unreal.endpoint": endpoint
+		});
+		const objectPath = yield* resolveObjectPath(request);
 		const response = yield* client
 			.request({
 				endpoint,
-				objectPath: manifest.sceneOverridesObjectPath,
+				objectPath,
 				functionName: "ExecuteSceneOverrides",
 				parameters: { RequestJson: JSON.stringify(request) },
 				operation: `scene.${request.action}`,
 				timeout: requestTimeout
 			})
 			.pipe(
+				Effect.tapError(() => invalidateManifest),
 				Effect.mapError((cause) =>
 					failure(
 						"connection_failed",

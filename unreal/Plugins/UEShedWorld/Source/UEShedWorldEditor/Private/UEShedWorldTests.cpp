@@ -492,6 +492,7 @@ bool FUEShedWorldSpatialTest::RunTest(const FString &Parameters)
 		Release(TEXT("spatial-sync"));
 		Release(TEXT("spatial-async"));
 		Release(TEXT("spatial-cancel"));
+		Release(TEXT("spatial-persist"));
 	};
 
 	auto SyncReq = Object();
@@ -529,6 +530,25 @@ bool FUEShedWorldSpatialTest::RunTest(const FString &Parameters)
 	const FJson Progress = AsyncRes->GetObjectField(TEXT("progress"));
 	const int32 TotalChunks = Progress->GetIntegerField(TEXT("totalChunks"));
 	TestTrue(TEXT("Async acquire sliced into chunks"), TotalChunks >= 1);
+	if (TotalChunks > 1)
+	{
+		UEShedWorldPreparationTest::StepAsync();
+		auto Midway = Poll(TEXT("spatial-async"));
+		TestEqual(TEXT("Mid-load poll still reports loading"),
+				  Midway->GetStringField(TEXT("status")), FString(TEXT("loading")));
+		TestEqual(TEXT("Mid-load poll reports chunk progress"),
+				  Midway->GetObjectField(TEXT("progress"))->GetIntegerField(TEXT("completedChunks")),
+				  1);
+		TestTrue(TEXT("Mid-load poll reports non-negative loaded actors"),
+				 Midway->GetObjectField(TEXT("progress"))->GetIntegerField(TEXT("loadedActors")) >= 0);
+		TestEqual(TEXT("Mid-load poll skips the descriptor scan"),
+				  Midway->GetObjectField(TEXT("summary"))->GetIntegerField(TEXT("totalDescriptors")),
+				  0);
+		TestEqual(TEXT("Mid-load poll reports no verification issues"),
+				  Midway->GetArrayField(TEXT("issues")).Num(), 0);
+		TestEqual(TEXT("Mid-load poll reports no actors"),
+				  Midway->GetArrayField(TEXT("actors")).Num(), 0);
+	}
 	for (int32 Step = 0; Step < TotalChunks; ++Step)
 		UEShedWorldPreparationTest::StepAsync();
 	auto AsyncDone = Poll(TEXT("spatial-async"));
@@ -537,9 +557,62 @@ bool FUEShedWorldSpatialTest::RunTest(const FString &Parameters)
 	TestEqual(TEXT("All async chunks completed"),
 			  AsyncDone->GetObjectField(TEXT("progress"))->GetIntegerField(TEXT("completedChunks")),
 			  TotalChunks);
+	TestTrue(TEXT("Finished async poll runs the descriptor summary"),
+			 AsyncDone->GetObjectField(TEXT("summary"))->GetIntegerField(TEXT("totalDescriptors")) >=
+				 3);
 	TestEqual(TEXT("Async lease releases cleanly"),
 			  Release(TEXT("spatial-async"))->GetStringField(TEXT("status")),
 			  FString(TEXT("released")));
+
+	// persistence: "editor_region" with async execution keeps one editor region per requested
+	// region, not one per load chunk.
+	UWorldPartition *Partition = World->GetWorldPartition();
+	auto PreparedRegions = [&]() {
+		TArray<UWorldPartitionEditorLoaderAdapter *> Found;
+		for (const auto &Adapter : Partition->GetRegisteredEditorLoaderAdapters())
+			if (Adapter && Adapter->GetLoaderAdapter() &&
+				Adapter->GetLoaderAdapter()->GetLabel().Get(FString()) ==
+					TEXT("UE Shed Prepared Region"))
+				Found.Add(Adapter.Get());
+		return Found;
+	};
+	const TArray<UWorldPartitionEditorLoaderAdapter *> RegionsBeforeList = PreparedRegions();
+	const int32 RegionsBefore = RegionsBeforeList.Num();
+	auto Persistent = MakeShared<FJsonObject>(*Requirements);
+	Persistent->SetStringField(TEXT("persistence"), TEXT("editor_region"));
+	auto PersistReq = Object();
+	PersistReq->SetObjectField(TEXT("contract"), Contract11);
+	PersistReq->SetStringField(TEXT("action"), TEXT("acquire"));
+	PersistReq->SetStringField(TEXT("leaseId"), TEXT("spatial-persist"));
+	PersistReq->SetNumberField(TEXT("leaseMs"), 120000);
+	PersistReq->SetStringField(TEXT("execution"), TEXT("async"));
+	PersistReq->SetObjectField(TEXT("requirements"), Persistent);
+	auto PersistRes = FUEShedWorldPreparation::Execute(PersistReq);
+	TestEqual(TEXT("Async editor_region acquire starts loading"),
+			  PersistRes->GetStringField(TEXT("status")), FString(TEXT("loading")));
+	const int32 PersistChunks =
+		PersistRes->GetObjectField(TEXT("progress"))->GetIntegerField(TEXT("totalChunks"));
+	TestTrue(TEXT("Async editor_region request spans several chunks"), PersistChunks > 1);
+	for (int32 Step = 0; Step + 1 < PersistChunks; ++Step)
+		UEShedWorldPreparationTest::StepAsync();
+	TestEqual(TEXT("No persistent editor region exists before the last chunk"),
+			  PreparedRegions().Num(), RegionsBefore);
+	UEShedWorldPreparationTest::StepAsync();
+	const TArray<UWorldPartitionEditorLoaderAdapter *> Created = PreparedRegions();
+	TestEqual(TEXT("One persistent editor region per requested region"),
+			  Created.Num() - RegionsBefore,
+			  PersistRes->GetArrayField(TEXT("regions")).Num());
+	auto PersistDone = Poll(TEXT("spatial-persist"));
+	TestEqual(TEXT("Async editor_region acquire finishes ready"),
+			  PersistDone->GetStringField(TEXT("status")), FString(TEXT("ready")));
+	TestEqual(TEXT("Async editor_region lease releases cleanly"),
+			  Release(TEXT("spatial-persist"))->GetStringField(TEXT("status")),
+			  FString(TEXT("released")));
+	TestEqual(TEXT("Persistent editor region outlives the lease"), PreparedRegions().Num(),
+			  Created.Num());
+	for (UWorldPartitionEditorLoaderAdapter *Adapter : PreparedRegions())
+		if (!RegionsBeforeList.Contains(Adapter))
+			Partition->ReleaseEditorLoaderAdapter(Adapter);
 
 	auto CancelReq = Object();
 	CancelReq->SetObjectField(TEXT("contract"), Contract11);

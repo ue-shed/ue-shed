@@ -18,6 +18,7 @@
 #include "SceneViewExtension.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "ShaderPipelineCache.h"
 #include "ShowFlags.h"
 #include "UEShedSceneLibrary.h"
 #include "UEShedSceneOverrides.h"
@@ -255,6 +256,89 @@ bool FUEShedSceneOverridesLifecycleTest::RunTest(const FString &Parameters)
 		Ext->SetupViewFamily(OtherFamily);
 	TestTrue(TEXT("Other world view family unaffected"), OtherFamily.EngineShowFlags.Cloud);
 
+	auto LeaseReq = [&](const TCHAR *Action, const TCHAR *LeaseId) {
+		auto O = MakeObj();
+		O->SetObjectField(TEXT("contract"), SceneContractJson());
+		O->SetStringField(TEXT("action"), Action);
+		O->SetStringField(TEXT("leaseId"), LeaseId);
+		O->SetStringField(TEXT("worldId"), WorldId->GetStringField(TEXT("worldId")));
+		return O;
+	};
+	auto RenderTargetView = [&]() {
+		FSceneViewFamily Family(FSceneViewFamily::ConstructionValues(
+			nullptr, World->Scene, FEngineShowFlags(ESFIM_Game)));
+		for (const auto &Ext : GEngine->ViewExtensions->GatherActiveExtensions(
+				 FSceneViewExtensionContext(World->Scene)))
+			Ext->SetupViewFamily(Family);
+	};
+
+	// Actor-list broadcasts (one per World Partition cell load) only mark visibility dirty; the
+	// next rendered view or poll rebuilds it once.
+	auto *SecondTagged = World->SpawnActor<AStaticMeshActor>();
+	SecondTagged->Tags.Add(FName(TEXT("HideMe")));
+	SecondTagged->GetStaticMeshComponent()->SetStaticMesh(
+		LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+	const int32 RefreshesBefore = UEShedSceneOverridesTest::VisibilityRefreshes;
+	for (int32 I = 0; I < 64; ++I)
+		GEngine->BroadcastLevelActorListChanged();
+	TestEqual(TEXT("Actor-list broadcasts do not rescan the world"),
+			  UEShedSceneOverridesTest::VisibilityRefreshes, RefreshesBefore);
+	RenderTargetView();
+	TestEqual(TEXT("Next rendered view rebuilds dirty visibility once"),
+			  UEShedSceneOverridesTest::VisibilityRefreshes, RefreshesBefore + 1);
+	RenderTargetView();
+	TestEqual(TEXT("Clean visibility is not rebuilt per view"),
+			  UEShedSceneOverridesTest::VisibilityRefreshes, RefreshesBefore + 1);
+	const FJson Polled = FUEShedSceneOverrides::Execute(LeaseReq(TEXT("poll"), TEXT("scene-1")));
+	TestEqual(TEXT("Coalesced refresh picks up the newly loaded tagged actor"),
+			  Polled->GetObjectField(TEXT("applied"))->GetIntegerField(TEXT("hiddenPrimitives")), 2);
+
+	// An invalid replacement fails before teardown: the active lease keeps its state and revision.
+	auto ReplaceWith = [&](int32 Revision, const FJson &ReplacementOverrides) {
+		auto O = LeaseReq(TEXT("replace"), TEXT("scene-1"));
+		O->SetNumberField(TEXT("revision"), Revision);
+		O->SetObjectField(TEXT("overrides"), ReplacementOverrides);
+		return FUEShedSceneOverrides::Execute(O);
+	};
+	auto BadReplaceFlag = MakeObj();
+	BadReplaceFlag->SetObjectField(TEXT("world"), WorldId);
+	BadReplaceFlag->SetArrayField(TEXT("showFlags"), {MakeFlag(TEXT("NotARealShowFlag"), false)});
+	auto BadReplaceCvar = MakeObj();
+	BadReplaceCvar->SetObjectField(TEXT("world"), WorldId);
+	BadReplaceCvar->SetArrayField(TEXT("cvars"),
+								  {MakeCvar(TEXT("ueshed.test.NotARealConsoleVariable"), 1)});
+	auto BadReplaceEditor = MakeObj();
+	BadReplaceEditor->SetObjectField(TEXT("world"), WorldId);
+	BadReplaceEditor->SetBoolField(TEXT("editorPreviews"), true);
+	const TPair<FJson, const TCHAR *> BadReplacements[] = {
+		{BadReplaceFlag, TEXT("unknown_show_flag")},
+		{BadReplaceCvar, TEXT("unknown_cvar")},
+		{BadReplaceEditor, TEXT("editor_capability_unavailable")}};
+	for (const auto &Bad : BadReplacements)
+	{
+		TestEqual(FString::Printf(TEXT("Invalid replacement rejected with %s"), Bad.Value),
+				  ReplaceWith(1, Bad.Key)->GetStringField(TEXT("code")), FString(Bad.Value));
+		const FJson After = FUEShedSceneOverrides::Execute(LeaseReq(TEXT("poll"), TEXT("scene-1")));
+		TestEqual(TEXT("Rejected replacement keeps the lease active"),
+				  After->GetStringField(TEXT("status")), FString(TEXT("active")));
+		TestEqual(TEXT("Rejected replacement keeps the revision"),
+				  After->GetIntegerField(TEXT("revision")), 0);
+		TestEqual(TEXT("Rejected replacement keeps show flags"),
+				  After->GetObjectField(TEXT("applied"))->GetIntegerField(TEXT("showFlags")), 3);
+		TestEqual(TEXT("Rejected replacement keeps visibility"),
+				  After->GetObjectField(TEXT("applied"))->GetIntegerField(TEXT("hiddenPrimitives")),
+				  2);
+		TestFalse(TEXT("Rejected replacement keeps screen messages override"),
+				  GAreScreenMessagesEnabled);
+		TestFalse(TEXT("Rejected replacement keeps ticks suspended"),
+				  TaggedActor->IsActorTickEnabled());
+	}
+	const FJson Replaced = ReplaceWith(1, Overrides);
+	TestEqual(TEXT("Valid replacement after rejections is active"),
+			  Replaced->GetStringField(TEXT("status")), FString(TEXT("active")));
+	TestEqual(TEXT("Valid replacement advances the revision"),
+			  Replaced->GetIntegerField(TEXT("revision")), 1);
+
 	// Second concurrent global-mutating lease must fail with global_conflict.
 	auto ConflictReq = MakeObj();
 	ConflictReq->SetObjectField(TEXT("contract"), SceneContractJson());
@@ -326,6 +410,80 @@ bool FUEShedSceneOverridesLifecycleTest::RunTest(const FString &Parameters)
 			(CloudCvar->GetFlags() & ~ECVF_SetByMask) | ECVF_SetByConstructor));
 		CloudCvar->Set(*InitialCloudVal, ECVF_SetByConstructor);
 	}
+
+	// PSO batching pause is reference counted by the engine. Flushes and leases change it only when
+	// the state differs, and a lease restores only its own change.
+	auto FlushPso = [&](const TCHAR *Mode) {
+		auto Pso = MakeObj(), Flush = MakeObj(), Req = MakeObj();
+		Pso->SetStringField(TEXT("mode"), Mode);
+		Pso->SetNumberField(TEXT("timeLimitMs"), 0);
+		Flush->SetObjectField(TEXT("world"), WorldId);
+		Flush->SetObjectField(TEXT("pso"), Pso);
+		Req->SetObjectField(TEXT("contract"), SceneContractJson());
+		Req->SetStringField(TEXT("action"), TEXT("flush"));
+		Req->SetObjectField(TEXT("flush"), Flush);
+		return FUEShedSceneOverrides::Execute(Req)->GetStringField(TEXT("status"));
+	};
+	auto PsoLease = [&](const TCHAR *LeaseId, const TCHAR *Mode) {
+		auto PsoOverrides = MakeObj();
+		PsoOverrides->SetObjectField(TEXT("world"), WorldId);
+		PsoOverrides->SetStringField(TEXT("psoBatching"), Mode);
+		auto Req = MakeObj();
+		Req->SetObjectField(TEXT("contract"), SceneContractJson());
+		Req->SetStringField(TEXT("action"), TEXT("acquire"));
+		Req->SetStringField(TEXT("leaseId"), LeaseId);
+		Req->SetNumberField(TEXT("leaseMs"), 10000);
+		Req->SetObjectField(TEXT("overrides"), PsoOverrides);
+		return FUEShedSceneOverrides::Execute(Req)->GetStringField(TEXT("status"));
+	};
+	auto ReleasePso = [&](const TCHAR *LeaseId) {
+		return FUEShedSceneOverrides::Execute(LeaseReq(TEXT("release"), LeaseId))
+			->GetStringField(TEXT("status"));
+	};
+	const bool InitiallyPaused = FShaderPipelineCache::IsBatchingPaused();
+	TestEqual(TEXT("PSO resume flush succeeds"), FlushPso(TEXT("resume")), FString(TEXT("flushed")));
+	if (FShaderPipelineCache::IsBatchingPaused())
+		AddInfo(TEXT("The shader pipeline cache is unavailable or held paused by another owner; "
+					 "skipped PSO pause-count checks."));
+	else
+	{
+		FlushPso(TEXT("resume"));
+		TestFalse(TEXT("Repeated resume leaves batching running"),
+				  FShaderPipelineCache::IsBatchingPaused());
+		FlushPso(TEXT("pause"));
+		FlushPso(TEXT("pause"));
+		TestTrue(TEXT("Pause flush pauses batching"), FShaderPipelineCache::IsBatchingPaused());
+		FlushPso(TEXT("resume"));
+		TestFalse(TEXT("Repeated pause flushes do not stack the engine pause count"),
+				  FShaderPipelineCache::IsBatchingPaused());
+
+		TestEqual(TEXT("Paused PSO lease acquired"), PsoLease(TEXT("pso-pause"), TEXT("paused")),
+				  FString(TEXT("active")));
+		TestTrue(TEXT("Lease pauses running batching"), FShaderPipelineCache::IsBatchingPaused());
+		TestEqual(TEXT("Paused PSO lease released"), ReleasePso(TEXT("pso-pause")),
+				  FString(TEXT("released")));
+		TestFalse(TEXT("Release undoes the lease's own pause"),
+				  FShaderPipelineCache::IsBatchingPaused());
+
+		FlushPso(TEXT("pause"));
+		TestEqual(TEXT("Paused PSO lease over an external pause acquired"),
+				  PsoLease(TEXT("pso-external"), TEXT("paused")), FString(TEXT("active")));
+		ReleasePso(TEXT("pso-external"));
+		TestTrue(TEXT("Release preserves a pause the lease did not make"),
+				 FShaderPipelineCache::IsBatchingPaused());
+
+		TestEqual(TEXT("Fast PSO lease acquired"), PsoLease(TEXT("pso-fast"), TEXT("fast")),
+				  FString(TEXT("active")));
+		TestFalse(TEXT("Fast lease resumes paused batching"),
+				  FShaderPipelineCache::IsBatchingPaused());
+		ReleasePso(TEXT("pso-fast"));
+		TestTrue(TEXT("Release re-pauses what the fast lease resumed"),
+				 FShaderPipelineCache::IsBatchingPaused());
+		FlushPso(TEXT("resume"));
+		TestFalse(TEXT("PSO pause count returns to zero"), FShaderPipelineCache::IsBatchingPaused());
+	}
+	if (InitiallyPaused != FShaderPipelineCache::IsBatchingPaused())
+		FlushPso(InitiallyPaused ? TEXT("pause") : TEXT("resume"));
 	return true;
 }
 #endif

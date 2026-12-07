@@ -90,27 +90,53 @@ FUEShedResolvedVisibility UEShedResolveCameraVisibility(UWorld *World, const TSh
     FUEShedResolvedVisibility Result;
     if (!Actors)
         return Result;
-    TSet<AActor *> Hide, Protect;
-    TMap<FGuid, TArray<AActor*>> ByActorGuid;
-    TMap<FString, TArray<AActor*>> ByActorPath;
-    if (World) for (TActorIterator<AActor> It(World); It; ++It) {
-        ByActorGuid.FindOrAdd(It->GetActorGuid()).Add(*It);
-        ByActorPath.FindOrAdd(It->GetPathName()).Add(*It);
-    }
-    for (const TCHAR *Field : {TEXT("hide"), TEXT("protect")})
-    {
-        const TArray<TSharedPtr<FJsonValue>> *Entries = nullptr;
-        if (!World || !Actors->TryGetArrayField(Field, Entries) || Entries->Num() > 256)
+    // Validate both lists before touching the world so an empty request never walks every actor.
+    const TArray<TSharedPtr<FJsonValue>> *Lists[2] = {nullptr, nullptr};
+    const TCHAR *Fields[2] = {TEXT("hide"), TEXT("protect")};
+    for (int32 Index = 0; Index < 2; ++Index)
+        if (!World || !Actors->TryGetArrayField(Fields[Index], Lists[Index]) || Lists[Index]->Num() > 256)
         {
             Result.Valid = false;
             Result.Message = TEXT("Visibility requires hide/protect arrays of at most 256 actors each.");
             return Result;
         }
+    if (Lists[0]->IsEmpty() && Lists[1]->IsEmpty())
+        return Result;
+    // Index only the locator kinds the request uses: a path index calls GetPathName on every actor.
+    bool bNeedsGuid = false, bNeedsPath = false;
+    for (const auto *List : Lists)
+        for (const auto &Value : *List)
+        {
+            const TSharedPtr<FJsonObject> *Entry = nullptr;
+            const TSharedPtr<FJsonObject> *LocatorPtr = nullptr;
+            FString Kind;
+            if (Value && Value->TryGetObject(Entry) && (*Entry)->TryGetObjectField(TEXT("locator"), LocatorPtr) &&
+                (*LocatorPtr)->TryGetStringField(TEXT("kind"), Kind))
+            {
+                bNeedsGuid |= Kind == TEXT("actor_guid");
+                bNeedsPath |= Kind == TEXT("actor_path");
+            }
+        }
+    TSet<AActor *> Hide, Protect;
+    TMap<FGuid, TArray<AActor*>> ByActorGuid;
+    TMap<FString, TArray<AActor*>> ByActorPath;
+    if (bNeedsGuid || bNeedsPath)
+        for (TActorIterator<AActor> It(World); It; ++It)
+        {
+            if (bNeedsGuid)
+                ByActorGuid.FindOrAdd(It->GetActorGuid()).Add(*It);
+            if (bNeedsPath)
+                ByActorPath.FindOrAdd(It->GetPathName()).Add(*It);
+        }
+    for (int32 Index = 0; Index < 2; ++Index)
+    {
+        const TCHAR *Field = Fields[Index];
+        const TArray<TSharedPtr<FJsonValue>> *Entries = Lists[Index];
         for (const auto &Value : *Entries)
         {
             const TSharedPtr<FJsonObject> *Entry = nullptr;
             const TSharedPtr<FJsonObject> *LocatorPtr = nullptr;
-            if (!Value->TryGetObject(Entry) || !(*Entry)->TryGetObjectField(TEXT("locator"), LocatorPtr))
+            if (!Value || !Value->TryGetObject(Entry) || !(*Entry)->TryGetObjectField(TEXT("locator"), LocatorPtr))
             {
                 Result.Valid = false;
                 Result.Message = TEXT("An actor entry requires a locator.");

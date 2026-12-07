@@ -101,7 +101,7 @@ export const PUBLIC_VERSION = versionManifest.version;
 const localProtocolPattern = /(?:workspace|catalog|file|link|portal):/;
 const canonicalRepository = "git+https://github.com/ue-shed/ue-shed.git";
 const effectPeerRange = "^4.0.0";
-const exactUnrealRcVersion = "0.5.3";
+const exactUnrealRcVersion = "0.6.0";
 const exactTrashVersion = "10.1.1";
 const WINDOWS_GNU_TARGET = "x86_64-pc-windows-gnu";
 
@@ -555,7 +555,7 @@ function validateExactPackageGraph(manifests: readonly PackedPackage[]) {
 	requireExactInternalDependency(mapHistory, "@ue-shed/protocol", byName, failures);
 	requireExactInternalDependency(mapHistory, "@ue-shed/unreal-assets", byName, failures);
 	requirePeerDependency(mapHistory, "effect", effectPeerRange, failures);
-	requireExactDependency(mapHistory, "p4client-ts", "0.15.0", failures);
+	requireExactDependency(mapHistory, "p4client-ts", "0.16.0", failures);
 	requireExactInternalDependency(configExplorer, ENGINE_PACKAGE_NAME, byName, failures);
 	requirePeerDependency(configExplorer, "effect", effectPeerRange, failures);
 	requireExactInternalDependency(localization, CONFIG_EXPLORER_PACKAGE_NAME, byName, failures);

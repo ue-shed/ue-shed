@@ -2,6 +2,7 @@
 #include "Containers/Ticker.h"
 #include "DataLayer/DataLayerEditorSubsystem.h"
 #include "Editor.h"
+#include "Engine/Level.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Misc/App.h"
@@ -392,6 +393,8 @@ struct FLease
 	bool Loading = false;
 	int32 CompletedChunks = 0;
 	int32 TotalChunks = 0;
+	// Persistent-level actor count when async loading began; progress reports the growth since.
+	int32 LoadingBaselineActors = 0;
 	TArray<FBox> PendingChunks;
 	FJson Requirements, World, Input, LastReplacement;
 	TWeakObjectPtr<UWorld> WorldPtr;
@@ -468,13 +471,43 @@ bool IsDataLayerBlocked(const FWorldPartitionHandle &Handle, const UDataLayerMan
 	return false;
 }
 
-void LoadShapeBox(FLease &Lease, const FBox &Box)
+// Data Layers this lease explicitly asked to be loaded. Only an actor in one of these is expected
+// to load; an actor held back by any other unloaded layer is intentionally absent.
+TSet<const UDataLayerInstance *> RequestedLoadedLayers(const FLease &Lease)
+{
+	TSet<const UDataLayerInstance *> Requested;
+	for (const auto &L : Lease.Layers)
+		if (L.AppliedLoaded && L.Layer.IsValid())
+			Requested.Add(L.Layer.Get());
+	return Requested;
+}
+
+bool UsesRequestedLayer(const FWorldPartitionHandle &Handle, const UDataLayerManager *Manager,
+						const TSet<const UDataLayerInstance *> &Requested)
+{
+	if (Requested.IsEmpty() || !Handle.IsValid() || !Manager)
+		return false;
+	const FDataLayerInstanceNames &Names = Handle->GetDataLayerInstanceNames();
+	if (Names.IsEmpty())
+		return false;
+	for (const UDataLayerInstance *Instance : Manager->GetDataLayerInstances(Names.ToArray()))
+		if (Instance && Requested.Contains(Instance))
+			return true;
+	return false;
+}
+
+int32 PersistentLevelActorCount(const UWorld *World)
+{
+	return World && World->PersistentLevel ? World->PersistentLevel->Actors.Num() : 0;
+}
+
+void LoadShapeBox(FLease &Lease, const FBox &Box, bool bPersistent)
 {
 	UWorld *World = Lease.WorldPtr.Get();
 	UWorldPartition *WP = World ? World->GetWorldPartition() : nullptr;
 	if (!WP || !Box.IsValid)
 		return;
-	if (Lease.PersistEditorRegion)
+	if (bPersistent)
 	{
 		UWorldPartitionEditorLoaderAdapter *EditorAdapter =
 			WP->CreateEditorLoaderAdapter<FLoaderAdapterShape>(
@@ -524,12 +557,25 @@ void StepAsyncLoads()
 			continue;
 		if (L.CompletedChunks < L.PendingChunks.Num())
 		{
-			LoadShapeBox(L, L.PendingChunks[L.CompletedChunks]);
+			// Chunks are always lease-owned temporaries; a persistent editor region is created once
+			// per requested region when the last chunk completes.
+			LoadShapeBox(L, L.PendingChunks[L.CompletedChunks], false);
 			++L.CompletedChunks;
 			L.Touched = NowSeconds();
 		}
 		if (L.CompletedChunks >= L.PendingChunks.Num())
 		{
+			if (L.PersistEditorRegion)
+			{
+				// Reference the actors through the persistent regions first, then drop the chunk
+				// references, so nothing unloads in between.
+				for (const FBox &Region : L.Regions)
+					LoadShapeBox(L, Region, true);
+				for (auto &Shape : L.ShapeLoaders)
+					if (Shape)
+						Shape->Unload();
+				L.ShapeLoaders.Reset();
+			}
 			L.PendingChunks.Reset();
 			L.Loading = false;
 			L.Touched = NowSeconds();
@@ -553,11 +599,20 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 {
 	FValues Actors, Issues = Lease.Issues, Regions;
 	FSummaryCounts Summary;
-	if (!Lease.Closed)
+	int32 LoadedActorsProgress = 0;
+	if (!Lease.Closed && Lease.Loading)
+	{
+		// Async loading is polled often. Report chunk progress only; the descriptor, Data Layer
+		// and registration verification runs once, after the last chunk.
+		LoadedActorsProgress = FMath::Max(
+			0, PersistentLevelActorCount(Lease.WorldPtr.Get()) - Lease.LoadingBaselineActors);
+	}
+	else if (!Lease.Closed)
 	{
 		UWorld *World = Lease.WorldPtr.Get();
 		const UDataLayerManager *LayerManager =
 			World ? UDataLayerManager::GetDataLayerManager(World) : nullptr;
+		const TSet<const UDataLayerInstance *> RequestedLayers = RequestedLoadedLayers(Lease);
 		if (Lease.SpatialMode && Lease.SummaryDetail)
 		{
 			if (auto *WP = World ? World->GetWorldPartition() : nullptr)
@@ -586,7 +641,7 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 						++Summary.Loaded;
 						if (Loaded->HasActorRegisteredAllComponents())
 							++Summary.Registered;
-						else if (!Lease.Loading)
+						else
 							Issue(Issues, TEXT("actor_unregistered"),
 								  Handle->GetGuid().ToString(EGuidFormats::DigitsWithHyphensLower),
 								  TEXT("Actor components are not registered."));
@@ -597,7 +652,12 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 						const bool BlockedByLayer = IsDataLayerBlocked(Handle, LayerManager);
 						if (BlockedByLayer)
 							++Summary.DataLayerBlocked;
-						if (!Lease.Loading && !Planned)
+						// An area request does not ask for actors held back by unrequested
+						// Data Layers; only a layer the lease asked to load makes them required.
+						const bool Required =
+							!BlockedByLayer ||
+							UsesRequestedLayer(Handle, LayerManager, RequestedLayers);
+						if (Required && !Planned)
 							Issue(Issues, TEXT("actor_unloaded"),
 								  Handle.IsValid()
 									  ? Handle->GetGuid().ToString(
@@ -647,11 +707,17 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 					if (Loaded->HasActorRegisteredAllComponents())
 						++Summary.Registered;
 				}
-				else
+				bool Required = true;
+				if (!Loaded)
 				{
 					++Summary.Unloaded;
 					if (IsDataLayerBlocked(A.Handle, LayerManager))
+					{
 						++Summary.DataLayerBlocked;
+						// Spatial selections are areas: see the summary branch above.
+						Required = !Lease.SpatialMode ||
+								   UsesRequestedLayer(A.Handle, LayerManager, RequestedLayers);
+					}
 				}
 				if (!Lease.SummaryDetail)
 				{
@@ -681,17 +747,17 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 					O->SetBoolField(TEXT("dependency"), A.Dependency);
 					Actors.Add(MakeShared<FJsonValueObject>(O));
 				}
-				if (!Lease.Loading)
+				if (!Loaded)
 				{
-					if (!Loaded)
+					if (Required)
 						Issue(Issues, TEXT("actor_unloaded"), A.Guid(),
 							  A.Handle.IsValid() && !A.Handle->GetUnloadedReason().IsEmpty()
 								  ? A.Handle->GetUnloadedReason().ToString()
 								  : TEXT("The requested actor is not loaded."));
-					else if (!Loaded->HasActorRegisteredAllComponents())
-						Issue(Issues, TEXT("actor_unregistered"), A.Guid(),
-							  TEXT("Actor components are not registered."));
 				}
+				else if (!Loaded->HasActorRegisteredAllComponents())
+					Issue(Issues, TEXT("actor_unregistered"), A.Guid(),
+						  TEXT("Actor components are not registered."));
 			}
 		}
 		for (const auto &L : Lease.Layers)
@@ -724,7 +790,8 @@ FJson Snapshot(FLease &Lease, bool Planned = false)
 			auto P = Obj();
 			P->SetNumberField(TEXT("completedChunks"), Lease.CompletedChunks);
 			P->SetNumberField(TEXT("totalChunks"), Lease.TotalChunks);
-			P->SetNumberField(TEXT("loadedActors"), Summary.Loaded);
+			P->SetNumberField(TEXT("loadedActors"),
+							  Lease.Loading ? LoadedActorsProgress : Summary.Loaded);
 			O->SetObjectField(TEXT("progress"), P);
 		}
 	}
@@ -1045,13 +1112,14 @@ void Load(FLease &Lease)
 			Lease.CompletedChunks = 0;
 			Lease.TotalChunks = Lease.PendingChunks.Num();
 			Lease.Loading = Lease.TotalChunks > 0;
+			Lease.LoadingBaselineActors = PersistentLevelActorCount(Lease.WorldPtr.Get());
 			return;
 		}
 		Lease.CompletedChunks = 0;
 		Lease.TotalChunks = 0;
 		Lease.Loading = false;
 		for (const FBox &Box : Lease.Regions)
-			LoadShapeBox(Lease, Box);
+			LoadShapeBox(Lease, Box, Lease.PersistEditorRegion);
 		return;
 	}
 	TArray<FWorldPartitionHandle> Handles;
@@ -1231,6 +1299,7 @@ TSharedPtr<FJsonObject> FUEShedWorldPreparation::Execute(const FJson &Request)
 			L.PendingChunks = MoveTemp(Next.PendingChunks);
 			L.CompletedChunks = Next.CompletedChunks;
 			L.TotalChunks = Next.TotalChunks;
+			L.LoadingBaselineActors = Next.LoadingBaselineActors;
 			L.Loading = Next.Loading;
 			L.AsyncExecution = Next.AsyncExecution;
 			L.Actors = MoveTemp(Next.Actors);

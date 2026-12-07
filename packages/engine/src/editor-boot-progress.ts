@@ -47,12 +47,15 @@ export function editorBootPhaseOf(line: string): EditorBootPhase | undefined {
 	return phasePatterns.find(([, pattern]) => pattern.test(line))?.[0];
 }
 
-const maximumReadBytes = 4 * 1024 * 1024;
+/** The most recent log tail inspected when attaching to a log that already holds more. */
+const attachWindowBytes = 4 * 1024 * 1024;
+/** The most one read catches up on, so a burst of output reaches the latest lines quickly. */
+const maximumReadBytes = 4 * attachWindowBytes;
 
 /**
- * Reads what was appended to a log since `offset`, as whole lines. A partial last line is kept
- * for the next read; a file that shrank (a new log) is read from the start. A missing or
- * unreadable file reads as nothing.
+ * Reads whole lines appended since `offset`, keeping a partial last line; a shrunk file is read
+ * from the start. A log over 4 MiB at attach starts at its last 4 MiB's first whole line; later
+ * reads catch up on at most 16 MiB. A missing or unreadable file reads as nothing.
  */
 export const readAppendedLogLines = Effect.fn("EditorBootProgress.readAppendedLogLines")(function* (
 	path: string,
@@ -66,12 +69,16 @@ export const readAppendedLogLines = Effect.fn("EditorBootProgress.readAppendedLo
 				state.offset = 0;
 				state.pending = Buffer.alloc(0);
 			}
+			// Start one byte early so a window that begins on a line boundary keeps that line.
+			const skipToLine = state.offset === 0 && size > attachWindowBytes;
+			if (skipToLine) state.offset = size - attachWindowBytes - 1;
 			const length = Math.min(size - state.offset, maximumReadBytes);
 			if (length <= 0) return Buffer.alloc(0);
 			const buffer = Buffer.alloc(length);
 			const { bytesRead } = await file.read(buffer, 0, length, state.offset);
 			state.offset += bytesRead;
-			return buffer.subarray(0, bytesRead);
+			const read = buffer.subarray(0, bytesRead);
+			return skipToLine ? read.subarray(read.indexOf(0x0a) + 1) : read;
 		} finally {
 			await file.close();
 		}

@@ -87,17 +87,20 @@ function harness(
 	capabilities: ReadonlyArray<string> = ["world.preparation.v1", "world.preparation.spatial.v1"]
 ) {
 	const calls: WorldRequest[] = [];
+	const negotiation = { calls: 0, capabilities };
 	let revision = 0;
 	const client: RemoteControlClientApi = {
 		request: (call) =>
 			Effect.gen(function* () {
-				if (call.functionName === "GetCapabilityManifest")
+				if (call.functionName === "GetCapabilityManifest") {
+					negotiation.calls += 1;
 					return {
 						schemaVersion: 1,
 						producerKind: "unreal_editor",
-						capabilities,
+						capabilities: negotiation.capabilities,
 						worldPreparationObjectPath: "/Script/Test"
 					};
+				}
 				const request = yield* decodeWorldRequestJson(call.parameters.RequestJson).pipe(
 					Effect.orDie
 				);
@@ -123,7 +126,7 @@ function harness(
 				).pipe(Effect.orDie);
 			})
 	};
-	return { api: makeWorldPreparation(client, "http://fixture"), calls };
+	return { api: makeWorldPreparation(client, "http://fixture"), calls, negotiation };
 }
 const connectionLost = new RemoteControlClientError({
 	code: "transport_failed",
@@ -967,5 +970,142 @@ it.effect("polls chunked async spatial loading until ready and reports progress"
 		expect(firstCall?.action).toBe("acquire");
 		if (firstCall && "execution" in firstCall) expect(firstCall.execution).toBe("async");
 		expect(h.calls.at(-1)?.action).toBe("release");
+	})
+);
+
+it.effect("negotiates the capability manifest once across a lease's requests", () =>
+	Effect.gen(function* () {
+		let polls = 0;
+		const h = harness((request) => {
+			if (request.action === "acquire") return Effect.succeed(evidence("loading"));
+			if (request.action === "poll" && ++polls === 1)
+				return Effect.succeed(evidence("loading"));
+			return undefined;
+		});
+		yield* h.api.describe;
+		const fiber = yield* Effect.scoped(
+			Effect.gen(function* () {
+				const lease = yield* h.api.acquire(requirements, {
+					leaseId: id,
+					execution: "async",
+					pollInterval: "100 millis"
+				});
+				yield* lease.inspect;
+				return yield* lease.replace(requirements.targets);
+			})
+		).pipe(Effect.forkChild);
+		yield* TestClock.adjust("100 millis");
+		yield* TestClock.adjust("100 millis");
+		expect((yield* Fiber.join(fiber)).revision).toBe(1);
+		expect(h.calls.map((request) => request.action)).toEqual([
+			"describe",
+			"acquire",
+			"poll",
+			"poll",
+			"poll",
+			"replace",
+			"release"
+		]);
+		expect(h.negotiation.calls).toBe(1);
+	})
+);
+
+it.effect("renegotiates the capability manifest after a failed editor call", () =>
+	Effect.gen(function* () {
+		let failNext = false;
+		const h = harness((request) => {
+			if (request.action !== "describe" || !failNext) return undefined;
+			failNext = false;
+			return Effect.fail(connectionLost);
+		});
+		yield* h.api.describe;
+		yield* h.api.describe;
+		expect(h.negotiation.calls).toBe(1);
+		failNext = true;
+		expect((yield* Effect.flip(h.api.describe)).code).toBe("connection_failed");
+		yield* h.api.describe;
+		expect(h.negotiation.calls).toBe(2);
+		yield* h.api.describe;
+		expect(h.negotiation.calls).toBe(2);
+	})
+);
+
+it.effect("renegotiates a cached manifest once before reporting a missing capability", () =>
+	Effect.gen(function* () {
+		const h = harness(() => undefined, ["world.preparation.v1"]);
+		yield* h.api.describe;
+		const missing = yield* Effect.flip(h.api.describeDetailed);
+		expect(missing.code).toBe("capability_unavailable");
+		expect(h.negotiation.calls).toBe(2);
+		h.negotiation.capabilities = ["world.preparation.v1", "world.preparation.spatial.v1"];
+		expect((yield* h.api.describeDetailed).status).toBe("described");
+		expect(h.negotiation.calls).toBe(3);
+		yield* h.api.describeDetailed;
+		expect(h.negotiation.calls).toBe(3);
+	})
+);
+
+it.effect("fails stalled async loading as blocked and releases the lease after loadTimeout", () =>
+	Effect.gen(function* () {
+		const stalled = {
+			...evidence("loading"),
+			progress: { completedChunks: 1, totalChunks: 4, loadedActors: 30 }
+		};
+		const h = harness((request) =>
+			request.action === "acquire" || request.action === "poll"
+				? Effect.succeed(stalled)
+				: undefined
+		);
+		const fiber = yield* Effect.scoped(
+			h.api.acquire(requirements, {
+				leaseId: id,
+				execution: "async",
+				pollInterval: "100 millis",
+				loadTimeout: "1 second"
+			})
+		).pipe(Effect.flip, Effect.forkChild);
+		for (let step = 0; step < 12; step += 1) yield* TestClock.adjust("100 millis");
+		const error = yield* Fiber.join(fiber);
+		expect(error.code).toBe("preparation_blocked");
+		expect(error.operation).toBe("prepare");
+		expect(error.snapshot?.status).toBe("loading");
+		expect(error.snapshot?.progress).toEqual(stalled.progress);
+		const actions = h.calls.map((request) => request.action);
+		expect(actions.filter((action) => action === "poll")).toHaveLength(10);
+		expect(actions.at(-1)).toBe("release");
+	})
+);
+
+it.effect("keeps the accepted revision when a replacement load times out", () =>
+	Effect.gen(function* () {
+		let stall = false;
+		const stalling = harness((request) => {
+			if (request.action === "replace") stall = true;
+			if (stall && (request.action === "replace" || request.action === "poll"))
+				return Effect.succeed(evidence("loading", 1));
+			return undefined;
+		});
+		const fiber = yield* Effect.scoped(
+			Effect.gen(function* () {
+				const lease = yield* stalling.api.acquire(requirements, {
+					leaseId: id,
+					execution: "async",
+					pollInterval: "100 millis"
+				});
+				const error = yield* Effect.flip(
+					lease.replace(requirements.targets, {
+						execution: "async",
+						loadTimeout: "500 millis"
+					})
+				);
+				const current = yield* lease.inspect;
+				return { error, current };
+			})
+		).pipe(Effect.forkChild);
+		for (let step = 0; step < 8; step += 1) yield* TestClock.adjust("100 millis");
+		const { error, current } = yield* Fiber.join(fiber);
+		expect(error.code).toBe("preparation_blocked");
+		expect(current.revision).toBe(1);
+		expect(stalling.calls.at(-1)?.action).toBe("release");
 	})
 );

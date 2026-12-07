@@ -19,8 +19,12 @@
 #include "GameFramework/GameUserSettings.h"
 #include "HAL/IConsoleManager.h"
 #include "Misc/App.h"
+#include "Misc/CoreDelegates.h"
 #include "Misc/EngineVersion.h"
 #include "RHI.h"
+#include "Runtime/Launch/Resources/Version.h"
+#include "RenderCommandFence.h"
+#include "RenderingThread.h"
 #include "Scalability.h"
 #include "SceneView.h"
 #include "SceneViewExtension.h"
@@ -29,6 +33,7 @@
 #include "Serialization/JsonWriter.h"
 #include "ShaderPipelineCache.h"
 #include "ShowFlags.h"
+#include "TickableObjectRenderThread.h"
 #include "UEShedSceneLibrary.h"
 #include "UEShedSceneOverridesTest.h"
 
@@ -37,6 +42,7 @@ namespace UEShedSceneOverridesTest
 {
 TFunction<double()> Clock;
 TFunction<UWorld *()> OverrideTargetWorld;
+int32 VisibilityRefreshes = 0;
 } // namespace UEShedSceneOverridesTest
 #endif
 
@@ -346,6 +352,45 @@ FJson ReadReadinessJson()
 	return O;
 }
 
+// The engine exposes no getter for the current batch mode, so restoration returns to the mode the
+// cache starts in (r.ShaderPipelineCache.StartupMode: 2 = background, otherwise fast).
+FShaderPipelineCache::BatchMode StartupPsoBatchMode()
+{
+	const IConsoleVariable *Startup =
+		IConsoleManager::Get().FindConsoleVariable(TEXT("r.ShaderPipelineCache.StartupMode"));
+	return Startup && Startup->GetInt() == 2 ? FShaderPipelineCache::BatchMode::Background
+											 : FShaderPipelineCache::BatchMode::Fast;
+}
+
+// Pause and resume are reference counted. Only change the state when it differs, so repeated
+// requests never stack pauses or drive the count past another owner's pause.
+bool PausePsoBatchingIfRunning()
+{
+	if (FShaderPipelineCache::IsBatchingPaused())
+		return false;
+	FShaderPipelineCache::PauseBatching();
+	return true;
+}
+bool ResumePsoBatchingIfPaused()
+{
+	if (!FShaderPipelineCache::IsBatchingPaused())
+		return false;
+	FShaderPipelineCache::ResumeBatching();
+	return true;
+}
+
+// FShaderPipelineCache advances precompiles from its render-thread Tick. Enqueue one tick of the
+// render-thread tickables and wait for it, so a game-thread drain loop makes progress even when the
+// render thread is otherwise idle. TickRenderingTickables keeps its own rate limit.
+void PumpRenderThreadTickables()
+{
+	ENQUEUE_RENDER_COMMAND(UEShedScenePsoDrainTick)
+	([](FRHICommandListImmediate &RHICmdList) { TickRenderingTickables(RHICmdList); });
+	FRenderCommandFence Fence;
+	Fence.BeginFence();
+	Fence.Wait();
+}
+
 FJson ReadContributorsJson(UWorld *World)
 {
 	int32 Directional = 0, SkyLights = 0, RealTimeSkyLights = 0, SkyAtmospheres = 0, Clouds = 0,
@@ -406,6 +451,96 @@ struct FVisibilityRule
 	FName Tag;
 };
 
+struct FIndexedClassRule
+{
+	FString Path;
+	TWeakObjectPtr<UClass> Class;
+};
+
+// Rules indexed once when applied, so matching an actor costs set lookups instead of a string
+// comparison per rule (and per superclass for class rules).
+struct FVisibilityRuleSet
+{
+	TSet<FGuid> Guids;
+	TSet<FString> Paths;
+	TSet<FName> Tags;
+	TArray<FIndexedClassRule> Classes;
+
+	bool IsEmpty() const
+	{
+		return Guids.IsEmpty() && Paths.IsEmpty() && Tags.IsEmpty() && Classes.IsEmpty();
+	}
+	void Reset()
+	{
+		Guids.Reset();
+		Paths.Reset();
+		Tags.Reset();
+		Classes.Reset();
+	}
+	void Index(const TArray<FVisibilityRule> &Rules)
+	{
+		Reset();
+		for (const FVisibilityRule &Rule : Rules)
+		{
+			switch (Rule.Kind)
+			{
+			case EVisibilityRuleKind::ActorGuid:
+				Guids.Add(Rule.Guid);
+				break;
+			case EVisibilityRuleKind::ActorPath:
+				Paths.Add(Rule.Value);
+				break;
+			case EVisibilityRuleKind::ClassPath:
+				if (!Classes.ContainsByPredicate(
+						[&](const FIndexedClassRule &C) { return C.Path == Rule.Value; }))
+					Classes.Add({Rule.Value, nullptr});
+				break;
+			case EVisibilityRuleKind::ActorTag:
+				Tags.Add(Rule.Tag);
+				break;
+			}
+		}
+		ResolveClasses();
+	}
+	// Classes not loaded yet (or reinstanced since) keep their path and resolve on a later refresh.
+	void ResolveClasses()
+	{
+		for (FIndexedClassRule &Rule : Classes)
+			if (!Rule.Class.IsValid())
+				Rule.Class = FindObject<UClass>(nullptr, *Rule.Path);
+	}
+	bool Matches(const AActor *Actor) const
+	{
+		if (!Actor)
+			return false;
+		if (!Guids.IsEmpty())
+		{
+			const FGuid ActorGuid = Actor->GetActorGuid();
+			if (ActorGuid.IsValid() && Guids.Contains(ActorGuid))
+				return true;
+		}
+		if (!Tags.IsEmpty())
+			for (const FName &Tag : Actor->Tags)
+				if (Tags.Contains(Tag))
+					return true;
+		for (const FIndexedClassRule &Rule : Classes)
+		{
+			if (const UClass *Class = Rule.Class.Get())
+			{
+				if (Actor->IsA(Class))
+					return true;
+			}
+			else
+				for (const UClass *C = Actor->GetClass(); C; C = C->GetSuperClass())
+					if (C->GetPathName() == Rule.Path)
+						return true;
+		}
+		return !Paths.IsEmpty() && Paths.Contains(Actor->GetPathName());
+	}
+};
+
+void RefreshDirtyVisibility(const FString &LeaseId);
+
 struct FPostProcessState
 {
 	TOptional<float> FixedEV100;
@@ -465,9 +600,13 @@ class FUEShedSceneViewExtension final : public FWorldSceneViewExtension
 	TOptional<float> LodDistanceFactor;
 	FString TimeMode = TEXT("live");
 	FGameTime FrozenTime;
+	FString LeaseId;
 
 	virtual void SetupViewFamily(FSceneViewFamily &InViewFamily) override
 	{
+		// Actor-list changes only mark visibility dirty; the next rendered view rebuilds it once.
+		if (bHasVisibility && IsInGameThread())
+			RefreshDirtyVisibility(LeaseId);
 		for (const auto &Flag : ShowFlags)
 			InViewFamily.EngineShowFlags.SetSingleFlag(Flag.Key, Flag.Value);
 		if (TimeMode == TEXT("freeze_materials") || TimeMode == TEXT("freeze_materials_and_ticks") ||
@@ -549,12 +688,16 @@ class FUEShedSceneViewExtension final : public FWorldSceneViewExtension
 			{
 				if (!InView.ShowOnlyPrimitives.IsSet())
 					InView.ShowOnlyPrimitives.Emplace();
+				InView.ShowOnlyPrimitives->Reserve(InView.ShowOnlyPrimitives->Num() +
+												   VisibilityComponents.Num());
 				for (const auto &Comp : VisibilityComponents)
 					if (Comp.IsValid())
 						InView.ShowOnlyPrimitives->Add(Comp->GetPrimitiveSceneId());
 			}
 			else
 			{
+				InView.HiddenPrimitives.Reserve(InView.HiddenPrimitives.Num() +
+												VisibilityComponents.Num());
 				for (const auto &Comp : VisibilityComponents)
 					if (Comp.IsValid())
 						InView.HiddenPrimitives.Add(Comp->GetPrimitiveSceneId());
@@ -578,8 +721,9 @@ struct FSceneLease
 	TSharedPtr<FUEShedSceneViewExtension, ESPMode::ThreadSafe> ViewExt;
 	bool bHasVisibility = false;
 	bool bShowOnly = false;
-	TArray<FVisibilityRule> VisibilityRules;
-	TArray<FVisibilityRule> ProtectRules;
+	bool bVisibilityDirty = false;
+	FVisibilityRuleSet VisibilityRules;
+	FVisibilityRuleSet ProtectRules;
 
 	FString TimeMode = TEXT("live");
 	TArray<TWeakObjectPtr<AActor>> SuspendedActors;
@@ -602,7 +746,10 @@ struct FSceneLease
 	TArray<FSavedCvar> Cvars;
 
 	bool bOwnsPsoBatching = false;
-	bool bOrigPsoPaused = false;
+	// FShaderPipelineCache pauses by reference count. Record exactly what this lease changed (+1
+	// paused an unpaused cache, -1 resumed a paused one) so restoration applies only the inverse.
+	int32 PsoPausedDelta = 0;
+	bool bPsoBatchModeChanged = false;
 	FString AppliedPsoBatching;
 
 	bool bOwnsEditorPreviews = false;
@@ -616,69 +763,61 @@ TMap<FString, TSharedPtr<FSceneLease>> Leases;
 FTSTicker::FDelegateHandle TickHandle;
 FDelegateHandle WorldCleanupHandle;
 FDelegateHandle ActorListChangedHandle;
+FDelegateHandle ActorAddedHandle;
+FDelegateHandle ActorDeletedHandle;
 
-bool MatchesAnyRule(const AActor *Actor, const TArray<FVisibilityRule> &Rules)
+// Mark visibility stale for leases on World (or every world when null). The rebuild happens once,
+// later: on the next sweep, poll or rendered view.
+void MarkVisibilityDirty(const UWorld *World)
 {
-	if (!Actor || Rules.IsEmpty())
-		return false;
-	const FGuid ActorGuid = Actor->GetActorGuid();
-	const FString ActorPath = Actor->GetPathName();
-	const UClass *ActorClass = Actor->GetClass();
-	for (const FVisibilityRule &Rule : Rules)
-	{
-		switch (Rule.Kind)
-		{
-		case EVisibilityRuleKind::ActorGuid:
-			if (ActorGuid.IsValid() && ActorGuid == Rule.Guid)
-				return true;
-			break;
-		case EVisibilityRuleKind::ActorPath:
-			if (ActorPath == Rule.Value)
-				return true;
-			break;
-		case EVisibilityRuleKind::ClassPath:
-			for (const UClass *C = ActorClass; C; C = C->GetSuperClass())
-				if (C->GetPathName() == Rule.Value)
-					return true;
-			break;
-		case EVisibilityRuleKind::ActorTag:
-			if (Actor->Tags.Contains(Rule.Tag))
-				return true;
-			break;
-		}
-	}
-	return false;
+	for (auto &Pair : Leases)
+		if (!Pair.Value->Closed && Pair.Value->bHasVisibility &&
+			(!World || Pair.Value->WorldPtr.Get() == World))
+			Pair.Value->bVisibilityDirty = true;
 }
 
 void RefreshLeaseVisibility(FSceneLease &Lease)
 {
+	Lease.bVisibilityDirty = false;
 	if (!Lease.ViewExt)
 		return;
 	Lease.ViewExt->bHasVisibility = Lease.bHasVisibility;
 	Lease.ViewExt->bShowOnly = Lease.bShowOnly;
 	Lease.ViewExt->VisibilityComponents.Reset();
 	UWorld *World = Lease.WorldPtr.Get();
-	if (!Lease.bHasVisibility || !World)
+	if (!Lease.bHasVisibility || !World || Lease.VisibilityRules.IsEmpty())
 		return;
+#if WITH_DEV_AUTOMATION_TESTS
+	++UEShedSceneOverridesTest::VisibilityRefreshes;
+#endif
+	Lease.VisibilityRules.ResolveClasses();
+	Lease.ProtectRules.ResolveClasses();
+	const bool bHasProtect = !Lease.ProtectRules.IsEmpty();
+	TSet<UPrimitiveComponent *> Seen;
 	for (TActorIterator<AActor> It(World); It; ++It)
 	{
 		AActor *Actor = *It;
 		if (!Actor || Actor->HasAnyFlags(RF_Transient))
 			continue;
-		if (!MatchesAnyRule(Actor, Lease.VisibilityRules))
+		if (!Lease.VisibilityRules.Matches(Actor))
 			continue;
-		if (MatchesAnyRule(Actor, Lease.ProtectRules))
+		if (bHasProtect && Lease.ProtectRules.Matches(Actor))
 			continue;
 		TArray<AActor *> Family{Actor};
 		Actor->GetAllChildActors(Family, true);
 		for (AActor *Member : Family)
 		{
-			if (!Member || MatchesAnyRule(Member, Lease.ProtectRules))
+			if (!Member || (bHasProtect && Lease.ProtectRules.Matches(Member)))
 				continue;
 			TInlineComponentArray<UPrimitiveComponent *> Components(Member);
 			for (UPrimitiveComponent *Comp : Components)
+			{
+				bool bAlreadySeen = false;
 				if (Comp)
-					Lease.ViewExt->VisibilityComponents.AddUnique(Comp);
+					Seen.Add(Comp, &bAlreadySeen);
+				if (Comp && !bAlreadySeen)
+					Lease.ViewExt->VisibilityComponents.Add(Comp);
+			}
 		}
 	}
 }
@@ -819,11 +958,18 @@ bool RestoreLeaseState(FSceneLease &Lease, bool bWorldCleaningUp)
 
 	if (Lease.bOwnsPsoBatching)
 	{
-		if (Lease.bOrigPsoPaused)
-			FShaderPipelineCache::PauseBatching();
-		else
+		// Apply only the inverse of this lease's own change. If something else already undid it
+		// (for example a flush resumed the cache this lease paused), do nothing rather than
+		// releasing another owner's pause.
+		if (Lease.PsoPausedDelta > 0 && FShaderPipelineCache::IsBatchingPaused())
 			FShaderPipelineCache::ResumeBatching();
+		else if (Lease.PsoPausedDelta < 0)
+			FShaderPipelineCache::PauseBatching();
+		if (Lease.bPsoBatchModeChanged)
+			FShaderPipelineCache::SetBatchMode(StartupPsoBatchMode());
 		Lease.bOwnsPsoBatching = false;
+		Lease.PsoPausedDelta = 0;
+		Lease.bPsoBatchModeChanged = false;
 		Lease.AppliedPsoBatching.Empty();
 	}
 
@@ -854,6 +1000,16 @@ bool RestoreLeaseState(FSceneLease &Lease, bool bWorldCleaningUp)
 	Lease.ProtectRules.Reset();
 	Lease.TimeMode = TEXT("live");
 	return bClean;
+}
+
+void RefreshDirtyVisibility(const FString &LeaseId)
+{
+	if (const TSharedPtr<FSceneLease> *Found = Leases.Find(LeaseId))
+	{
+		FSceneLease &Lease = **Found;
+		if (!Lease.Closed && Lease.bHasVisibility && Lease.bVisibilityDirty)
+			RefreshLeaseVisibility(Lease);
+	}
 }
 
 bool CloseLease(FSceneLease &Lease, bool bWorldCleaningUp = false)
@@ -1231,14 +1387,21 @@ FString CvarValueToString(const TSharedPtr<FJsonValue> &Val)
 	return FString::SanitizeFloat(N);
 }
 
-FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
+struct FValidatedOverrides
 {
-	UWorld *World = Lease.WorldPtr.Get();
+	TArray<TPair<uint32, bool>> Flags;
+	TArray<TPair<FString, TPair<IConsoleVariable *, FString>>> Cvars;
+};
+
+// Read-only preflight: global ownership, show flags, CVars, world type and editor capabilities.
+// Runs before any state is touched so a rejected replacement leaves the active lease intact.
+FJson ValidateOverridesForWorld(UWorld *World, const FSceneLease &Lease, const FJson &Spec,
+								FValidatedOverrides &Out)
+{
 	if (!World)
 		return Fail(TEXT("world_changed"), TEXT("Target world is no longer valid."));
 
-	const bool NeedsGlobal = SpecNeedsGlobalOwnership(Spec);
-	if (NeedsGlobal)
+	if (SpecNeedsGlobalOwnership(Spec))
 	{
 		for (const auto &Pair : Leases)
 			if (!Pair.Value->Closed && Pair.Value->Id != Lease.Id && Pair.Value->OwnsGlobal)
@@ -1248,8 +1411,7 @@ FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
 						 "before acquiring conflicting global state."));
 	}
 
-	// Validate all show flags, CVars, world-type and editor-capability preconditions BEFORE mutating.
-	TArray<TPair<uint32, bool>> ValidatedFlags;
+	TArray<TPair<uint32, bool>> &ValidatedFlags = Out.Flags;
 	if (Spec->HasField(TEXT("showFlags")))
 	{
 		for (const auto &V : Spec->GetArrayField(TEXT("showFlags")))
@@ -1266,7 +1428,7 @@ FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
 		}
 	}
 
-	TArray<TPair<FString, TPair<IConsoleVariable *, FString>>> ValidatedCvars;
+	TArray<TPair<FString, TPair<IConsoleVariable *, FString>>> &ValidatedCvars = Out.Cvars;
 	if (Spec->HasField(TEXT("cvars")))
 	{
 		TSet<FString> SeenNames;
@@ -1313,11 +1475,22 @@ FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
 			return Fail(TEXT("editor_capability_unavailable"),
 						TEXT("editorViewport requires UEShedSceneEditor and an editor world."));
 	}
+	return nullptr;
+}
+
+FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
+{
+	UWorld *World = Lease.WorldPtr.Get();
+	FValidatedOverrides Validated;
+	if (auto Err = ValidateOverridesForWorld(World, Lease, Spec, Validated))
+		return Err;
+	TArray<TPair<FString, TPair<IConsoleVariable *, FString>>> &ValidatedCvars = Validated.Cvars;
 
 	// Build view extension state.
-	Lease.OwnsGlobal = NeedsGlobal;
+	Lease.OwnsGlobal = SpecNeedsGlobalOwnership(Spec);
 	auto Ext = FSceneViewExtensions::NewExtension<FUEShedSceneViewExtension>(World);
-	Ext->ShowFlags = MoveTemp(ValidatedFlags);
+	Ext->ShowFlags = MoveTemp(Validated.Flags);
+	Ext->LeaseId = Lease.Id;
 
 	if (Spec->HasField(TEXT("postProcess")))
 	{
@@ -1378,11 +1551,12 @@ FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
 		auto Vis = Child(Spec, TEXT("visibility"));
 		Lease.bHasVisibility = true;
 		Lease.bShowOnly = Str(Vis, TEXT("mode")) == TEXT("show_only");
-		Lease.VisibilityRules.Reset();
-		Lease.ProtectRules.Reset();
-		ParseVisibilityRules(Vis->GetArrayField(TEXT("rules")), Lease.VisibilityRules);
+		TArray<FVisibilityRule> Rules, Protect;
+		ParseVisibilityRules(Vis->GetArrayField(TEXT("rules")), Rules);
 		if (Vis->HasField(TEXT("protect")))
-			ParseVisibilityRules(Vis->GetArrayField(TEXT("protect")), Lease.ProtectRules);
+			ParseVisibilityRules(Vis->GetArrayField(TEXT("protect")), Protect);
+		Lease.VisibilityRules.Index(Rules);
+		Lease.ProtectRules.Index(Protect);
 		RefreshLeaseVisibility(Lease);
 	}
 
@@ -1527,14 +1701,17 @@ FJson ApplyOverrides(FSceneLease &Lease, const FJson &Spec)
 	if (Spec->HasField(TEXT("psoBatching")) && Str(Spec, TEXT("psoBatching")) != TEXT("unchanged"))
 	{
 		const FString Mode = Str(Spec, TEXT("psoBatching"));
-		Lease.bOrigPsoPaused = FShaderPipelineCache::IsBatchingPaused();
+		Lease.PsoPausedDelta = 0;
+		Lease.bPsoBatchModeChanged = false;
 		if (Mode == TEXT("fast"))
 		{
 			FShaderPipelineCache::SetBatchMode(FShaderPipelineCache::BatchMode::Fast);
-			FShaderPipelineCache::ResumeBatching();
+			Lease.bPsoBatchModeChanged = true;
+			if (ResumePsoBatchingIfPaused())
+				Lease.PsoPausedDelta = -1;
 		}
-		else if (Mode == TEXT("paused"))
-			FShaderPipelineCache::PauseBatching();
+		else if (Mode == TEXT("paused") && PausePsoBatchingIfRunning())
+			Lease.PsoPausedDelta = 1;
 		Lease.AppliedPsoBatching = Mode;
 		Lease.bOwnsPsoBatching = true;
 	}
@@ -1619,6 +1796,10 @@ void Sweep()
 		auto &L = *It.Value();
 		if (!L.Closed && (Now - L.Touched > L.LeaseSeconds || !L.WorldPtr.IsValid()))
 			CloseLease(L, !L.WorldPtr.IsValid());
+		// Coalesce actor-list changes (for example a burst of World Partition cell loads) into
+		// at most one rule scan per sweep.
+		if (!L.Closed && L.bHasVisibility && L.bVisibilityDirty)
+			RefreshLeaseVisibility(L);
 		if (L.Closed && Now - L.ClosedAt > RetentionSeconds)
 			It.RemoveCurrent();
 	}
@@ -1815,23 +1996,26 @@ TSharedPtr<FJsonObject> FUEShedSceneOverrides::Execute(const FJson &Request)
 				(P->HasField(TEXT("timeLimitMs")) ? P->GetIntegerField(TEXT("timeLimitMs")) : 30000) /
 				1000.0;
 			if (Mode == TEXT("pause"))
-				FShaderPipelineCache::PauseBatching();
+				PausePsoBatchingIfRunning();
 			else if (Mode == TEXT("resume"))
-				FShaderPipelineCache::ResumeBatching();
+				ResumePsoBatchingIfPaused();
 			else
 			{
 				FShaderPipelineCache::SetBatchMode(FShaderPipelineCache::BatchMode::Fast);
-				FShaderPipelineCache::ResumeBatching();
+				ResumePsoBatchingIfPaused();
 				const double Deadline = FPlatformTime::Seconds() + LimitSec;
 				while (FShaderPipelineCache::NumPrecompilesRemaining() > 0 &&
 					   FPlatformTime::Seconds() < Deadline)
 				{
+					PumpRenderThreadTickables();
+					if (FShaderPipelineCache::NumPrecompilesRemaining() == 0)
+						break;
 					FPlatformProcess::Sleep(0.01f);
 				}
 				if (FShaderPipelineCache::NumPrecompilesRemaining() > 0)
 					TimedOut.Add(MakeShared<FJsonValueString>(TEXT("pso")));
 				if (Mode == TEXT("drain_then_pause"))
-					FShaderPipelineCache::PauseBatching();
+					PausePsoBatchingIfRunning();
 			}
 		}
 		if (Flush->HasField(TEXT("recaptureSky")) && Flush->GetBoolField(TEXT("recaptureSky")))
@@ -1920,6 +2104,12 @@ TSharedPtr<FJsonObject> FUEShedSceneOverrides::Execute(const FJson &Request)
 				return Err;
 			if (World != L.WorldPtr.Get())
 				return Fail(TEXT("world_changed"), TEXT("Scene lease world changed."));
+			// Reject an invalid replacement before tearing anything down: the active lease
+			// keeps its state and revision.
+			FValidatedOverrides Preflight;
+			if (auto Err = ValidateOverridesForWorld(World, L, Child(Request, TEXT("overrides")),
+													 Preflight))
+				return Err;
 			if (!RestoreLeaseState(L, false))
 			{
 				L.Closed = true;
@@ -1937,6 +2127,8 @@ TSharedPtr<FJsonObject> FUEShedSceneOverrides::Execute(const FJson &Request)
 			L.LastReplacement = MakeShared<FJsonObject>(*Request);
 		}
 		else if (L.bHasVisibility)
+			// A poll is a caller-paced observation point; rebuilding here also catches runtime
+			// spawns and tag changes that raise no engine event.
 			RefreshLeaseVisibility(L);
 		L.Touched = NowSeconds();
 		return Snapshot(L);
@@ -1992,6 +2184,34 @@ TSharedPtr<FJsonObject> FUEShedSceneOverrides::Execute(const FJson &Request)
 	return Fail(TEXT("invalid_request"), TEXT("Unknown scene overrides action."));
 }
 
+namespace
+{
+FDelegateHandle PostEngineInitHandle;
+
+FSimpleMulticastDelegate &PostEngineInitDelegate()
+{
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8)
+	return FCoreDelegates::GetOnPostEngineInit();
+#else
+	return FCoreDelegates::OnPostEngineInit;
+#endif
+}
+
+void BindEngineActorEvents()
+{
+	if (!GEngine || ActorListChangedHandle.IsValid())
+		return;
+	// Only mark visibility dirty here: World Partition can broadcast this once per loaded cell,
+	// and rescanning the world per broadcast stalls bulk loads.
+	ActorListChangedHandle =
+		GEngine->OnLevelActorListChanged().AddLambda([]() { MarkVisibilityDirty(nullptr); });
+	ActorAddedHandle = GEngine->OnLevelActorAdded().AddLambda(
+		[](AActor *Actor) { MarkVisibilityDirty(Actor ? Actor->GetWorld() : nullptr); });
+	ActorDeletedHandle = GEngine->OnLevelActorDeleted().AddLambda(
+		[](AActor *Actor) { MarkVisibilityDirty(Actor ? Actor->GetWorld() : nullptr); });
+}
+} // namespace
+
 void FUEShedSceneOverrides::Startup()
 {
 	TickHandle = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([](float) {
@@ -2005,23 +2225,29 @@ void FUEShedSceneOverrides::Startup()
 				CloseLease(*Pair.Value, true);
 		WorldIds.Remove(W);
 	});
+	// Default-phase modules start before GEngine exists; bind its actor events once it does.
 	if (GEngine)
-	{
-		ActorListChangedHandle = GEngine->OnLevelActorListChanged().AddLambda([]() {
-			for (auto &Pair : Leases)
-				if (!Pair.Value->Closed && Pair.Value->bHasVisibility)
-					RefreshLeaseVisibility(*Pair.Value);
-		});
-	}
+		BindEngineActorEvents();
+	else
+		PostEngineInitHandle = PostEngineInitDelegate().AddLambda([]() { BindEngineActorEvents(); });
 }
 
 void FUEShedSceneOverrides::Shutdown()
 {
 	FTSTicker::GetCoreTicker().RemoveTicker(TickHandle);
 	FWorldDelegates::OnWorldCleanup.Remove(WorldCleanupHandle);
+	if (PostEngineInitHandle.IsValid())
+		PostEngineInitDelegate().Remove(PostEngineInitHandle);
+	PostEngineInitHandle.Reset();
 	if (GEngine && ActorListChangedHandle.IsValid())
 		GEngine->OnLevelActorListChanged().Remove(ActorListChangedHandle);
+	if (GEngine && ActorAddedHandle.IsValid())
+		GEngine->OnLevelActorAdded().Remove(ActorAddedHandle);
+	if (GEngine && ActorDeletedHandle.IsValid())
+		GEngine->OnLevelActorDeleted().Remove(ActorDeletedHandle);
 	ActorListChangedHandle.Reset();
+	ActorAddedHandle.Reset();
+	ActorDeletedHandle.Reset();
 	for (auto &Pair : Leases)
 		CloseLease(*Pair.Value, false);
 	Leases.Empty();

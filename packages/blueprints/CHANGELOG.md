@@ -1,5 +1,12 @@
 # @ue-shed/blueprints
 
+## 0.35.3
+
+### Patch Changes
+
+- Updated dependencies [fb7b076]
+    - @ue-shed/protocol@0.35.3
+
 ## 0.35.2
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @ue-shed/localization
 
+## 0.35.3
+
+### Patch Changes
+
+- Updated dependencies [fb7b076]
+    - @ue-shed/engine@0.35.3
+    - @ue-shed/protocol@0.35.3
+    - @ue-shed/config-explorer@0.35.3
+    - @ue-shed/unreal-connection@0.35.3
+
 ## 0.35.2
 
 ### Patch Changes

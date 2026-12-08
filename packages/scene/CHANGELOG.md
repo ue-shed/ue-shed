@@ -1,5 +1,14 @@
 # @ue-shed/scene
 
+## 0.35.3
+
+### Patch Changes
+
+- fb7b076: Add `UEShedScene.UEShedSceneLibrary` to `@ue-shed/engine`'s Remote Control launch allowlist and accept read-side `resolutionQuality: 0` in `SceneScalabilityLevels` (`SceneDescribedResponse`) when stock Unreal editors report auto/default resolution quality.
+- Updated dependencies [fb7b076]
+    - @ue-shed/protocol@0.35.3
+    - @ue-shed/unreal-connection@0.35.3
+
 ## 0.35.2
 
 ### Patch Changes

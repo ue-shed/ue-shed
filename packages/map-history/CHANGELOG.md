@@ -1,5 +1,12 @@
 # @ue-shed/map-history
 
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.2
+    - @ue-shed/unreal-assets@0.35.2
+
 ## 0.35.1
 
 ### Patch Changes

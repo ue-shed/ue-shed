@@ -1,5 +1,13 @@
 # @ue-shed/scene
 
+## 0.35.2
+
+### Patch Changes
+
+- 286398b: Fix `UEShedScene` compilation on Unreal Engine 5.6 by calling the zero-argument `TickRenderingTickables()` overload on UE < 5.7 and `TickRenderingTickables(RHICmdList)` on UE 5.7+.
+- @ue-shed/protocol@0.35.2
+    - @ue-shed/unreal-connection@0.35.2
+
 ## 0.35.1
 
 ### Patch Changes

@@ -1,5 +1,14 @@
 # @ue-shed/cameras
 
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/observability@0.35.2
+    - @ue-shed/protocol@0.35.2
+    - @ue-shed/unreal-connection@0.35.2
+    - @ue-shed/world@0.35.2
+
 ## 0.35.1
 
 ### Patch Changes

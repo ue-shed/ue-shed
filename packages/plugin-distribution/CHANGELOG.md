@@ -1,5 +1,11 @@
 # @ue-shed/plugin-distribution
 
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/engine@0.35.2
+
 ## 0.35.1
 
 ### Patch Changes

@@ -59,7 +59,7 @@ export const SceneCapabilities = Schema.Struct({
 export type SceneCapabilities = typeof SceneCapabilities.Type;
 
 export const SceneScalabilityLevels = Schema.Struct({
-	resolutionQuality: finite(10, 200),
+	resolutionQuality: finite(0, 400),
 	viewDistanceQuality: integer(0, 4),
 	antiAliasingQuality: integer(0, 4),
 	shadowQuality: integer(0, 4),

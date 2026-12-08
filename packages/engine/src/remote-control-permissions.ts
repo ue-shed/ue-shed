@@ -11,6 +11,7 @@ const remoteClasses = {
 		"UEShedCoreEditor.UEShedEditorAssetNavigationLibrary"
 	],
 	UEShedWorld: ["UEShedWorldEditor.UEShedWorldLibrary"],
+	UEShedScene: ["UEShedScene.UEShedSceneLibrary"],
 	UEShedCameras: [
 		"UEShedCameras.UEShedCameraLibrary",
 		"UEShedCamerasEditor.UEShedCameraReviewLibrary",

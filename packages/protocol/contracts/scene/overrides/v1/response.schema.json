@@ -157,10 +157,10 @@
 									"type": "number",
 									"allOf": [
 										{
-											"minimum": 10
+											"minimum": 0
 										},
 										{
-											"maximum": 200
+											"maximum": 400
 										}
 									]
 								},

@@ -14,6 +14,7 @@ import {
 import {
 	SceneLeaseId,
 	SceneRequest,
+	SceneScalabilityOverride,
 	SceneWorldId,
 	type SceneAppliedSummary,
 	type SceneDescribedResponse,
@@ -25,6 +26,7 @@ import {
 const decodeJsonEffect = Schema.decodeUnknownEffect(Schema.Json);
 const SceneRequestJson = Schema.fromJsonString(SceneRequest);
 const decodeSceneRequestJson = Schema.decodeUnknownEffect(SceneRequestJson);
+const decodeScalabilityOverride = Schema.decodeUnknownResult(SceneScalabilityOverride);
 
 const world = {
 	worldId: SceneWorldId.make("world"),
@@ -444,4 +446,29 @@ it.effect("renegotiates a cached manifest once before reporting a missing editor
 		yield* h.api.flush(flushSpec);
 		expect(h.negotiation.calls).toBe(3);
 	})
+);
+
+it.effect(
+	"accepts read-side resolutionQuality 0 from stock Unreal editors while keeping write-side bounds",
+	() =>
+		Effect.gen(function* () {
+			const stockDescribe: SceneDescribedResponse = {
+				...describedResponse,
+				scalability: {
+					...describedResponse.scalability,
+					levels: { ...describedResponse.scalability.levels, resolutionQuality: 0 }
+				},
+				display: {
+					...describedResponse.display,
+					frameRateLimit: 0,
+					screenPercentage: 1
+				}
+			};
+			const h = harness((request) =>
+				request.action === "describe" ? Effect.succeed(stockDescribe) : undefined
+			);
+			const described = yield* h.api.describe("active_editor");
+			expect(described.scalability.levels.resolutionQuality).toBe(0);
+			expect(decodeScalabilityOverride({ resolutionQuality: 0 })._tag).toBe("Failure");
+		})
 );

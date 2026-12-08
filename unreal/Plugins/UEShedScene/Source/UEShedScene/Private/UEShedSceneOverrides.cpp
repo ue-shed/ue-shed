@@ -385,7 +385,14 @@ bool ResumePsoBatchingIfPaused()
 void PumpRenderThreadTickables()
 {
 	ENQUEUE_RENDER_COMMAND(UEShedScenePsoDrainTick)
-	([](FRHICommandListImmediate &RHICmdList) { TickRenderingTickables(RHICmdList); });
+	([](FRHICommandListImmediate &RHICmdList) {
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7)
+		TickRenderingTickables(RHICmdList);
+#else
+		(void)RHICmdList;
+		TickRenderingTickables();
+#endif
+	});
 	FRenderCommandFence Fence;
 	Fence.BeginFence();
 	Fence.Wait();

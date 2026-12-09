@@ -1,5 +1,9 @@
 # @ue-shed/uasset-inspection-wasm
 
+## 0.36.0
+
+No changes in this release.
+
 ## 0.35.3
 
 No changes in this release.

@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
 	"Version": 1,
-	"VersionName": "0.35.3",
+	"VersionName": "0.36.0",
 	"FriendlyName": "UE Shed Scene",
 	"Description": "Composable, non-destructive scene overrides, graphics baseline locks, and render readiness for Editor and Runtime worlds.",
 	"Category": "UE Shed",

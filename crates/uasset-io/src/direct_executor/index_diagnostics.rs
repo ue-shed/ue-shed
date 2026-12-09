@@ -875,7 +875,7 @@ pub(crate) fn run_subclasses(
         ));
     }
     for list in children_by_parent.values_mut() {
-        list.sort();
+        list.sort_unstable();
         list.dedup();
     }
 

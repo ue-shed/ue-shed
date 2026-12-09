@@ -17,7 +17,7 @@ pub(crate) fn parse(text: &str) -> Result<serde_json::Value> {
 
 /// Decode reversible string views directly into a caller's typed representation.
 pub(crate) fn parse_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
-    let mut decoder = serde_json::Deserializer::from_str(text);
+    let mut decoder = serde_json::Deserializer::from_slice(text.as_bytes());
     serde::de::IgnoredAny::deserialize(&mut decoder)?;
     decoder.end()?;
     let mut output = String::with_capacity(text.len());
@@ -65,7 +65,7 @@ pub(crate) fn parse_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> 
             &Wtf8Buf::from_utf16(&units).into_view(),
         )?);
     }
-    Ok(serde_json::from_str(&output)?)
+    Ok(serde_json::from_slice(output.as_bytes())?)
 }
 
 #[cfg(feature = "engine")]

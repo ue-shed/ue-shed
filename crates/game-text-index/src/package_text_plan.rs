@@ -695,7 +695,8 @@ pub fn read_plan_file(path: &Path, groups: &[u32]) -> Result<Vec<(u32, Vec<Expec
         reader.rewind()?;
         let mut shards = Vec::new();
         for line in reader.lines() {
-            let line: PlanLine = serde_json::from_str(&line?)?;
+            let line = line?;
+            let line: PlanLine = serde_json::from_slice(line.as_bytes())?;
             if wanted.contains(&line.group) {
                 shards.push((line.group, line.expected));
             }

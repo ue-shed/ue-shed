@@ -1034,7 +1034,7 @@ fn property_changes(
     for name in names {
         let (old_leaves, new_leaves) = (find(&old, name), find(&new, name));
         let mut paths: Vec<&String> = new_leaves.keys().chain(old_leaves.keys()).collect();
-        paths.sort();
+        paths.sort_unstable();
         paths.dedup();
         let changed: Vec<_> = paths
             .into_iter()

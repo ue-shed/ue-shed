@@ -1,5 +1,4 @@
 use super::{Diagnostic, Format, JsonRow, Limits, Parsed, Text, failure};
-use serde::Deserialize;
 use serde_json::{Map, Value};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,38 +30,97 @@ struct Node {
     parent: Option<usize>,
     name: String,
 }
-#[derive(Deserialize)]
 struct Key {
-    #[serde(rename = "Key")]
     key: String,
-    #[serde(rename = "Path")]
     path: String,
-    #[serde(rename = "Optional")]
     optional: Option<bool>,
-    #[serde(rename = "MetaData")]
     metadata: Option<Map<String, Value>>,
-    #[serde(rename = "DevNotes")]
     dev_notes: Option<String>,
 }
-#[derive(Deserialize)]
 struct ManifestChild {
-    #[serde(rename = "Source")]
     source: Text,
-    #[serde(rename = "Keys")]
     keys: Vec<Key>,
 }
-#[derive(Deserialize)]
 struct ArchiveChild {
-    #[serde(rename = "Source")]
     source: Text,
-    #[serde(rename = "Translation")]
     translation: Text,
-    #[serde(rename = "Key")]
     key: String,
-    #[serde(rename = "Optional")]
     optional: Option<bool>,
-    #[serde(rename = "MetaData")]
     metadata: Option<Map<String, Value>>,
+}
+fn take_string(map: &mut Map<String, Value>, name: &str) -> Option<String> {
+    match map.shift_remove(name) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
+fn take_opt_string(map: &mut Map<String, Value>, name: &str) -> Option<Option<String>> {
+    match map.shift_remove(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text)),
+        _ => None,
+    }
+}
+fn take_opt_bool(map: &mut Map<String, Value>, name: &str) -> Option<Option<bool>> {
+    match map.shift_remove(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Bool(flag)) => Some(Some(flag)),
+        _ => None,
+    }
+}
+fn take_opt_object(map: &mut Map<String, Value>, name: &str) -> Option<Option<Map<String, Value>>> {
+    match map.shift_remove(name) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::Object(obj)) => Some(Some(obj)),
+        _ => None,
+    }
+}
+fn take_text(map: &mut Map<String, Value>, name: &str) -> Option<Text> {
+    let Some(Value::Object(mut obj)) = map.shift_remove(name) else {
+        return None;
+    };
+    let text = take_string(&mut obj, "Text")?;
+    Some(Text { text, extra: obj })
+}
+fn extract_manifest_child(value: Value) -> Option<ManifestChild> {
+    let Value::Object(mut obj) = value else {
+        return None;
+    };
+    let source = take_text(&mut obj, "Source")?;
+    let Some(Value::Array(raw_keys)) = obj.shift_remove("Keys") else {
+        return None;
+    };
+    let mut keys = Vec::with_capacity(raw_keys.len());
+    for item in raw_keys {
+        let Value::Object(mut k) = item else {
+            return None;
+        };
+        keys.push(Key {
+            key: take_string(&mut k, "Key")?,
+            path: take_string(&mut k, "Path")?,
+            optional: take_opt_bool(&mut k, "Optional")?,
+            metadata: take_opt_object(&mut k, "MetaData")?,
+            dev_notes: take_opt_string(&mut k, "DevNotes")?,
+        });
+    }
+    Some(ManifestChild { source, keys })
+}
+fn extract_archive_child(value: Value) -> Option<ArchiveChild> {
+    let Value::Object(mut obj) = value else {
+        return None;
+    };
+    let source = take_text(&mut obj, "Source")?;
+    let translation = take_text(&mut obj, "Translation")?;
+    let key = take_string(&mut obj, "Key")?;
+    let optional = take_opt_bool(&mut obj, "Optional")?;
+    let metadata = take_opt_object(&mut obj, "MetaData")?;
+    Some(ArchiveChild {
+        source,
+        translation,
+        key,
+        optional,
+        metadata,
+    })
 }
 fn optional_valid(value: &Value, name: &str, valid: impl FnOnce(&Value) -> bool) -> bool {
     value.get(name).is_none_or(valid)
@@ -176,8 +234,8 @@ impl Parser<'_> {
             return Ok(());
         }
         if self.format == Format::Manifest {
-            let child: ManifestChild =
-                serde_json::from_value(value).map_err(|_| self.error("invalid_schema"))?;
+            let child =
+                extract_manifest_child(value).ok_or_else(|| self.error("invalid_schema"))?;
             for key in child.keys {
                 self.push(
                     node,
@@ -195,8 +253,7 @@ impl Parser<'_> {
                 )?;
             }
         } else {
-            let child: ArchiveChild =
-                serde_json::from_value(value).map_err(|_| self.error("invalid_schema"))?;
+            let child = extract_archive_child(value).ok_or_else(|| self.error("invalid_schema"))?;
             self.push(
                 node,
                 JsonRow {
@@ -489,7 +546,7 @@ pub(super) fn parse_json_outcome(
         }
         // packages/game-text/src/localization-columns.ts:486-493: physical rows retain preorder ordinals.
         let mut order = (0..p.rows.len()).collect::<Vec<_>>();
-        order.sort_by_key(|i| p.rows[*i].0);
+        order.sort_unstable_by_key(|&i| (p.rows[i].0, i));
         for (ordinal, i) in order.into_iter().enumerate() {
             p.rows[i].1.ordinal = ordinal;
         }

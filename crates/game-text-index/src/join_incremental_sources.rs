@@ -149,7 +149,9 @@ impl Sources<'_> {
                     }
                     self.load(values.iter().copied())?;
                     let mut values = values.into_iter().collect::<Vec<_>>();
-                    values.sort_by(|a, b| crate::join::ordinal(&self.text[a], &self.text[b]));
+                    values.sort_unstable_by(|a, b| {
+                        crate::join::ordinal(&self.text[a], &self.text[b])
+                    });
                     let mut longest = "";
                     let mut visible = false;
                     for id in &values {

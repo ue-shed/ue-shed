@@ -254,7 +254,7 @@ pub fn saved_blueprint_graph_node_paths(package: &Package, assets: &[DecodedAsse
         .collect::<HashSet<_>>()
         .into_iter()
         .collect();
-    paths.sort();
+    paths.sort_unstable();
     paths
 }
 
@@ -348,7 +348,7 @@ fn project_graph(
                 .copied()
                 .filter(|node| direct_child_of(node.object_path.as_str(), &prefix)),
         );
-        graph_nodes.sort_by_key(|node| node.object_path.as_str());
+        graph_nodes.sort_unstable_by_key(|node| node.object_path.as_str());
     }
 
     let directions = pin_directions(&graph_nodes);
@@ -447,7 +447,7 @@ fn project_graph(
     }
 
     let mut links: Vec<_> = link_set.into_iter().collect();
-    links.sort();
+    links.sort_unstable();
     BlueprintGraph {
         object_path: graph.object_path.to_string(),
         name: graph

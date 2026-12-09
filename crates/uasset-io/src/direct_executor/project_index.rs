@@ -222,7 +222,8 @@ pub trait CatalogSnapshot: Catalog {
     ) -> Result<(), CoordinatorError> {
         let mut entries = self.committed_entries()?;
         if !entries.is_sorted_by(|a, b| a.signature.relative_path <= b.signature.relative_path) {
-            entries.sort_by(|a, b| a.signature.relative_path.cmp(&b.signature.relative_path));
+            entries
+                .sort_unstable_by(|a, b| a.signature.relative_path.cmp(&b.signature.relative_path));
         }
         for (handle, entry) in entries.iter().enumerate() {
             visit(CommittedEntry {
@@ -766,7 +767,7 @@ fn run_targeted_refresh<C: CatalogSnapshot, S: ProjectScanner>(
     mounts: Vec<MountPoint>,
     maximum_changes: usize,
     cancellation: &CancellationToken,
-    on_progress: &mut impl FnMut(RefreshProgress),
+    on_progress: &mut dyn FnMut(RefreshProgress),
 ) -> Result<Vec<RefreshEvent>, CoordinatorError> {
     use std::collections::{BTreeMap, BTreeSet};
     let TargetedPlan { stems, committed } = plan;
@@ -960,7 +961,7 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
     rebuild: bool,
     maximum_changes: usize,
     cancellation: &CancellationToken,
-    on_progress: &mut impl FnMut(RefreshProgress),
+    on_progress: &mut dyn FnMut(RefreshProgress),
 ) -> Result<Vec<RefreshEvent>, CoordinatorError> {
     let project_id = project_id_for(project_root, scanner.scope());
     let mut events = vec![RefreshEvent::Started { rebuild }];
@@ -1112,7 +1113,7 @@ fn stage_changes<C: CatalogSnapshot, S: ProjectScanner>(
     mounts: &[MountPoint],
     diagnostics: &mut RefreshDiagnostics,
     events: &mut Vec<RefreshEvent>,
-    on_progress: &mut impl FnMut(RefreshProgress),
+    on_progress: &mut dyn FnMut(RefreshProgress),
     cancellation: &CancellationToken,
 ) -> Result<(), CoordinatorError> {
     let changed_packages = changed_package_entries.len() as u64;
@@ -1500,7 +1501,7 @@ fn push_diagnostic(
 
 fn emit_progress(
     events: &mut Vec<RefreshEvent>,
-    on_progress: &mut impl FnMut(RefreshProgress),
+    on_progress: &mut dyn FnMut(RefreshProgress),
     phase: RefreshPhase,
     completed_packages: u64,
     total_packages: Option<u64>,

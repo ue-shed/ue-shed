@@ -181,8 +181,9 @@ impl Joined {
             let index = *index as usize;
             (m[OPTIONS][index] & 4 != 0 && !trim(self.string(m[NOTES][index])).is_empty())
                 || (m[OPTIONS][index] & 8 != 0 && {
-                    let metadata = serde_json::from_str::<Value>(self.string(m[METADATA][index]))
-                        .unwrap_or(Value::Null);
+                    let metadata =
+                        serde_json::from_slice::<Value>(self.string(m[METADATA][index]).as_bytes())
+                            .unwrap_or(Value::Null);
                     !trim(metadata["Info"]["Comment"].as_str().unwrap_or("")).is_empty()
                 })
         })
@@ -380,8 +381,8 @@ fn status_reason(status: Option<u32>) -> u32 {
 }
 fn same_extra(a: &str, b: &str) -> bool {
     a == b
-        || serde_json::from_str::<Value>(if a.is_empty() { "{}" } else { a }).ok()
-            == serde_json::from_str::<Value>(if b.is_empty() { "{}" } else { b }).ok()
+        || serde_json::from_slice::<Value>(if a.is_empty() { b"{}" } else { a.as_bytes() }).ok()
+            == serde_json::from_slice::<Value>(if b.is_empty() { b"{}" } else { b.as_bytes() }).ok()
 }
 
 pub(crate) fn metadata_bytes(meta: &Value) -> Result<Vec<u8>> {
@@ -528,7 +529,7 @@ pub fn refresh(store: &mut Store, input: &JoinInput) -> Result<JoinOutcome> {
         })
         .cloned()
         .collect::<Vec<_>>();
-    names.sort_by(|a, b| ordinal(a, b));
+    names.sort_unstable_by(|a, b| ordinal(a, b));
     for name in names {
         dependencies.insert(name.clone(), store.root["active"][&name].clone());
     }

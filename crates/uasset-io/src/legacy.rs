@@ -5,7 +5,6 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -417,9 +416,9 @@ fn utf8_option_value(value: &OsString, flag: &str) -> Result<String, String> {
 
 fn read_scan_path_list(value: &OsString) -> Result<Vec<PathBuf>, String> {
     let path = PathBuf::from(value);
-    let file = File::open(&path)
+    let bytes = std::fs::read(&path)
         .map_err(|error| format!("--path-list {} is not readable: {error}", path.display()))?;
-    let paths = serde_json::from_reader::<_, Vec<String>>(file).map_err(|error| {
+    let paths = serde_json::from_slice::<Vec<String>>(&bytes).map_err(|error| {
         format!(
             "--path-list {} must be a JSON array of UTF-8 paths: {error}",
             path.display()

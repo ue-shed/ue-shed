@@ -999,7 +999,7 @@ impl Store {
             .collect();
         measure.mark("intern.find_missing");
         if !sorted_unique {
-            missing.sort();
+            missing.sort_unstable();
             missing.dedup();
         }
         measure.mark("intern.sort_missing");

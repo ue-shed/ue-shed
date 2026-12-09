@@ -30,6 +30,12 @@ const EXIT_USAGE: u8 = 64;
 const DEFAULT_SAVED_WORLD_MAXIMUM_ASSETS: usize = 100_000;
 
 pub fn run(arguments: Vec<OsString>) -> u8 {
+    if let Some((first, rest)) = arguments.split_first()
+        && let Some(command) = first.to_str()
+        && let Some(exit_code) = crate::legacy_query::try_run(command, rest)
+    {
+        return exit_code;
+    }
     match Command::parse(arguments) {
         Ok(Command::Help) => write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => {
@@ -905,19 +911,25 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <inspect|authoring|animation|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|inspect|authoring|animation|scan|saved-world> <path> [options]";
 
-const HELP: &str = "\
-uasset — Unreal asset inspection and project IO\n\n\
-Commands:\n\
-  inspect     Inspect one package as text or JSON.\n\
-  authoring   Emit the typed authoring snapshot for one DataTable package.\n\
-  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n\
-  scan        Scan selected project packages, optionally at header depth.\n\
-  saved-world Read one saved map and resolve actor transforms.\n\
-              --skipped-properties package|export (default package): one\n\
-              skipped_property entry per package, or one per affected export.\n\n\
-Protocol operations use the same native direct executors as these human adapters.\n";
+const HELP: &str = concat!(
+    "uasset — Unreal asset inspection and project IO\n\n",
+    "Commands:\n",
+    "  info        Show package header summary, version, imports, and exports.\n",
+    "  names       List the full package name table (header-only), optionally filtered by regex.\n",
+    "  exp         Inspect and filter exports inside one package (--class/--name/--where/--fields).\n",
+    "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
+    "  query       Header-first parallel query across directories or package files.\n",
+    "  inspect     Inspect one package as text or JSON.\n",
+    "  authoring   Emit the typed authoring snapshot for one DataTable package.\n",
+    "  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n",
+    "  scan        Scan selected project packages, optionally at header depth.\n",
+    "  saved-world Read one saved map and resolve actor transforms.\n",
+    "              --skipped-properties package|export (default package): one\n",
+    "              skipped_property entry per package, or one per affected export.\n\n",
+    "Protocol operations use the same native direct executors as these human adapters.\n"
+);
 
 #[cfg(test)]
 mod tests {

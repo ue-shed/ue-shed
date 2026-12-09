@@ -6,10 +6,8 @@ import { CURRENT_PROTOCOL_VERSION } from "@ue-shed/protocol";
 import { CliError, CliOutput, Command } from "effect/cli";
 import { Cause, Console, Effect, Exit, Layer, Logger, Option } from "effect";
 import { CliCommandError, CliRuntime, isCliCommandError } from "./cli-runtime.js";
-import {
-	CliCommand as CliCommandSchema,
-	type CliCommand as CliCommandType
-} from "./command-model.js";
+import type { CliCommand as CliCommandType } from "./command-model.js";
+import { normalizeCliArgs } from "./msys-path.js";
 import { assetsCommand, textCommand } from "./commands/asset.js";
 import { inputCommand } from "./commands/input.js";
 import { auditCommand } from "./commands/audit.js";
@@ -32,7 +30,6 @@ import { scenarioCommand } from "./commands/scenario.js";
 import { localizationCommand } from "./commands/localization.js";
 import { guideCommand } from "./commands/guide.js";
 
-export const CliCommand = CliCommandSchema;
 export type CliCommand = CliCommandType;
 
 const version = `0.0.0 (protocol ${CURRENT_PROTOCOL_VERSION.major}.${CURRENT_PROTOCOL_VERSION.minor})`;
@@ -86,7 +83,7 @@ function makeBufferedConsole(help: string[], errors: string[]): Console.Console 
 }
 
 function normalizeArgs(args: readonly string[]): ReadonlyArray<string> {
-	return args.length === 0 || args[0] === "help" ? ["--help"] : args;
+	return args.length === 0 || args[0] === "help" ? ["--help"] : normalizeCliArgs(args);
 }
 
 export const runCli = Effect.fn("Cli.run")(function* (

@@ -16,6 +16,26 @@ const runAssetsScan = lazyWorkflow(
 	() => import("../asset-workflows.js"),
 	(module) => module.runAssetsScan
 );
+const runAssetsInfo = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsInfo
+);
+const runAssetsNames = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsNames
+);
+const runAssetsExp = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsExp
+);
+const runAssetsDt = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsDt
+);
+const runAssetsQuery = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsQuery
+);
 const runTextReview = lazyWorkflow(
 	() => import("../asset-workflows.js"),
 	(module) => module.runTextReview
@@ -91,9 +111,239 @@ const assetsScanCommand = Command.make(
 	}
 ).pipe(Command.withDescription("Scan saved assets under a project or explicit path."));
 
+const infoFormatFlag = Flag.Literals("format", ["text", "json"]).pipe(Flag.optional);
+const expFormatFlag = Flag.Literals("format", ["text", "flat", "json"]).pipe(Flag.optional);
+const dtFormatFlag = Flag.Literals("format", ["text", "table", "flat", "json"]).pipe(Flag.optional);
+const queryFormatFlag = Flag.Literals("format", ["text", "tsv", "flat", "json"]).pipe(
+	Flag.optional
+);
+
+function splitCsvFlags(values: ReadonlyArray<string>): ReadonlyArray<string> | undefined {
+	const items = values
+		.flatMap((value) => value.split(","))
+		.map((part) => part.trim())
+		.filter((part) => part.length > 0);
+	return items.length === 0 ? undefined : items;
+}
+
+const assetsInfoCommand = Command.make(
+	"info",
+	{
+		path: Argument.String("asset-path"),
+		format: infoFormatFlag,
+		reader: readerFlag
+	},
+	({ path, format, reader }) => {
+		const formatValue = optionalValue(format);
+		return runAssetsInfo({
+			_tag: "AssetsInfo",
+			path,
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(Command.withDescription("Show package header summary, version, imports, and exports."));
+
+const assetsNamesCommand = Command.make(
+	"names",
+	{
+		path: Argument.String("asset-path"),
+		pattern: Argument.String("regex").pipe(Argument.optional),
+		format: infoFormatFlag,
+		reader: readerFlag
+	},
+	({ path, pattern, format, reader }) => {
+		const patternValue = optionalValue(pattern);
+		const formatValue = optionalValue(format);
+		return runAssetsNames({
+			_tag: "AssetsNames",
+			path,
+			...(patternValue === undefined ? undefined : { pattern: patternValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"List the complete package name table (header-only), optionally filtered by regex."
+	)
+);
+
+const assetsExpCommand = Command.make(
+	"exp",
+	{
+		path: Argument.String("asset-path"),
+		classPattern: optionalFlag("class"),
+		namePattern: optionalFlag("name"),
+		outerPattern: optionalFlag("outer"),
+		outerClassPattern: optionalFlag("outer-class"),
+		rootOnly: Flag.Boolean("root").pipe(Flag.optional),
+		fields: repeatedStringFlag("fields"),
+		childFields: repeatedStringFlag("child-fields"),
+		where: repeatedStringFlag("where"),
+		box: optionalFlag("box"),
+		format: expFormatFlag,
+		reader: readerFlag
+	},
+	({
+		path,
+		classPattern,
+		namePattern,
+		outerPattern,
+		outerClassPattern,
+		rootOnly,
+		fields,
+		childFields,
+		where,
+		box,
+		format,
+		reader
+	}) => {
+		const classValue = optionalValue(classPattern);
+		const nameValue = optionalValue(namePattern);
+		const outerValue = optionalValue(outerPattern);
+		const outerClassValue = optionalValue(outerClassPattern);
+		const rootValue = optionalValue(rootOnly);
+		const fieldList = splitCsvFlags(fields);
+		const childFieldList = splitCsvFlags(childFields);
+		const boxValue = optionalValue(box);
+		const formatValue = optionalValue(format);
+		return runAssetsExp({
+			_tag: "AssetsExp",
+			path,
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(nameValue === undefined ? undefined : { namePattern: nameValue }),
+			...(outerValue === undefined ? undefined : { outerPattern: outerValue }),
+			...(outerClassValue === undefined ? undefined : { outerClassPattern: outerClassValue }),
+			...(rootValue === undefined ? undefined : { rootOnly: rootValue }),
+			...(fieldList === undefined ? undefined : { fields: fieldList }),
+			...(childFieldList === undefined ? undefined : { childFields: childFieldList }),
+			...(where.length === 0 ? undefined : { where }),
+			...(boxValue === undefined ? undefined : { box: boxValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(Command.withDescription("Inspect and filter exports inside one saved package."));
+
+const assetsDtCommand = Command.make(
+	"dt",
+	{
+		path: Argument.String("asset-path"),
+		rowsPattern: optionalFlag("rows"),
+		fields: repeatedStringFlag("fields"),
+		where: repeatedStringFlag("where"),
+		format: dtFormatFlag,
+		reader: readerFlag
+	},
+	({ path, rowsPattern, fields, where, format, reader }) => {
+		const rowsValue = optionalValue(rowsPattern);
+		const fieldList = splitCsvFlags(fields);
+		const formatValue = optionalValue(format);
+		return runAssetsDt({
+			_tag: "AssetsDt",
+			path,
+			...(rowsValue === undefined ? undefined : { rowsPattern: rowsValue }),
+			...(fieldList === undefined ? undefined : { fields: fieldList }),
+			...(where.length === 0 ? undefined : { where }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(Command.withDescription("Inspect and filter DataTable rows inside one saved package."));
+
+const assetsQueryCommand = Command.make(
+	"query",
+	{
+		paths: Argument.String("path").pipe(Argument.variadic({ min: 1 })),
+		extensions: repeatedStringFlag("ext"),
+		classPattern: optionalFlag("class"),
+		namePattern: optionalFlag("name"),
+		outerPattern: optionalFlag("outer"),
+		outerClassPattern: optionalFlag("outer-class"),
+		rowsPattern: optionalFlag("rows"),
+		rootOnly: Flag.Boolean("root").pipe(Flag.optional),
+		includeAllProperties: Flag.Boolean("props").pipe(Flag.optional),
+		fields: repeatedStringFlag("fields"),
+		childFields: repeatedStringFlag("child-fields"),
+		where: repeatedStringFlag("where"),
+		box: optionalFlag("box"),
+		concurrency: positiveIntegerFlag(
+			"concurrency",
+			"--concurrency requires a positive integer"
+		).pipe(Flag.optional),
+		quiet: Flag.Boolean("quiet").pipe(Flag.optional),
+		format: queryFormatFlag,
+		reader: readerFlag
+	},
+	({
+		paths,
+		extensions,
+		classPattern,
+		namePattern,
+		outerPattern,
+		outerClassPattern,
+		rowsPattern,
+		rootOnly,
+		includeAllProperties,
+		fields,
+		childFields,
+		where,
+		box,
+		concurrency,
+		quiet,
+		format,
+		reader
+	}) => {
+		const extList = splitCsvFlags(extensions);
+		const classValue = optionalValue(classPattern);
+		const nameValue = optionalValue(namePattern);
+		const outerValue = optionalValue(outerPattern);
+		const outerClassValue = optionalValue(outerClassPattern);
+		const rowsValue = optionalValue(rowsPattern);
+		const rootValue = optionalValue(rootOnly);
+		const propsValue = optionalValue(includeAllProperties);
+		const fieldList = splitCsvFlags(fields);
+		const childFieldList = splitCsvFlags(childFields);
+		const boxValue = optionalValue(box);
+		const concurrencyValue = optionalValue(concurrency);
+		const quietValue = optionalValue(quiet);
+		const formatValue = optionalValue(format);
+		return runAssetsQuery({
+			_tag: "AssetsQuery",
+			paths,
+			...(extList === undefined ? undefined : { extensions: extList }),
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(nameValue === undefined ? undefined : { namePattern: nameValue }),
+			...(outerValue === undefined ? undefined : { outerPattern: outerValue }),
+			...(outerClassValue === undefined ? undefined : { outerClassPattern: outerClassValue }),
+			...(rowsValue === undefined ? undefined : { rowsPattern: rowsValue }),
+			...(rootValue === undefined ? undefined : { rootOnly: rootValue }),
+			...(propsValue === undefined ? undefined : { includeAllProperties: propsValue }),
+			...(fieldList === undefined ? undefined : { fields: fieldList }),
+			...(childFieldList === undefined ? undefined : { childFields: childFieldList }),
+			...(where.length === 0 ? undefined : { where }),
+			...(boxValue === undefined ? undefined : { box: boxValue }),
+			...(concurrencyValue === undefined ? undefined : { concurrency: concurrencyValue }),
+			...(quietValue === undefined ? undefined : { quiet: quietValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Header-first parallel query across arbitrary directories or saved package files."
+	)
+);
+
 export const assetsCommand = Command.make("assets").pipe(
 	Command.withDescription("Inspect saved Unreal assets."),
 	Command.withSubcommands([
+		assetsInfoCommand,
+		assetsNamesCommand,
+		assetsExpCommand,
+		assetsDtCommand,
+		assetsQueryCommand,
 		assetsScanCommand,
 		...(["blueprint", "sequence"] as const).map((name) =>
 			Command.make(

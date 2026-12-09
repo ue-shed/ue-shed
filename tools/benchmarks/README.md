@@ -330,3 +330,17 @@ checks identical sorted unique output for ascending, descending, shuffled, and d
 at 64, 512, 4,096, and 65,536 names. Seven samples are retained. This is an isolated algorithm
 benchmark, not an end-to-end scanner speedup claim. The production regression also covers empty and
 Unicode values, duplicated input, late smaller values, and zero/oversized limits.
+
+## Phase 1 workflow benchmark
+
+`benchmark_phase1_workflows.py` benchmarks cold/warm Project Index builds, index header/name/class
+and dependency queries, and single-package inspection (`protocol-session` and cold process) against
+any Unreal project using a deterministic `sample-manifest.json` written to the output directory:
+
+```powershell
+python tools/benchmarks/benchmark_phase1_workflows.py --project <project-root> --reader target/release/uasset.exe --output test-results/phase1-baseline --runs 3
+python tools/benchmarks/benchmark_phase1_workflows.py --project <project-root> --reader target/release/uasset.exe --manifest test-results/phase1-baseline/sample-manifest.json --compare test-results/phase1-baseline/report.json --output test-results/phase1-after --runs 3
+```
+
+Keep project-specific manifests, caches, and reports outside tracked paths (such as `test-results/`).
+`--compare` prints before/after p50 timing deltas and SHA-256 output digest parity per benchmark.

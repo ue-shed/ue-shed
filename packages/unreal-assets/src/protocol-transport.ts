@@ -2586,3 +2586,58 @@ function writeWithin(
 		);
 	});
 }
+
+export interface NativeCliCommandResult {
+	readonly exitCode: number;
+	readonly stdout: string;
+	readonly stderr: string;
+}
+
+/**
+ * Runs a bounded one-shot native `uasset` CLI subcommand (`info`, `names`, `exp`, `dt`, `query`)
+ * inside the approved process adapter, terminating the child on fiber interruption.
+ */
+export function runNativeCliSubcommand(
+	executable: string,
+	args: ReadonlyArray<string>
+): Effect.Effect<NativeCliCommandResult, NodeJS.ErrnoException> {
+	return Effect.callback<NativeCliCommandResult, NodeJS.ErrnoException>((resume) => {
+		const child = spawn(executable, args, {
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true
+		});
+		const stdoutChunks: Buffer[] = [];
+		const stderrChunks: Buffer[] = [];
+		let settled = false;
+
+		child.stdout?.on("data", (chunk: Buffer) => {
+			stdoutChunks.push(chunk);
+		});
+		child.stderr?.on("data", (chunk: Buffer) => {
+			stderrChunks.push(chunk);
+		});
+		child.on("error", (error: NodeJS.ErrnoException) => {
+			if (settled) return;
+			settled = true;
+			resume(Effect.fail(error));
+		});
+		child.on("close", (code) => {
+			if (settled) return;
+			settled = true;
+			resume(
+				Effect.succeed({
+					exitCode: code ?? 1,
+					stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+					stderr: Buffer.concat(stderrChunks).toString("utf8")
+				})
+			);
+		});
+
+		return Effect.sync(() => {
+			if (!settled) {
+				settled = true;
+				child.kill();
+			}
+		});
+	});
+}

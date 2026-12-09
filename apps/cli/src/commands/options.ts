@@ -1,5 +1,8 @@
 import { Flag } from "effect/cli";
-import { Option } from "effect";
+import { Option, Schema } from "effect";
+
+/** JSON for scripts, text for a dialog or a log, Markdown for a build summary or a review. */
+export const ChangeOutputFormat = Schema.Literals(["json", "text", "markdown"]);
 
 export function optionalFlag(name: string) {
 	return Flag.String(name).pipe(Flag.optional);

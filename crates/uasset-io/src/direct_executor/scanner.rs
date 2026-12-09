@@ -527,7 +527,7 @@ impl FilesystemProjectScanner {
         scratch: &mut Vec<u8>,
         cancellation: &CancellationToken,
     ) -> Result<HeaderEvidence, Failure> {
-        let (summary, header_len) = read_header_into(file, file_len, scratch, cancellation)?;
+        let (summary, header_len, _) = read_header_into(file, file_len, scratch, cancellation)?;
         checkpoint(cancellation, "inspection")?;
         let header = &scratch[..header_len];
         let index = HeaderIndex::parse_with_summary(header, file_len, summary)
@@ -658,7 +658,7 @@ fn read_header_into(
     file_len: usize,
     scratch: &mut Vec<u8>,
     cancellation: &CancellationToken,
-) -> Result<(PackageSummary, usize), Failure> {
+) -> Result<(PackageSummary, usize, usize), Failure> {
     checkpoint(cancellation, "read")?;
     let mut prefix_len = HEADER_PROBE_BYTES.min(file_len);
     read_span(file, scratch, 0, prefix_len)?;
@@ -688,8 +688,46 @@ fn read_header_into(
     if header_len > prefix_len {
         read_span(file, scratch, prefix_len, header_len)?;
     }
+    let bytes_read = prefix_len.max(header_len);
     checkpoint(cancellation, "read")?;
-    Ok((summary, header_len))
+    Ok((summary, header_len, bytes_read))
+}
+
+/// Opens `path`, reads only the package header into `scratch`, parses the header, and returns
+/// `(package, open_file, bytes_read, file_len)` so callers that need the full package body can
+/// finish reading from the same file handle without re-opening or re-reading the header.
+pub(crate) fn open_and_parse_header(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+) -> Result<(Package, File, usize, usize), Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, header_len, bytes_read) =
+        read_header_into(&mut file, file_len, scratch, cancellation)?;
+    checkpoint(cancellation, "inspection")?;
+    let package = Package::parse_header_with_summary(&scratch[..header_len], file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok((package, file, bytes_read, file_len))
+}
+
+/// Finishes reading the remainder of an already-opened package into `scratch[..file_len]`.
+pub(crate) fn read_remaining_package_bytes(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    bytes_read: usize,
+    file_len: usize,
+) -> Result<(), Failure> {
+    if bytes_read < file_len {
+        read_span(file, scratch, bytes_read, file_len)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn trim_header_scratch(scratch: &mut Vec<u8>) {
+    release_large_scratch(scratch);
 }
 
 /// Every package and sidecar under the project's `Content`, as the Project Index enumerates them
@@ -830,7 +868,7 @@ pub(crate) fn read_package_header_bytes(
     let file_len = header_file_len(size)?;
     let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
     let mut bytes = Vec::new();
-    let (summary, header_len) = read_header_into(&mut file, file_len, &mut bytes, cancellation)?;
+    let (summary, header_len, _) = read_header_into(&mut file, file_len, &mut bytes, cancellation)?;
     bytes.truncate(header_len);
     checkpoint(cancellation, "inspection")?;
     Package::parse_header_with_summary(&bytes, file_len, summary)

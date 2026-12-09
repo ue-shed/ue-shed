@@ -258,6 +258,19 @@ fn resolve_package_name_cached(
     Ok(found)
 }
 
+/// Extracts an ASCII literal when `pattern` is an exact anchored literal (`^ExactName$`) with
+/// no regex metacharacters, enabling an O(log N) range lookup in `Strings.lexicon`.
+fn anchored_literal_pattern(pattern: &str) -> Option<&str> {
+    let inner = pattern.strip_prefix('^')?.strip_suffix('$')?;
+    if inner.is_empty() || !inner.is_ascii() {
+        return None;
+    }
+    let is_plain = inner
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'/' | b':'));
+    is_plain.then_some(inner)
+}
+
 impl BinaryCatalog {
     /// Regex search over all indexed `NAME_POSTINGS` across Base and Delta segments.
     pub(crate) fn namegrep_regex(&self, regex: &Regex) -> Result<Vec<NameGrepHit>, CatalogError> {
@@ -274,68 +287,154 @@ impl BinaryCatalog {
             .as_ref()
             .ok_or_else(|| corrupt("binary Catalog snapshot is not loaded"))?;
         let hidden = committed.hidden();
+        let has_delta = committed.delta.is_some();
+        let exact_literal = anchored_literal_pattern(regex.as_str());
 
-        let mut matches_by_path: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut fast_base_hits: Vec<NameGrepHit> = Vec::new();
+        let mut merged_by_path: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+
         for segment in [Segment::Base, Segment::Delta] {
-            if segment == Segment::Delta && committed.delta.is_none() {
+            if segment == Segment::Delta && !has_delta {
                 continue;
             }
             let snapshot = committed.rows(segment)?;
-            let strings = &snapshot.strings()?.table;
+            let strings = snapshot.strings()?;
             let postings = snapshot.postings()?;
 
-            let mut matched_postings: Vec<(usize, String)> = Vec::new();
-            for (posting_idx, posting) in postings.iter().enumerate() {
-                if posting.kind != NAME_POSTINGS {
-                    continue;
+            let name_start = postings.partition_point(|p| p.kind < NAME_POSTINGS);
+            let name_end = postings.partition_point(|p| p.kind <= NAME_POSTINGS);
+            let name_slice = &postings[name_start..name_end];
+
+            let mut matched_postings: Vec<(usize, String)> = if let Some(literal) = exact_literal {
+                // O(log N) case-folded range lookup in lexicon + postings for anchored literal
+                // patterns like `^StaticMesh$` (verifying `regex.is_match` on each spelling).
+                let table = &strings.table;
+                let start_lex = strings
+                    .lexicon
+                    .partition_point(|&id| folded_order(table.get(id as usize), literal).is_lt());
+                let mut found = Vec::new();
+                for &str_id in &strings.lexicon[start_lex..] {
+                    let text = table.get(str_id as usize);
+                    if !folded_order(text, literal).is_eq() {
+                        break;
+                    }
+                    if regex.is_match(text)
+                        && let Ok(rel) = name_slice.binary_search_by_key(&str_id, |p| p.value)
+                    {
+                        found.push((name_start + rel, text.to_owned()));
+                    }
                 }
-                let text = strings.get(posting.value as usize);
-                if regex.is_match(text) {
-                    matched_postings.push((posting_idx, text.to_owned()));
-                }
-            }
+                found
+            } else {
+                use rayon::prelude::*;
+                let table = &strings.table;
+                name_slice
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(rel, posting)| {
+                        let text = table.get(posting.value as usize);
+                        regex
+                            .is_match(text)
+                            .then(|| (name_start + rel, text.to_owned()))
+                    })
+                    .collect()
+            };
+
             if matched_postings.is_empty() {
                 continue;
             }
             // Sort by stored posting offset so each compressed posting block is decoded once.
             matched_postings.sort_unstable_by_key(|(idx, _)| (postings[*idx].offset, *idx));
 
+            let matched_names: Vec<String> =
+                matched_postings.iter().map(|(_, n)| n.clone()).collect();
             let mut last = LastBlock::default();
-            let mut per_row: HashMap<usize, Vec<String>> = HashMap::new();
-            for (posting_idx, name_text) in matched_postings {
-                for row_id in snapshot.posting_ids_reusing(&mut last, posting_idx)? {
+            let mut pairs: Vec<(usize, u32)> = Vec::new();
+            for (slot, (posting_idx, _)) in matched_postings.into_iter().enumerate() {
+                let slot_u32 = slot as u32;
+                let ids = snapshot.posting_ids_reusing(&mut last, posting_idx)?;
+                pairs.reserve(ids.len());
+                for row_id in ids {
                     if segment == Segment::Base && hidden.hides(row_id) {
                         continue;
                     }
-                    per_row.entry(row_id).or_default().push(name_text.clone());
+                    pairs.push((row_id, slot_u32));
                 }
             }
-            if per_row.is_empty() {
+            if pairs.is_empty() {
                 continue;
             }
-            let mut row_ids: Vec<usize> = per_row.keys().copied().collect();
-            row_ids.sort_unstable();
-            snapshot.load_chunks(row_ids.iter().copied())?;
-            for row_id in row_ids {
-                let path = snapshot.path(row_id)?.to_owned();
-                if let Some(names) = per_row.remove(&row_id) {
-                    matches_by_path.entry(path).or_default().extend(names);
+            // Single-posting results are already sorted by row_id; sort only for multi-posting hits.
+            if matched_names.len() > 1 {
+                pairs.sort_unstable();
+                pairs.dedup();
+            }
+
+            // Batch-load needed inventory chunks in ascending order once.
+            snapshot.load_chunks(pairs.iter().map(|(row_id, _)| *row_id))?;
+
+            if !has_delta {
+                // Fast path: Base-only snapshot rows are already in ascending path order!
+                let mut i = 0;
+                fast_base_hits.reserve(pairs.len());
+                while i < pairs.len() {
+                    let row_id = pairs[i].0;
+                    let mut j = i + 1;
+                    while j < pairs.len() && pairs[j].0 == row_id {
+                        j += 1;
+                    }
+                    let package_path = snapshot.path(row_id)?.to_owned();
+                    let package_name = package_name_for_path(&mounts, &package_path)
+                        .unwrap_or_else(|| package_path.clone());
+                    let mut names: Vec<String> = pairs[i..j]
+                        .iter()
+                        .map(|(_, slot)| matched_names[*slot as usize].clone())
+                        .collect();
+                    if names.len() > 1 {
+                        names.sort_unstable();
+                        names.dedup();
+                    }
+                    fast_base_hits.push(NameGrepHit {
+                        package_path,
+                        package_name,
+                        matched_names: names,
+                    });
+                    i = j;
+                }
+            } else {
+                let mut i = 0;
+                while i < pairs.len() {
+                    let row_id = pairs[i].0;
+                    let mut j = i + 1;
+                    while j < pairs.len() && pairs[j].0 == row_id {
+                        j += 1;
+                    }
+                    let path = snapshot.path(row_id)?.to_owned();
+                    let set = merged_by_path.entry(path).or_default();
+                    for (_, slot) in &pairs[i..j] {
+                        set.insert(matched_names[*slot as usize].clone());
+                    }
+                    i = j;
                 }
             }
         }
 
-        let hits = matches_by_path
-            .into_iter()
-            .map(|(package_path, names)| {
-                let package_name = package_name_for_path(&mounts, &package_path)
-                    .unwrap_or_else(|| package_path.clone());
-                NameGrepHit {
-                    package_path,
-                    package_name,
-                    matched_names: names.into_iter().collect(),
-                }
-            })
-            .collect();
+        let hits = if !has_delta {
+            fast_base_hits
+        } else {
+            merged_by_path
+                .into_iter()
+                .map(|(package_path, names)| {
+                    let package_name = package_name_for_path(&mounts, &package_path)
+                        .unwrap_or_else(|| package_path.clone());
+                    NameGrepHit {
+                        package_path,
+                        package_name,
+                        matched_names: names.into_iter().collect(),
+                    }
+                })
+                .collect()
+        };
         self.release_rows();
         Ok(hits)
     }

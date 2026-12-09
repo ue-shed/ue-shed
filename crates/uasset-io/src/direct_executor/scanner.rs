@@ -550,15 +550,12 @@ impl FilesystemProjectScanner {
         classes.dedup();
         classes.truncate(PROJECT_INDEX_MAX_CLASSES);
         // Profile 4 indexes the full deduplicated name table (bounded by PROJECT_INDEX_MAX_NAMES)
-        // in O(N log N) time so `serialized_names` and `namegrep` never silently drop names.
-        let mut serialized_names: Vec<String> = index
-            .names()
-            .iter()
-            .map(|name| name.as_ref().to_owned())
-            .collect();
-        serialized_names.sort_unstable();
-        serialized_names.dedup();
-        serialized_names.truncate(PROJECT_INDEX_MAX_NAMES);
+        // in O(N log N) time, sorting borrowed `&str` slices before allocating owned strings.
+        let mut name_refs: Vec<&str> = index.names().iter().map(AsRef::as_ref).collect();
+        name_refs.sort_unstable();
+        name_refs.dedup();
+        name_refs.truncate(PROJECT_INDEX_MAX_NAMES);
+        let serialized_names: Vec<String> = name_refs.into_iter().map(str::to_owned).collect();
         Ok(HeaderEvidence {
             header_data: Some(PackageHeaderData::from_header_index(&index)),
             profile_version: INDEX_PROFILE_VERSION,

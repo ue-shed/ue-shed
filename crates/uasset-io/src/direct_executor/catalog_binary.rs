@@ -2305,46 +2305,77 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Decodes every chunk not decoded yet, streaming the whole inventory as a refresh does and
-    /// checking it whole: its checksum and its package and map counts.
+    /// Decodes every chunk not decoded yet, checking the whole inventory section checksum,
+    /// per-chunk checksums/order, and total package/map counts in parallel.
     fn load_all_chunks(&self) -> Result<(), CatalogError> {
         let rows = self.rows()?;
         if rows.chunks.iter().all(|cell| cell.get().is_some()) {
             return Ok(());
         }
-        with_section_prefetch(self, INVENTORY, |stream| {
-            let mut stream = InventoryStream::over(stream);
-            let mut id = 0;
-            let mut paths = StringTable::default();
-            let mut entries = Vec::new();
-            while let Some((path, entry)) = stream.next(self)? {
-                let chunk = id / ROW_INDEX_INTERVAL;
-                let wanted = rows.chunks[chunk].get().is_none();
-                if wanted {
-                    let listed = rows.index.maps.binary_search(&(id as u32)).is_ok();
-                    let ordered =
-                        id % ROW_INDEX_INTERVAL != 0 || path == rows.index.paths.get(chunk);
-                    if listed != entry.is_map || !ordered {
-                        return Err(corrupt("the row index does not match the inventory"));
-                    }
-                    paths.push(path)?;
-                    entries.push(entry);
-                }
-                id += 1;
-                if wanted && (id % ROW_INDEX_INTERVAL == 0 || id == self.row_count) {
-                    let mut chunk_paths = std::mem::take(&mut paths);
-                    chunk_paths.text.shrink_to_fit();
-                    let decoded = Chunk {
-                        paths: chunk_paths,
-                        entries: std::mem::take(&mut entries),
-                    };
-                    if rows.chunks[chunk].set(decoded).is_ok() {
-                        rows.decoded.set(rows.decoded.get() + 1);
-                    }
+        let section = self.section(INVENTORY)?;
+        let count = Decoder::new(&section).u32()? as usize;
+        if count != self.row_count {
+            return Err(corrupt(
+                "inventory count does not match the snapshot header",
+            ));
+        }
+        let length = section.len() as u64;
+        let total_chunks = rows.chunks.len();
+        let (index, row_count) = (&rows.index, self.row_count);
+        let records_length = self.header.sections[RECORDS].length;
+        let threads = codec_threads(total_chunks.div_ceil(4));
+        let per_thread = total_chunks.div_ceil(threads).max(1);
+        let parts = std::thread::scope(|scope| {
+            let workers = (0..total_chunks)
+                .step_by(per_thread)
+                .map(|first| {
+                    let last = (first + per_thread).min(total_chunks);
+                    let section = &section;
+                    scope.spawn(move || {
+                        let mut decoded = Vec::new();
+                        let mut packages = 0_u64;
+                        let mut maps = 0_u64;
+                        for chunk in first..last {
+                            let span = index.span(chunk, length);
+                            let bytes = section
+                                .get(span.start as usize..span.end as usize)
+                                .ok_or_else(|| corrupt("inventory chunk leaves its section"))?;
+                            let parsed =
+                                parse_chunk(index, row_count, records_length, chunk, bytes)?;
+                            for entry in &parsed.entries {
+                                packages += u64::from(entry.kind == EntryKind::Package);
+                                maps += u64::from(entry.is_map);
+                            }
+                            decoded.push((chunk, parsed));
+                        }
+                        Ok::<_, CatalogError>((decoded, packages, maps))
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Result<Vec<_>, CatalogError>>()
+        })?;
+        let mut packages = 0_u64;
+        let mut maps = 0_u64;
+        for (decoded_chunks, part_packages, part_maps) in parts {
+            packages += part_packages;
+            maps += part_maps;
+            for (chunk, decoded) in decoded_chunks {
+                if rows.chunks[chunk].set(decoded).is_ok() {
+                    rows.decoded.set(rows.decoded.get() + 1);
                 }
             }
-            stream.finish(self)
-        })
+        }
+        if packages != self.header.packages || maps != self.header.maps {
+            return Err(corrupt("inventory counts do not match the snapshot header"));
+        }
+        Ok(())
     }
 
     /// Releases the decoded chunks once more than `retained` are decoded.
@@ -2449,17 +2480,56 @@ impl Snapshot {
             Some(paths) => paths,
             None => {
                 self.load_all_chunks()?;
-                let mut paths = Vec::new();
-                for id in 0..self.row_count {
-                    let (path, entry) = self.row(id)?;
-                    if entry.kind == EntryKind::Package {
-                        paths.push((
-                            folded_hash(path),
-                            u32::try_from(id).map_err(|_| corrupt("Catalog count exceeds u32"))?,
-                        ));
-                    }
+                let loaded_chunks: Vec<&Chunk> = rows
+                    .chunks
+                    .iter()
+                    .map(|cell| {
+                        cell.get()
+                            .ok_or_else(|| corrupt("inventory chunk was not loaded"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let total_chunks = loaded_chunks.len();
+                let threads = codec_threads(total_chunks.div_ceil(4));
+                let per_thread = total_chunks.div_ceil(threads).max(1);
+                let chunk_parts = std::thread::scope(|scope| {
+                    let chunks = loaded_chunks.as_slice();
+                    let workers = (0..total_chunks)
+                        .step_by(per_thread)
+                        .map(|first| {
+                            let last = (first + per_thread).min(total_chunks);
+                            scope.spawn(move || {
+                                let mut out = Vec::new();
+                                for (chunk_idx, chunk) in chunks[first..last].iter().enumerate() {
+                                    let base_id = (first + chunk_idx) * ROW_INDEX_INTERVAL;
+                                    for (offset, entry) in chunk.entries.iter().enumerate() {
+                                        if entry.kind == EntryKind::Package {
+                                            let id =
+                                                u32::try_from(base_id + offset).map_err(|_| {
+                                                    corrupt("Catalog count exceeds u32")
+                                                })?;
+                                            out.push((folded_hash(chunk.paths.get(offset)), id));
+                                        }
+                                    }
+                                }
+                                Ok::<_, CatalogError>(out)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    workers
+                        .into_iter()
+                        .map(|worker| {
+                            worker
+                                .join()
+                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        })
+                        .collect::<Result<Vec<_>, CatalogError>>()
+                })?;
+                let total_len: usize = chunk_parts.iter().map(Vec::len).sum();
+                let mut paths = Vec::with_capacity(total_len);
+                for part in chunk_parts {
+                    paths.extend(part);
                 }
-                paths.sort_unstable();
+                rayon::prelude::ParallelSliceMut::par_sort_unstable(paths.as_mut_slice());
                 rows.folded_paths.get_or_init(|| paths)
             }
         };

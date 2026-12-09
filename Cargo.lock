@@ -880,6 +880,8 @@ dependencies = [
  "game-text-index",
  "mimalloc",
  "process-metrics",
+ "rayon",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

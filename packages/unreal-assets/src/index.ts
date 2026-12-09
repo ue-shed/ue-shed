@@ -221,6 +221,33 @@ export {
 	nativeGameTextEngineClientLayer
 } from "./game-text-engine-client.js";
 export {
+	AssetQueryError,
+	type ExportFilterOptions,
+	type ExportSummary,
+	type ImportSummary,
+	type KeyValueField,
+	type MultiPackageFileHit,
+	type MultiPackageQueryResult,
+	type NativeQueryCommandOptions,
+	type NativeQueryCommandOutput,
+	normalizeMsysUnrealPath,
+	type PackageDataTableQueryResult,
+	type PackageExportQueryResult,
+	type PackageInfo,
+	type PackageNameEntry,
+	type PackageVersionInfo,
+	type QueriedDataTable,
+	type QueriedDataTableRow,
+	type QueriedExport,
+	type QueryFileError,
+	queryPackageDataTable,
+	queryPackageExports,
+	queryPackages,
+	readPackageInfo,
+	readPackageNames,
+	runNativeAssetQueryCommand
+} from "./package-query.js";
+export {
 	type BatchCell,
 	type BatchRow,
 	EngineBatch,

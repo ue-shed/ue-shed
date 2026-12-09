@@ -17,7 +17,7 @@ import {
 } from "./localization-flags.js";
 import { LocalizationOperation, LocalizationReviewFlag } from "@ue-shed/localization/browser";
 import { lazyWorkflow } from "../lazy-workflows.js";
-import { ChangeOutputFormat } from "../command-model.js";
+import { ChangeOutputFormat } from "./options.js";
 
 /**
  * `--files`, `--change`, `--shelved`, and `--from` with `--to`: the change a check reads; the

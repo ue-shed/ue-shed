@@ -25,6 +25,7 @@ mod inventory_digest;
 mod project_index;
 mod project_index_io;
 mod project_io;
+pub(crate) mod query;
 mod scanner;
 mod signature_arena;
 pub(crate) use disk_changes::{DiskChecks, check_disk};

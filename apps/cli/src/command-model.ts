@@ -58,8 +58,8 @@ const ChangeSelection = {
 	from: Schema.optionalKey(PositiveInt),
 	to: Schema.optionalKey(PositiveInt)
 };
-/** JSON for scripts, text for a dialog or a log, Markdown for a build summary or a review. */
-export const ChangeOutputFormat = Schema.Literals(["json", "text", "markdown"]);
+import { ChangeOutputFormat } from "./commands/options.js";
+export { ChangeOutputFormat };
 const EditorPlayAction = Schema.Literals([
 	"status",
 	"start",
@@ -295,6 +295,58 @@ export const CliCommand = Schema.TaggedUnion({
 		maximumAssets: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
 		names: Schema.optionalKey(Schema.Array(Schema.String)),
 		path: Schema.String,
+		...Reader
+	},
+	AssetsInfo: {
+		path: Schema.String,
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	AssetsNames: {
+		path: Schema.String,
+		pattern: Schema.optionalKey(Schema.String),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	AssetsExp: {
+		path: Schema.String,
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		outerPattern: Schema.optionalKey(Schema.String),
+		outerClassPattern: Schema.optionalKey(Schema.String),
+		rootOnly: Schema.optionalKey(Schema.Boolean),
+		fields: Schema.optionalKey(Schema.Array(Schema.String)),
+		childFields: Schema.optionalKey(Schema.Array(Schema.String)),
+		where: Schema.optionalKey(Schema.Array(Schema.String)),
+		box: Schema.optionalKey(Schema.String),
+		format: Schema.optionalKey(Schema.Literals(["text", "flat", "json"])),
+		...Reader
+	},
+	AssetsDt: {
+		path: Schema.String,
+		rowsPattern: Schema.optionalKey(Schema.String),
+		fields: Schema.optionalKey(Schema.Array(Schema.String)),
+		where: Schema.optionalKey(Schema.Array(Schema.String)),
+		format: Schema.optionalKey(Schema.Literals(["text", "table", "flat", "json"])),
+		...Reader
+	},
+	AssetsQuery: {
+		paths: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+		extensions: Schema.optionalKey(Schema.Array(Schema.String)),
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		outerPattern: Schema.optionalKey(Schema.String),
+		outerClassPattern: Schema.optionalKey(Schema.String),
+		rowsPattern: Schema.optionalKey(Schema.String),
+		rootOnly: Schema.optionalKey(Schema.Boolean),
+		includeAllProperties: Schema.optionalKey(Schema.Boolean),
+		fields: Schema.optionalKey(Schema.Array(Schema.String)),
+		childFields: Schema.optionalKey(Schema.Array(Schema.String)),
+		where: Schema.optionalKey(Schema.Array(Schema.String)),
+		box: Schema.optionalKey(Schema.String),
+		concurrency: Schema.optionalKey(PositiveInt),
+		quiet: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "tsv", "flat", "json"])),
 		...Reader
 	},
 	TextScan: { ...Project, ...Reader },

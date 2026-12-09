@@ -3,6 +3,7 @@ import { Cause, Effect, Exit, Layer, Ref } from "effect";
 import { expect } from "vitest";
 import { CliRuntime, type CliRuntimeApi } from "./cli-runtime.js";
 import { runCli } from "./command.js";
+import { normalizeCliArgs } from "./msys-path.js";
 
 function runtimeLayer(output: Ref.Ref<string>, errors: Ref.Ref<string>, exitCode: Ref.Ref<number>) {
 	const runtime: CliRuntimeApi = {
@@ -259,5 +260,60 @@ it.effect("reports malformed authoring JSON before accessing a session", () =>
 		]).pipe(Effect.provide(runtimeLayer(output, errors, exitCode)), Effect.flip);
 		expect(error.message).toBe("Authoring value is not valid JSON.");
 		expect(yield* Ref.get(output)).toBe("");
+	})
+);
+
+it.effect("lists general-purpose asset query subcommands in assets --help", () =>
+	Effect.gen(function* () {
+		const output = yield* Ref.make("");
+		const errors = yield* Ref.make("");
+		const exitCode = yield* Ref.make(0);
+
+		yield* runCli(["assets", "--help"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+
+		const text = yield* Ref.get(output);
+		expect(text).toContain("info");
+		expect(text).toContain("names");
+		expect(text).toContain("exp");
+		expect(text).toContain("dt");
+		expect(text).toContain("query");
+		expect(yield* Ref.get(errors)).toBe("");
+		expect(yield* Ref.get(exitCode)).toBe(0);
+	})
+);
+
+it.effect("rejects invalid assets query format and concurrency with exit code 2", () =>
+	Effect.gen(function* () {
+		const output = yield* Ref.make("");
+		const errors = yield* Ref.make("");
+		const exitCode = yield* Ref.make(0);
+
+		yield* runCli(["assets", "query", "Content", "--format", "yaml"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+		expect(yield* Ref.get(exitCode)).toBe(2);
+
+		yield* Ref.set(exitCode, 0);
+		yield* Ref.set(errors, "");
+		yield* runCli(["assets", "query", "Content", "--concurrency", "0"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+		expect(yield* Ref.get(errors)).toContain("--concurrency requires a positive integer");
+		expect(yield* Ref.get(exitCode)).toBe(2);
+	})
+);
+
+it.effect("reverses Windows Git Bash MSYS path rewriting on CLI arguments", () =>
+	Effect.sync(() => {
+		expect(
+			normalizeCliArgs([
+				"assets",
+				"info",
+				"C:/Program Files/Git/Game/Maps/L_Town",
+				"--path=C:/msys64/Game/Data"
+			])
+		).toEqual(["assets", "info", "/Game/Maps/L_Town", "--path=/Game/Data"]);
 	})
 );

@@ -39,7 +39,9 @@ Apply 1.3 adds a `cause` to a `command_failed` error, naming why the command fai
 `stale_cell`, `unknown_row`, `rename_conflict` or `expected_enum`); `code` stays `command_failed`.
 
 Save 1.2 reports each package that failed with a `code`: `table_not_found` when the DataTable
-could not be loaded, `save_failed` when Unreal could not save the package.
+could not be loaded, `save_failed` when Unreal could not save the package. A package file that
+is read-only, as a file under source control is until it is checked out, fails with `save_failed`
+and a message that says so. Save never checks a file out or prompts for it.
 
 The table fingerprint leaves text identity out, so Apply 1.1 clients still match it. Apply 1.2
 checks identity per command instead:

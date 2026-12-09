@@ -23,13 +23,14 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_SEQUENTIAL_SCAN,
-    FILE_FLAGS_AND_ATTRIBUTES, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
-    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
-    FileStandardInfo, GetFileInformationByHandleEx, GetFullPathNameW, OPEN_EXISTING, SYNCHRONIZE,
-    SetFileTime,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_SEQUENTIAL_SCAN, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
+    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFullPathNameW, OPEN_EXISTING,
+    SYNCHRONIZE, SetFileTime,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -110,12 +111,18 @@ pub(crate) fn open_read_no_atime(path: &Path) -> io::Result<File> {
 }
 
 pub(crate) fn file_signature(file: &File) -> io::Result<Option<(u64, u64)>> {
-    let mut basic = FILE_BASIC_INFO::default();
-    query_information(file, FileBasicInfo, &mut basic)?;
-    if basic.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    // SAFETY: `file` is an open handle and `info` points to a valid `BY_HANDLE_FILE_INFORMATION`.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    let info = unsafe { info.assume_init() };
+    if info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
         return Ok(None);
     }
-    if basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+    if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
         let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
         query_information(file, FileAttributeTagInfo, &mut tag)?;
         if tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
@@ -124,7 +131,10 @@ pub(crate) fn file_signature(file: &File) -> io::Result<Option<(u64, u64)>> {
             return Ok(None);
         }
     }
-    Ok(Some((file_len(file)?, filetime_nanos(basic.LastWriteTime))))
+    let size = (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow);
+    let write_ticks = (i64::from(info.ftLastWriteTime.dwHighDateTime as i32) << 32)
+        | i64::from(info.ftLastWriteTime.dwLowDateTime);
+    Ok(Some((size, filetime_nanos(write_ticks))))
 }
 
 pub(crate) fn file_len(file: &File) -> io::Result<u64> {

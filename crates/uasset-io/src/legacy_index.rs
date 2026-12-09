@@ -847,15 +847,19 @@ fn render_why_text(report: &WhyPathsReport) -> String {
 }
 
 fn render_namegrep_text(hits: &[NameGrepHit]) -> String {
-    let mut out = String::new();
+    let mut out = String::with_capacity(hits.len().saturating_mul(96));
     for hit in hits {
-        let _ = writeln!(
-            out,
-            "{}\t{}\t{}",
-            hit.package_name,
-            hit.package_path,
-            hit.matched_names.join(",")
-        );
+        out.push_str(&hit.package_name);
+        out.push('\t');
+        out.push_str(&hit.package_path);
+        out.push('\t');
+        for (idx, name) in hit.matched_names.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push_str(name);
+        }
+        out.push('\n');
     }
     out
 }

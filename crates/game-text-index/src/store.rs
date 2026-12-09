@@ -260,7 +260,9 @@ pub fn open_root(configuration: &Configuration) -> Result<(Value, Value)> {
 pub(crate) struct OpenedRoot {
     pub manifest: Value,
     pub root: Value,
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub segments: Vec<Reader>,
+    #[cfg_attr(not(feature = "engine"), allow(dead_code))]
     pub layers: std::collections::HashMap<String, Reader>,
 }
 fn validate_layer(

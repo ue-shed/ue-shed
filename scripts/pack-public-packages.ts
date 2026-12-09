@@ -675,6 +675,16 @@ async function packAndValidate(
 	) {
 		failures.push(`${ENGINE_WINDOWS_PACKAGE_NAME} must contain its Job Object supervisor`);
 	}
+	if (workspacePackage.name === "@ue-shed/uasset-win32-x64") {
+		if (!files.includes("package/bin/uasset.exe")) {
+			failures.push("@ue-shed/uasset-win32-x64 must contain package/bin/uasset.exe");
+		}
+		if (!files.includes("package/bin/game-text-engine.exe")) {
+			failures.push(
+				"@ue-shed/uasset-win32-x64 must contain package/bin/game-text-engine.exe"
+			);
+		}
+	}
 	if (failures.length > 0) {
 		throw new Error(
 			`${workspacePackage.name} pack validation failed:\n- ${failures.join("\n- ")}`
@@ -715,6 +725,8 @@ export async function packPublicPackages({
 			...(windowsTarget === undefined ? [] : ["--target", windowsTarget]),
 			"-p",
 			"uasset-io",
+			"-p",
+			"game-text-index",
 			"-p",
 			"engine-process-supervisor"
 		];

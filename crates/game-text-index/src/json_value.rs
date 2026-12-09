@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 /// A dictionary string wraps the entire JSON document in one scalar view. Remove that outer
 /// encoding before parsing, so literal reserved scalars in nested strings are escaped once.
+#[cfg(feature = "engine")]
 pub(crate) fn parse_stored(view: &str) -> Result<serde_json::Value> {
     let text = Wtf8Buf::from_view(view);
     parse(text.to_utf8()?)
@@ -67,6 +68,7 @@ pub(crate) fn parse_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> 
     Ok(serde_json::from_str(&output)?)
 }
 
+#[cfg(feature = "engine")]
 pub(crate) fn parse_stored_as<T: serde::de::DeserializeOwned>(view: &str) -> Result<T> {
     let text = Wtf8Buf::from_view(view);
     parse_as(text.to_utf8()?)

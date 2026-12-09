@@ -218,7 +218,8 @@ export {
 	type EngineProgressObserver,
 	type EngineTextSink,
 	NativeGameTextEngineClient,
-	nativeGameTextEngineClientLayer
+	nativeGameTextEngineClientLayer,
+	resolveGameTextEngineExecutable
 } from "./game-text-engine-client.js";
 export {
 	AssetQueryError,

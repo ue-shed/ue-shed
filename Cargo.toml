@@ -10,5 +10,8 @@ debug = "line-tables-only"
 
 [profile.release]
 # Fat LTO inlines across the parser, inspection and IO crates: decode measured 5-10% faster.
+# Keep full speed optimization (opt-level = 3); size-optimizing hot JSON/catalog crates regressed
+# throughput 11-61%.
 lto = "fat"
 codegen-units = 1
+strip = "symbols"

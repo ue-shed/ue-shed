@@ -736,6 +736,7 @@ fn request(
 
 fn emit_scan_output(output: direct_executor::ScanOutput) -> u8 {
     let partial = output.partial;
+    let mut buf = Vec::with_capacity(4096);
     for diagnostic in output.diagnostics {
         if write_json_line(&json!({
             "event": "error",
@@ -748,47 +749,17 @@ fn emit_scan_output(output: direct_executor::ScanOutput) -> u8 {
             return EXIT_IO;
         }
     }
-    for entry in output.inventory {
-        let mut value = match serde_json::to_value(entry) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize inventory output: {error}");
-                return EXIT_INTERNAL;
-            }
-        };
-        value["event"] = Value::String("inventory".to_owned());
-        if write_json_value_line(&value) != EXIT_SUCCESS {
+    for entry in &output.inventory {
+        if write_tagged_json_line(&mut buf, "inventory", entry) != EXIT_SUCCESS {
             return EXIT_IO;
         }
     }
-    for entry in output.entries {
-        let mut value = match serde_json::to_value(entry) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize scan output: {error}");
-                return EXIT_INTERNAL;
-            }
-        };
-        value["event"] = Value::String("asset".to_owned());
-        if write_json_value_line(&value) != EXIT_SUCCESS {
+    for entry in &output.entries {
+        if write_tagged_json_line(&mut buf, "asset", entry) != EXIT_SUCCESS {
             return EXIT_IO;
         }
     }
-    let mut summary = match serde_json::to_value(output.summary) {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("uasset: failed to serialize scan summary: {error}");
-            return EXIT_INTERNAL;
-        }
-    };
-    summary["event"] = Value::String("summary".to_owned());
-    if summary.get("inventoryComplete").is_some_and(Value::is_null) {
-        summary["inventoryComplete"] = Value::Bool(false);
-    }
-    if summary.get("inventoryFiles").is_some_and(Value::is_null) {
-        summary["inventoryFiles"] = Value::from(0_u64);
-    }
-    if write_json_value_line(&summary) != EXIT_SUCCESS {
+    if write_tagged_json_line(&mut buf, "summary", &output.summary) != EXIT_SUCCESS {
         return EXIT_IO;
     }
     if partial { EXIT_PARTIAL } else { EXIT_SUCCESS }
@@ -812,15 +783,12 @@ fn emit_projection_output(
         }
     }
     for result in results {
-        let value = match serde_json::to_value(result) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize projection output: {error}");
-                return EXIT_INTERNAL;
-            }
+        let code = match result {
+            ResultFrame::ExtractText { event } => write_json_line(&event),
+            ResultFrame::ExtractTexture { event } => write_json_line(&event),
+            _ => write_json_line(&Value::Null),
         };
-        let event = value.get("event").cloned().unwrap_or(Value::Null);
-        if write_json_value_line(&event) != EXIT_SUCCESS {
+        if code != EXIT_SUCCESS {
             return EXIT_IO;
         }
     }
@@ -853,6 +821,38 @@ fn render_inspection_text(inspection: &uasset_inspection::generic::InspectOutput
     output
 }
 
+fn write_tagged_json_line<T: serde::Serialize>(
+    buf: &mut Vec<u8>,
+    event_tag: &str,
+    value: &T,
+) -> u8 {
+    buf.clear();
+    if let Err(error) = serde_json::to_writer(&mut *buf, value) {
+        eprintln!("uasset: failed to serialize JSON output: {error}");
+        return EXIT_INTERNAL;
+    }
+    let mut stdout = io::stdout().lock();
+    let res = if buf.first() == Some(&b'{') {
+        let rest = if buf.len() > 2 { &buf[1..] } else { b"}" };
+        let sep: &[u8] = if buf.len() > 2 { b"\"," } else { b"\"" };
+        stdout
+            .write_all(b"{\"event\":\"")
+            .and_then(|()| stdout.write_all(event_tag.as_bytes()))
+            .and_then(|()| stdout.write_all(sep))
+            .and_then(|()| stdout.write_all(rest))
+            .and_then(|()| stdout.write_all(b"\n"))
+    } else {
+        stdout.write_all(buf).and_then(|()| stdout.write_all(b"\n"))
+    };
+    match res {
+        Ok(()) => EXIT_SUCCESS,
+        Err(error) => {
+            eprintln!("uasset: could not write stdout: {error}");
+            EXIT_IO
+        }
+    }
+}
+
 fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
     match serde_json::to_vec(value) {
         Ok(mut bytes) => {
@@ -864,10 +864,6 @@ fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
             EXIT_INTERNAL
         }
     }
-}
-
-fn write_json_value_line(value: &Value) -> u8 {
-    write_json_line(value)
 }
 
 fn write_stdout(bytes: &[u8]) -> u8 {

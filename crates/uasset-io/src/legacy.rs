@@ -32,9 +32,13 @@ const DEFAULT_SAVED_WORLD_MAXIMUM_ASSETS: usize = 100_000;
 pub fn run(arguments: Vec<OsString>) -> u8 {
     if let Some((first, rest)) = arguments.split_first()
         && let Some(command) = first.to_str()
-        && let Some(exit_code) = crate::legacy_query::try_run(command, rest)
     {
-        return exit_code;
+        if command == "index" {
+            return crate::legacy_index::run(rest);
+        }
+        if let Some(exit_code) = crate::legacy_query::try_run(command, rest) {
+            return exit_code;
+        }
     }
     match Command::parse(arguments) {
         Ok(Command::Help) => write_stdout(HELP.as_bytes()),
@@ -911,7 +915,7 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|inspect|authoring|animation|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|index|inspect|authoring|animation|scan|saved-world> <path> [options]";
 
 const HELP: &str = concat!(
     "uasset — Unreal asset inspection and project IO\n\n",
@@ -921,6 +925,7 @@ const HELP: &str = concat!(
     "  exp         Inspect and filter exports inside one package (--class/--name/--where/--fields).\n",
     "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
     "  query       Header-first parallel query across directories or package files.\n",
+    "  index       Project Index diagnostics (refresh|status|deps|refs|closure|why|namegrep|cook|subclasses).\n",
     "  inspect     Inspect one package as text or JSON.\n",
     "  authoring   Emit the typed authoring snapshot for one DataTable package.\n",
     "  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n",

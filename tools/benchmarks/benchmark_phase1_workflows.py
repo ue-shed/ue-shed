@@ -561,6 +561,11 @@ def main() -> int:
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
         # 4. Project Index queries: warm session AND cold single-shot protocol
+        def count_query_results(query: dict[str, Any], items: list[dict[str, Any]]) -> int:
+            if query.get("kind") == "dependencies" and not query.get("transitive"):
+                return sum(len(item.get("dependencies", [])) for item in items)
+            return len(items)
+
         def bench_query(name: str, query: dict[str, Any], max_pages: int = 80, also_cold: bool = False) -> None:
             samples: list[float] = []
             last_items: list[dict[str, Any]] = []
@@ -573,13 +578,14 @@ def main() -> int:
                 truncated = trunc
                 last_bytes = nbytes
             digest = sha256_json([item.get("packagePath") or item.get("mapPath") for item in last_items])
+            n_count = count_query_results(query, last_items)
             benchmarks[name] = {
                 "timing": summarize_samples(samples),
-                "count": len(last_items),
+                "count": n_count,
                 "output_bytes": last_bytes,
                 "truncated": truncated,
                 "sha256": digest,
-                "detail": f"{len(last_items)} pkgs" + (" (capped)" if truncated else ""),
+                "detail": f"{n_count} items" + (" (capped)" if truncated else ""),
             }
             if also_cold:
                 cold_s: list[float] = []
@@ -592,13 +598,14 @@ def main() -> int:
                     cold_items = items
                     cold_bytes = nbytes
                     cold_trunc = trunc
+                cold_count = count_query_results(query, cold_items)
                 benchmarks[name.replace("index.", "index.cold_", 1)] = {
                     "timing": summarize_samples(cold_s),
-                    "count": len(cold_items),
+                    "count": cold_count,
                     "output_bytes": cold_bytes,
                     "truncated": cold_trunc,
                     "sha256": sha256_json([item.get("packagePath") or item.get("mapPath") for item in cold_items]),
-                    "detail": f"{len(cold_items)} pkgs (cold proc/page)" + (" (capped)" if cold_trunc else ""),
+                    "detail": f"{cold_count} items (cold proc/page)" + (" (capped)" if cold_trunc else ""),
                 }
 
         bench_query(
@@ -712,6 +719,30 @@ def main() -> int:
                     "classes": [],
                 },
             )
+
+        # 5b. Native `uasset index` single-shot cached diagnostics (`namegrep`, `refs`, `closure`)
+        for probe in manifest.get("name_probes", []):
+            safe = probe.lower().replace("_", "").replace("-", "")[:24]
+            if probe == "StaticMesh":
+                ng_samples: list[float] = []
+                ng_count = 0
+                ng_bytes = 0
+                for _ in range(args.runs):
+                    ms, rc, stdout, stderr = run_cold_command(
+                        [str(reader), "index", "namegrep", str(project_root), f"^{probe}$", "--cached", "--cache", str(cache_root)],
+                        timeout_s=120.0,
+                    )
+                    if rc != 0:
+                        raise RuntimeError(f"uasset index namegrep failed (rc={rc}): {stderr[:300]}")
+                    ng_samples.append(ms)
+                    ng_bytes = len(stdout)
+                    ng_count = sum(1 for ln in stdout.splitlines() if ln.strip())
+                benchmarks[f"index.cli_namegrep.{safe}"] = {
+                    "timing": summarize_samples(ng_samples),
+                    "count": ng_count,
+                    "output_bytes": ng_bytes,
+                    "detail": f"uasset index namegrep ^{probe}$ --cached ({ng_count} pkgs)",
+                }
 
         # 0b. Native `uasset --help` startup latency
         native_help_samples: list[float] = []

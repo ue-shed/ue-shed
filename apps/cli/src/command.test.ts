@@ -317,3 +317,26 @@ it.effect("reverses Windows Git Bash MSYS path rewriting on CLI arguments", () =
 		).toEqual(["assets", "info", "/Game/Maps/L_Town", "--path=/Game/Data"]);
 	})
 );
+
+it.effect("lists Project Index diagnostic subcommands in project-index --help", () =>
+	Effect.gen(function* () {
+		const output = yield* Ref.make("");
+		const errors = yield* Ref.make("");
+		const exitCode = yield* Ref.make(0);
+
+		yield* runCli(["project-index", "--help"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+
+		const text = yield* Ref.get(output);
+		expect(text).toContain("deps");
+		expect(text).toContain("refs");
+		expect(text).toContain("closure");
+		expect(text).toContain("why");
+		expect(text).toContain("namegrep");
+		expect(text).toContain("cook");
+		expect(text).toContain("subclasses");
+		expect(yield* Ref.get(errors)).toBe("");
+		expect(yield* Ref.get(exitCode)).toBe(0);
+	})
+);

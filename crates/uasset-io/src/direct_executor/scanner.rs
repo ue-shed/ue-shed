@@ -43,14 +43,11 @@ const HEADER_PROBE_BYTES: usize = 16 * 1024;
 /// very large header gives the memory back.
 const HEADER_SCRATCH_RETAIN_BYTES: usize = 4 * 1024 * 1024;
 // Header parsing and post-read signature checks share these workers. Keep the same global
-// read-ahead bound when scaling up, and respect smaller hosts' available parallelism. Header reads
-// wait mostly on the operating system's file opens and reads rather than the CPU, so more workers
-// than cores still help; past 24 the gain is small while each worker's string dictionary and
-// buffers still cost memory.
-const MAX_HEADER_WORKERS: usize = 24;
-/// Keep read-ahead bounded while allowing workers to continue during a Catalog batch flush:
-/// workers never read more than this many packages past the first one not yet delivered.
-const HEADER_RESULT_BUFFER: usize = 1_024;
+// read-ahead bound when scaling up, and respect smaller hosts' available parallelism.
+const MAX_HEADER_WORKERS: usize = 32;
+/// Keep read-ahead bounded while preventing head-of-line stalls when one worker hits a large map
+/// or cold NTFS sector while the remaining workers are ready to claim more chunks.
+const HEADER_RESULT_BUFFER: usize = 4_096;
 /// Packages a worker claims at once. Small enough that one slow package (a very large map)
 /// holds back only its own chunk while the other workers keep claiming.
 const HEADER_CHUNK: usize = 16;
@@ -552,11 +549,16 @@ impl FilesystemProjectScanner {
         classes.sort_unstable();
         classes.dedup();
         classes.truncate(PROJECT_INDEX_MAX_CLASSES);
-        // The v1 profile keeps a bounded name-map sample for serialized-name queries.
-        let serialized_names = bounded_header_values(
-            index.names().iter().map(|name| name.as_ref()),
-            PROJECT_INDEX_MAX_NAMES,
-        );
+        // Profile 4 indexes the full deduplicated name table (bounded by PROJECT_INDEX_MAX_NAMES)
+        // in O(N log N) time so `serialized_names` and `namegrep` never silently drop names.
+        let mut serialized_names: Vec<String> = index
+            .names()
+            .iter()
+            .map(|name| name.as_ref().to_owned())
+            .collect();
+        serialized_names.sort_unstable();
+        serialized_names.dedup();
+        serialized_names.truncate(PROJECT_INDEX_MAX_NAMES);
         Ok(HeaderEvidence {
             header_data: Some(PackageHeaderData::from_header_index(&index)),
             profile_version: INDEX_PROFILE_VERSION,
@@ -973,6 +975,7 @@ fn within_dependency_limit<T>(dependencies: Vec<T>) -> Result<Vec<T>, Failure> {
 
 /// Keep the profile's lexicographically first unique values without cloning discarded evidence.
 /// Auxiliary storage is bounded by the output limit even for very large package name maps.
+#[cfg(test)]
 fn bounded_header_values<'a>(values: impl Iterator<Item = &'a str>, limit: usize) -> Vec<String> {
     if limit == 0 {
         return Vec::new();

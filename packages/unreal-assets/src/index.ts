@@ -248,6 +248,29 @@ export {
 	runNativeAssetQueryCommand
 } from "./package-query.js";
 export {
+	type IndexClosureClassSize,
+	type IndexClosurePackageEntry,
+	type IndexClosureReport,
+	type IndexCookReport,
+	type IndexDirectDepEntry,
+	type IndexDirectDepsReport,
+	type IndexNameGrepHit,
+	type IndexPackageRefEntry,
+	type IndexSubclassNode,
+	type IndexSubclassesReport,
+	type IndexWhyHop,
+	type IndexWhyPath,
+	type IndexWhyReport,
+	indexClosure,
+	indexCook,
+	indexDeps,
+	indexNamegrep,
+	indexRefs,
+	indexSubclasses,
+	indexWhy,
+	type ProjectIndexDiagnosticOptions
+} from "./project-index-diagnostics.js";
+export {
 	type BatchCell,
 	type BatchRow,
 	EngineBatch,

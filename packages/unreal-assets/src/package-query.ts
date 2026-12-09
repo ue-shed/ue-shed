@@ -217,12 +217,15 @@ export interface ExportFilterOptions {
 export interface NativeQueryCommandOptions {
 	readonly reader?: string;
 	readonly args: ReadonlyArray<string>;
+	/** Exit codes treated as successful completions (defaults to `[0]`; diff accepts `[0, 1]`). */
+	readonly acceptedExitCodes?: ReadonlyArray<number>;
 }
 
-/** Captured UTF-8 standard output and standard error from `runNativeAssetQueryCommand`. */
+/** Captured UTF-8 standard output, standard error, and exit code from `runNativeAssetQueryCommand`. */
 export interface NativeQueryCommandOutput {
 	readonly stdout: string;
 	readonly stderr: string;
+	readonly exitCode: number;
 }
 
 const readerExecutableConfig = Config.option(Config.String("UE_SHED_UASSET_EXECUTABLE"));
@@ -300,8 +303,9 @@ export const runNativeAssetQueryCommand = Effect.fn("UnrealAssets.runNativeAsset
 				});
 			})
 		);
-		if (outcome.exitCode === 0) {
-			return { stdout: outcome.stdout, stderr: outcome.stderr };
+		const accepted = options.acceptedExitCodes ?? [0];
+		if (accepted.includes(outcome.exitCode)) {
+			return { stdout: outcome.stdout, stderr: outcome.stderr, exitCode: outcome.exitCode };
 		}
 		const info = classifyExitCode(outcome.exitCode);
 		const detail =
@@ -441,4 +445,117 @@ export const queryPackages = Effect.fn("UnrealAssets.queryPackages")(function* (
 	// SAFETY: Same-build native `uasset query --format json` serializes `MultiPackageQueryResult` (ADR 0012).
 	// Verified by: packages/unreal-assets/src/package-query.test.ts
 	return JSON.parse(result.stdout) as MultiPackageQueryResult;
+});
+
+/** Kind of semantic change detected between left and right packages. */
+export type PackageDiffChangeKind = "added" | "removed" | "changed";
+
+/** Package side associated with a decode error during semantic diffing. */
+export type PackageDiffSide = "left" | "right";
+
+/** Added or removed entry in a package's import, export, or name set. */
+export interface PackageDiffSetChange {
+	readonly kind: PackageDiffChangeKind;
+	readonly entry: string;
+}
+
+/** Object flag change on a matched export path. */
+export interface PackageDiffFlagChange {
+	readonly object_path: string;
+	readonly left_flags: number;
+	readonly right_flags: number;
+}
+
+/** Added, removed, or modified property or DataTable row value. */
+export interface PackageDiffPropertyChange {
+	readonly kind: PackageDiffChangeKind;
+	readonly path: string;
+	readonly left?: string;
+	readonly right?: string;
+}
+
+/** Export decode failure recorded truthfully on one side of a package diff. */
+export interface PackageDiffDecodeError {
+	readonly side: PackageDiffSide;
+	readonly object_path: string;
+	readonly message: string;
+}
+
+/** Summary counts across all sections of a {@link PackageDiff}. */
+export interface PackageDiffCounts {
+	readonly imports_added: number;
+	readonly imports_removed: number;
+	readonly exports_added: number;
+	readonly exports_removed: number;
+	readonly names_added: number;
+	readonly names_removed: number;
+	readonly flags_changed: number;
+	readonly properties_added: number;
+	readonly properties_removed: number;
+	readonly properties_changed: number;
+	readonly decode_errors: number;
+}
+
+/** Semantic value-by-value diff between two saved `.uasset` / `.umap` packages. */
+export interface PackageDiff {
+	readonly schema_version: number;
+	readonly left_label: string;
+	readonly right_label: string;
+	readonly left_bytes: number;
+	readonly right_bytes: number;
+	readonly identical_bytes: boolean;
+	readonly total_changes: number;
+	readonly counts: PackageDiffCounts;
+	readonly imports?: ReadonlyArray<PackageDiffSetChange>;
+	readonly exports?: ReadonlyArray<PackageDiffSetChange>;
+	readonly names?: ReadonlyArray<PackageDiffSetChange>;
+	readonly flags?: ReadonlyArray<PackageDiffFlagChange>;
+	readonly properties?: ReadonlyArray<PackageDiffPropertyChange>;
+	readonly decode_errors?: ReadonlyArray<PackageDiffDecodeError>;
+}
+
+/** Filter and section toggles for {@link diffPackages}. */
+export interface PackageDiffOptions {
+	readonly classPattern?: string;
+	readonly rowsPattern?: string;
+	readonly filterPattern?: string;
+	readonly includeImports?: boolean;
+	readonly includeExports?: boolean;
+	readonly includeNames?: boolean;
+	readonly includeFlags?: boolean;
+	readonly propertiesOnly?: boolean;
+	readonly reader?: string;
+}
+
+/**
+ * Computes a semantic value-by-value diff between two saved `.uasset` / `.umap` packages via
+ * `uasset diff --format json`. Both exit code `0` (identical) and `1` (differences found) return
+ * the typed {@link PackageDiff} payload.
+ */
+export const diffPackages = Effect.fn("UnrealAssets.diffPackages")(function* (
+	leftPath: string,
+	rightPath: string,
+	options: PackageDiffOptions = {}
+): Effect.fn.Return<PackageDiff, AssetQueryError> {
+	const args = ["diff", normalizeMsysUnrealPath(leftPath), normalizeMsysUnrealPath(rightPath)];
+	if (options.classPattern !== undefined) args.push("--class", options.classPattern);
+	if (options.rowsPattern !== undefined) args.push("--rows", options.rowsPattern);
+	if (options.filterPattern !== undefined) args.push("--filter", options.filterPattern);
+	if (options.propertiesOnly) {
+		args.push("--properties-only");
+	} else {
+		if (options.includeImports === false) args.push("--no-imports");
+		if (options.includeExports === false) args.push("--no-exports");
+		if (options.includeNames === false) args.push("--no-names");
+		if (options.includeFlags === false) args.push("--no-flags");
+	}
+	args.push("--format", "json");
+	const result = yield* runNativeAssetQueryCommand({
+		args,
+		acceptedExitCodes: [0, 1],
+		...(options.reader === undefined ? undefined : { reader: options.reader })
+	});
+	// SAFETY: Same-build native `uasset diff --format json` serializes `uasset_inspection::package_diff::PackageDiff` (ADR 0012).
+	// Verified by: packages/unreal-assets/src/package-query.test.ts
+	return JSON.parse(result.stdout) as PackageDiff;
 });

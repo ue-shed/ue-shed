@@ -36,6 +36,9 @@ pub fn run(arguments: Vec<OsString>) -> u8 {
         if command == "index" {
             return crate::legacy_index::run(rest);
         }
+        if command == "diff" {
+            return crate::legacy_diff::run(rest);
+        }
         if let Some(exit_code) = crate::legacy_query::try_run(command, rest) {
             return exit_code;
         }
@@ -915,7 +918,7 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|index|inspect|authoring|animation|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|diff|index|inspect|authoring|animation|scan|saved-world> <path> [options]";
 
 const HELP: &str = concat!(
     "uasset — Unreal asset inspection and project IO\n\n",
@@ -925,6 +928,7 @@ const HELP: &str = concat!(
     "  exp         Inspect and filter exports inside one package (--class/--name/--where/--fields).\n",
     "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
     "  query       Header-first parallel query across directories or package files.\n",
+    "  diff        Semantic value-by-value diff of two saved packages (exit 0 identical, 1 changed).\n",
     "  index       Project Index diagnostics (refresh|status|deps|refs|closure|why|namegrep|cook|subclasses).\n",
     "  inspect     Inspect one package as text or JSON.\n",
     "  authoring   Emit the typed authoring snapshot for one DataTable package.\n",

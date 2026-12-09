@@ -222,6 +222,7 @@ export {
 } from "./game-text-engine-client.js";
 export {
 	AssetQueryError,
+	diffPackages,
 	type ExportFilterOptions,
 	type ExportSummary,
 	type ImportSummary,
@@ -232,6 +233,15 @@ export {
 	type NativeQueryCommandOutput,
 	normalizeMsysUnrealPath,
 	type PackageDataTableQueryResult,
+	type PackageDiff,
+	type PackageDiffChangeKind,
+	type PackageDiffCounts,
+	type PackageDiffDecodeError,
+	type PackageDiffFlagChange,
+	type PackageDiffOptions,
+	type PackageDiffPropertyChange,
+	type PackageDiffSetChange,
+	type PackageDiffSide,
 	type PackageExportQueryResult,
 	type PackageInfo,
 	type PackageNameEntry,

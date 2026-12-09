@@ -279,6 +279,7 @@ it.effect("lists general-purpose asset query subcommands in assets --help", () =
 		expect(text).toContain("exp");
 		expect(text).toContain("dt");
 		expect(text).toContain("query");
+		expect(text).toContain("diff");
 		expect(yield* Ref.get(errors)).toBe("");
 		expect(yield* Ref.get(exitCode)).toBe(0);
 	})
@@ -301,6 +302,13 @@ it.effect("rejects invalid assets query format and concurrency with exit code 2"
 			Effect.provide(runtimeLayer(output, errors, exitCode))
 		);
 		expect(yield* Ref.get(errors)).toContain("--concurrency requires a positive integer");
+		expect(yield* Ref.get(exitCode)).toBe(2);
+
+		yield* Ref.set(exitCode, 0);
+		yield* Ref.set(errors, "");
+		yield* runCli(["assets", "diff", "a.uasset", "b.uasset", "--format", "yaml"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
 		expect(yield* Ref.get(exitCode)).toBe(2);
 	})
 );

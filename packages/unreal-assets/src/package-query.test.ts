@@ -3,6 +3,7 @@ import { it as effectIt } from "@effect/vitest";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+	diffPackages,
 	normalizeMsysUnrealPath,
 	queryPackageDataTable,
 	queryPackageExports,
@@ -17,6 +18,7 @@ const fixtureRoot = resolve(
 	"../../../fixtures/unreal-project/Content/Fixture"
 );
 const dtScalars = resolve(fixtureRoot, "Authoring/DT_Scalars.uasset");
+const daNative = resolve(fixtureRoot, "ParserNative/DA_Native.uasset");
 const cameraMap = resolve(fixtureRoot, "Cameras/L_CameraLoad.umap");
 
 describe("normalizeMsysUnrealPath", () => {
@@ -86,6 +88,30 @@ describe.skipIf(!executable)("native package query primitives", () => {
 			expect(dirQuery.files_scanned).toBeGreaterThan(0);
 			expect(dirQuery.files_matched).toBeGreaterThan(0);
 			expect(dirQuery.errors ?? []).toEqual([]);
+		})
+	);
+
+	effectIt.effect("diffs identical and distinct packages with section and key filters", () =>
+		Effect.gen(function* () {
+			const identical = yield* diffPackages(dtScalars, dtScalars, { reader: executable! });
+			expect(identical.identical_bytes).toBe(true);
+			expect(identical.total_changes).toBe(0);
+
+			const distinct = yield* diffPackages(dtScalars, daNative, {
+				propertiesOnly: true,
+				filterPattern: "^row:",
+				reader: executable!
+			});
+			expect(distinct.identical_bytes).toBe(false);
+			expect(distinct.total_changes).toBeGreaterThan(0);
+			expect(distinct.imports ?? []).toEqual([]);
+			expect(distinct.exports ?? []).toEqual([]);
+			expect(distinct.names ?? []).toEqual([]);
+			expect(distinct.flags ?? []).toEqual([]);
+			expect((distinct.properties ?? []).length).toBeGreaterThan(0);
+			expect(
+				(distinct.properties ?? []).every((entry) => entry.path.startsWith("row:"))
+			).toBe(true);
 		})
 	);
 });

@@ -890,6 +890,34 @@ def main() -> int:
                     "timing": summarize_samples(dt_samples),
                     "detail": f"uasset dt --format table ({manifest['samples']['datatable']['relative_path']})",
                 }
+        if "map" in manifest.get("samples", {}):
+            map_path = str((project_root / manifest["samples"]["map"]["relative_path"]).resolve())
+            diff_same_samples: list[float] = []
+            for _ in range(args.runs):
+                ms, rc, _, _ = run_cold_command([str(reader), "diff", map_path, map_path])
+                if rc == 0:
+                    diff_same_samples.append(ms)
+            if diff_same_samples:
+                benchmarks["diff.cold.identical_map"] = {
+                    "timing": summarize_samples(diff_same_samples),
+                    "detail": f"uasset diff identical ({manifest['samples']['map']['relative_path']})",
+                }
+        if "datatable" in manifest.get("samples", {}) and "dataasset" in manifest.get("samples", {}):
+            dt_path = str((project_root / manifest["samples"]["datatable"]["relative_path"]).resolve())
+            da_path = str((project_root / manifest["samples"]["dataasset"]["relative_path"]).resolve())
+            diff_distinct_samples: list[float] = []
+            diff_bytes = 0
+            for _ in range(args.runs):
+                ms, rc, stdout, _ = run_cold_command([str(reader), "diff", dt_path, da_path])
+                if rc in (0, 1):
+                    diff_distinct_samples.append(ms)
+                    diff_bytes = len(stdout)
+            if diff_distinct_samples:
+                benchmarks["diff.cold.distinct"] = {
+                    "timing": summarize_samples(diff_distinct_samples),
+                    "output_bytes": diff_bytes,
+                    "detail": "uasset diff (datatable vs dataasset)",
+                }
 
         # 7. Single-package inspection (warm protocol-session + cold process)
         for sample_kind, info in manifest.get("samples", {}).items():

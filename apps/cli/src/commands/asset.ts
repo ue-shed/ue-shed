@@ -36,6 +36,10 @@ const runAssetsQuery = lazyWorkflow(
 	() => import("../workflows/asset-query.js"),
 	(module) => module.runAssetsQuery
 );
+const runAssetsDiff = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsDiff
+);
 const runTextReview = lazyWorkflow(
 	() => import("../asset-workflows.js"),
 	(module) => module.runTextReview
@@ -336,6 +340,69 @@ const assetsQueryCommand = Command.make(
 	)
 );
 
+const assetsDiffCommand = Command.make(
+	"diff",
+	{
+		leftPath: Argument.String("left-path"),
+		rightPath: Argument.String("right-path"),
+		classPattern: optionalFlag("class"),
+		rowsPattern: optionalFlag("rows"),
+		filterPattern: optionalFlag("filter"),
+		noImports: Flag.Boolean("no-imports").pipe(Flag.optional),
+		noExports: Flag.Boolean("no-exports").pipe(Flag.optional),
+		noNames: Flag.Boolean("no-names").pipe(Flag.optional),
+		noFlags: Flag.Boolean("no-flags").pipe(Flag.optional),
+		propertiesOnly: Flag.Boolean("properties-only").pipe(Flag.optional),
+		format: infoFormatFlag,
+		reader: readerFlag
+	},
+	({
+		leftPath,
+		rightPath,
+		classPattern,
+		rowsPattern,
+		filterPattern,
+		noImports,
+		noExports,
+		noNames,
+		noFlags,
+		propertiesOnly,
+		format,
+		reader
+	}) => {
+		const classValue = optionalValue(classPattern);
+		const rowsValue = optionalValue(rowsPattern);
+		const filterValue = optionalValue(filterPattern);
+		const noImportsValue = optionalValue(noImports);
+		const noExportsValue = optionalValue(noExports);
+		const noNamesValue = optionalValue(noNames);
+		const noFlagsValue = optionalValue(noFlags);
+		const propertiesOnlyValue = optionalValue(propertiesOnly);
+		const formatValue = optionalValue(format);
+		return runAssetsDiff({
+			_tag: "AssetsDiff",
+			leftPath,
+			rightPath,
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(rowsValue === undefined ? undefined : { rowsPattern: rowsValue }),
+			...(filterValue === undefined ? undefined : { filterPattern: filterValue }),
+			...(noImportsValue === undefined ? undefined : { noImports: noImportsValue }),
+			...(noExportsValue === undefined ? undefined : { noExports: noExportsValue }),
+			...(noNamesValue === undefined ? undefined : { noNames: noNamesValue }),
+			...(noFlagsValue === undefined ? undefined : { noFlags: noFlagsValue }),
+			...(propertiesOnlyValue === undefined
+				? undefined
+				: { propertiesOnly: propertiesOnlyValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Semantic value-by-value diff of two saved packages (exit 0 identical, 1 differences found)."
+	)
+);
+
 export const assetsCommand = Command.make("assets").pipe(
 	Command.withDescription("Inspect saved Unreal assets."),
 	Command.withSubcommands([
@@ -344,6 +411,7 @@ export const assetsCommand = Command.make("assets").pipe(
 		assetsExpCommand,
 		assetsDtCommand,
 		assetsQueryCommand,
+		assetsDiffCommand,
 		assetsScanCommand,
 		...(["blueprint", "sequence"] as const).map((name) =>
 			Command.make(

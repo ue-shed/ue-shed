@@ -5,21 +5,27 @@ import { it as effectIt } from "@effect/vitest";
 import { Effect } from "effect";
 import { afterAll, describe, expect } from "vitest";
 import {
+	exportProjectIndexSnapshot,
 	indexClosure,
 	indexCook,
 	indexDeps,
 	indexNamegrep,
 	indexRefs,
 	indexSubclasses,
-	indexWhy
+	indexWhy,
+	seedProjectIndexSnapshot,
+	warmProjectIndexCache
 } from "./project-index-diagnostics.js";
 
 const executable = process.env.UE_SHED_UASSET_EXECUTABLE;
 const fixtureProject = resolve(import.meta.dirname, "../../../fixtures/unreal-project");
 const cacheDir = mkdtempSync(join(tmpdir(), "ue-shed-tool209-"));
+const seedCacheDir = mkdtempSync(join(tmpdir(), "ue-shed-tool234-seed-"));
+const snapshotFile = join(seedCacheDir, "portable.catalog");
 
 afterAll(() => {
 	rmSync(cacheDir, { recursive: true, force: true });
+	rmSync(seedCacheDir, { recursive: true, force: true });
 });
 
 describe.skipIf(!executable)("Project Index diagnostic commands", () => {
@@ -79,6 +85,63 @@ describe.skipIf(!executable)("Project Index diagnostic commands", () => {
 
 				const subs = yield* indexSubclasses(fixtureProject, "Actor", cachedOpts);
 				expect(subs.base_class).toBe("Actor");
+
+				// Export portable snapshot, seed into an empty cache, query immediately with --cached,
+				// verify overwrite guard, and run lock-free cache warm-up.
+				const exported = yield* exportProjectIndexSnapshot(
+					fixtureProject,
+					snapshotFile,
+					opts
+				);
+				expect(exported.package_count).toBeGreaterThan(0);
+				expect(exported.bytes).toBeGreaterThan(0);
+				expect(exported.fingerprint.length).toBe(16);
+
+				const seededOpts = { cacheRoot: seedCacheDir, reader: executable! };
+				const seeded = yield* seedProjectIndexSnapshot(
+					fixtureProject,
+					snapshotFile,
+					seededOpts
+				);
+				expect(seeded.package_count).toBe(exported.package_count);
+				expect(seeded.fingerprint).toBe(exported.fingerprint);
+				expect(seeded.replaced_existing).toBe(false);
+
+				// Re-seeding without force refuses to overwrite an existing ready catalog.
+				const overwriteErr = yield* seedProjectIndexSnapshot(
+					fixtureProject,
+					snapshotFile,
+					seededOpts
+				).pipe(Effect.flip);
+				expect(overwriteErr.message).toContain("--force");
+
+				// Immediate --cached query against seeded catalog matches live hits.
+				const seededHits = yield* indexNamegrep(fixtureProject, "^DataTable$", {
+					...seededOpts,
+					cached: true
+				});
+				expect(seededHits.length).toBe(hits.length);
+
+				// Force re-seed succeeds and increments generation.
+				const forceSeeded = yield* seedProjectIndexSnapshot(fixtureProject, snapshotFile, {
+					...seededOpts,
+					force: true
+				});
+				expect(forceSeeded.replaced_existing).toBe(true);
+				expect(forceSeeded.generation).toBeGreaterThan(seeded.generation);
+
+				// Lock-free warm-up reads from the seeded catalog path list and supports --limit/--filter.
+				const warmed = yield* warmProjectIndexCache(fixtureProject, {
+					...seededOpts,
+					concurrency: 4,
+					filter: "DT_Scalars",
+					limit: 2
+				});
+				expect(warmed.source).toBe("catalog");
+				expect(warmed.files_warmed).toBeGreaterThan(0);
+				expect(warmed.files_warmed).toBeLessThanOrEqual(2);
+				expect(warmed.errors).toBe(0);
+				expect(warmed.bytes_read).toBeGreaterThan(0);
 			})
 	);
 });

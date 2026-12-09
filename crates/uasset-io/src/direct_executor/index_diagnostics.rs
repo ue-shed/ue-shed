@@ -21,8 +21,10 @@ pub(crate) use super::catalog::EdgeFilter;
 use super::catalog::{IndexScope, project_id_for};
 use super::catalog_binary::BinaryCatalog;
 pub(crate) use super::catalog_binary::{
-    ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, WhyPathsReport,
+    ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, SnapshotExportReport,
+    SnapshotSeedReport, WhyPathsReport,
 };
+use super::project_index::ProjectScanner as _;
 use super::project_index_io::{
     ProjectIndexRefreshOutput, RefreshOptions, open_catalog, open_catalog_for_status,
     refresh as refresh_catalog, status as catalog_status,
@@ -105,6 +107,219 @@ pub(crate) fn run_status(
     let scope = index_scope(plugins);
     let catalog = open_catalog_for_status(&cache, project_root, scope, None)?;
     Ok(catalog_status(&catalog))
+}
+
+/// Exports the committed Project Index generation as a single verified portable `.catalog` base
+/// snapshot (compacting base + delta when present without mutating the live catalog).
+pub(crate) fn run_export(
+    project_root: &str,
+    output_path: &Path,
+    cache_root: Option<&Path>,
+    plugins: bool,
+) -> Result<SnapshotExportReport, Failure> {
+    let cache = resolve_cache_root(cache_root);
+    let scope = index_scope(plugins);
+    let project_id = project_id_for(project_root, scope);
+    let catalog = BinaryCatalog::open_for_query(Path::new(&cache), &project_id)
+        .map_err(|e| Failure::new("catalog", e.to_string(), false))?;
+    catalog
+        .export_snapshot(output_path)
+        .map_err(|e| Failure::new("catalog", e.to_string(), false))
+}
+
+/// Validates and atomically installs a portable base `.catalog` snapshot into the local Project
+/// Index cache for `project_root`, clearing any source-machine USN journal cursor.
+pub(crate) fn run_seed(
+    project_root: &str,
+    snapshot_path: &Path,
+    cache_root: Option<&Path>,
+    plugins: bool,
+    force: bool,
+    cancellation: &CancellationToken,
+) -> Result<SnapshotSeedReport, Failure> {
+    let cache = resolve_cache_root(cache_root);
+    let scope = index_scope(plugins);
+    let scanner = scanner::FilesystemProjectScanner::new(project_root, scope, cancellation)?;
+    let mounts = scanner.mount_points();
+    let project_id = project_id_for(project_root, scope);
+    BinaryCatalog::seed_snapshot(
+        Path::new(&cache),
+        &project_id,
+        &mounts,
+        snapshot_path,
+        force,
+    )
+    .map_err(|e| {
+        let code = match e {
+            super::catalog::CatalogError::InvalidRequest { .. } => "invalid_request",
+            _ => "catalog",
+        };
+        Failure::new(code, e.to_string(), false)
+    })
+}
+
+/// Summary returned by [`run_warm`] after pre-reading package headers to warm OS/AV caches.
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct WarmCacheReport {
+    pub(crate) source: String,
+    pub(crate) total_candidates: usize,
+    pub(crate) files_warmed: usize,
+    pub(crate) files_missing: usize,
+    pub(crate) errors: usize,
+    pub(crate) bytes_read: u64,
+    pub(crate) concurrency: usize,
+    pub(crate) elapsed_ms: f64,
+}
+
+const DEFAULT_WARM_CONCURRENCY: usize = 8;
+const MAX_WARM_CONCURRENCY: usize = 64;
+const WARM_PROBE_BYTES: usize = 16 * 1024;
+const WARM_CHUNK_SIZE: usize = 16;
+
+/// Lock-free background pre-warmer: opens `.uasset`/`.umap` headers in optimal alphabetical path
+/// order via `fast_fs::open_read_no_atime` + 16 KiB sequential read at bounded concurrency.
+///
+/// Populates the OS standby page cache and clears synchronous first-open AV scans without holding
+/// the Project Index writer lock or modifying file atimes/USN records.
+pub(crate) fn run_warm(
+    project_root: &str,
+    cache_root: Option<&Path>,
+    plugins: bool,
+    concurrency: Option<usize>,
+    filter_pattern: Option<&str>,
+    limit: Option<usize>,
+    cancellation: &CancellationToken,
+) -> Result<WarmCacheReport, Failure> {
+    use std::io::Read as _;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    let started = Instant::now();
+    let filter = filter_pattern
+        .map(|pat| compile_query_regex(pat, "--filter"))
+        .transpose()?;
+    let cache = resolve_cache_root(cache_root);
+    let scope = index_scope(plugins);
+    let project_id = project_id_for(project_root, scope);
+
+    // Prefer the committed catalog's path list (zero directory walk, zero writer lock); fall back
+    // to a filesystem walk when no catalog has been created yet.
+    let (source, mut paths) = match BinaryCatalog::open_for_query(Path::new(&cache), &project_id) {
+        Ok(catalog)
+            if matches!(
+                super::project_index::status(&catalog),
+                super::catalog::CatalogStatus::Ready { .. }
+            ) =>
+        {
+            let listed = catalog
+                .all_package_paths()
+                .map_err(|e| Failure::new("catalog", e.to_string(), false))?;
+            ("catalog".to_owned(), listed)
+        }
+        _ => {
+            let fs_scanner =
+                scanner::FilesystemProjectScanner::new(project_root, scope, cancellation)?;
+            let arena = fs_scanner
+                .enumerate(project_root, cancellation)
+                .map_err(|e| Failure::new("io", e.to_string(), false))?;
+            let mut listed = Vec::with_capacity(arena.len());
+            for idx in 0..arena.len() {
+                let sig = arena.signature(idx);
+                if sig.kind == super::catalog::EntryKind::Package {
+                    listed.push(sig.relative_path);
+                }
+            }
+            ("filesystem".to_owned(), listed)
+        }
+    };
+
+    if let Some(rx) = &filter {
+        paths.retain(|p| rx.is_match(p));
+    }
+    let total_candidates = paths.len();
+    if let Some(max_files) = limit
+        && paths.len() > max_files
+    {
+        paths.truncate(max_files);
+    }
+
+    let workers = concurrency
+        .unwrap_or(DEFAULT_WARM_CONCURRENCY)
+        .clamp(1, MAX_WARM_CONCURRENCY)
+        .min(paths.len().max(1));
+
+    let root = Path::new(project_root);
+    let cursor = AtomicUsize::new(0);
+    let files_warmed = AtomicUsize::new(0);
+    let files_missing = AtomicUsize::new(0);
+    let errors = AtomicUsize::new(0);
+    let bytes_read = AtomicU64::new(0);
+
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            let paths = &paths;
+            let cursor = &cursor;
+            let files_warmed = &files_warmed;
+            let files_missing = &files_missing;
+            let errors = &errors;
+            let bytes_read = &bytes_read;
+            s.spawn(move || {
+                let mut buf = [0u8; WARM_PROBE_BYTES];
+                let mut local_warmed = 0usize;
+                let mut local_missing = 0usize;
+                let mut local_errors = 0usize;
+                let mut local_bytes = 0u64;
+                loop {
+                    if cancellation.is_cancelled() {
+                        break;
+                    }
+                    let start = cursor.fetch_add(WARM_CHUNK_SIZE, Ordering::Relaxed);
+                    if start >= paths.len() {
+                        break;
+                    }
+                    let end = (start + WARM_CHUNK_SIZE).min(paths.len());
+                    for rel in &paths[start..end] {
+                        if cancellation.is_cancelled() {
+                            break;
+                        }
+                        let full = root.join(rel);
+                        match fast_fs::open_read_no_atime(&full) {
+                            Ok(mut file) => match file.read(&mut buf) {
+                                Ok(n) => {
+                                    local_warmed += 1;
+                                    local_bytes += n as u64;
+                                }
+                                Err(_) => local_errors += 1,
+                            },
+                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                                local_missing += 1;
+                            }
+                            Err(_) => local_errors += 1,
+                        }
+                    }
+                }
+                files_warmed.fetch_add(local_warmed, Ordering::Relaxed);
+                files_missing.fetch_add(local_missing, Ordering::Relaxed);
+                errors.fetch_add(local_errors, Ordering::Relaxed);
+                bytes_read.fetch_add(local_bytes, Ordering::Relaxed);
+            });
+        }
+    });
+
+    if cancellation.is_cancelled() {
+        return Err(Failure::new("cancelled", "cache warm-up cancelled", true));
+    }
+
+    Ok(WarmCacheReport {
+        source,
+        total_candidates,
+        files_warmed: files_warmed.load(Ordering::Relaxed),
+        files_missing: files_missing.load(Ordering::Relaxed),
+        errors: errors.load(Ordering::Relaxed),
+        bytes_read: bytes_read.load(Ordering::Relaxed),
+        concurrency: workers,
+        elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+    })
 }
 
 /// Opens the Project Index for querying: uses the committed generation directly when `cached` is

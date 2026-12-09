@@ -740,7 +740,10 @@ export async function packPublicPackages({
 					"--bin",
 					"game-text-engine",
 					"-p",
-					"engine-process-supervisor"
+					"engine-process-supervisor",
+					// A `--bin` filter applies to every selected package, so name this one too.
+					"--bin",
+					"ue-shed-process-supervisor"
 				])
 		);
 		const cargoTargetDirectory = process.env.CARGO_TARGET_DIR

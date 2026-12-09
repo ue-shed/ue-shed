@@ -929,7 +929,7 @@ const HELP: &str = concat!(
     "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
     "  query       Header-first parallel query across directories or package files.\n",
     "  diff        Semantic value-by-value diff of two saved packages (exit 0 identical, 1 changed).\n",
-    "  index       Project Index diagnostics (refresh|status|deps|refs|closure|why|namegrep|cook|subclasses).\n",
+    "  index       Project Index diagnostics (refresh|status|export|seed|warm|deps|refs|closure|why|namegrep|cook|subclasses).\n",
     "  inspect     Inspect one package as text or JSON.\n",
     "  authoring   Emit the typed authoring snapshot for one DataTable package.\n",
     "  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n",

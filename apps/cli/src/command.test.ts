@@ -344,7 +344,32 @@ it.effect("lists Project Index diagnostic subcommands in project-index --help", 
 		expect(text).toContain("namegrep");
 		expect(text).toContain("cook");
 		expect(text).toContain("subclasses");
+		expect(text).toContain("export");
+		expect(text).toContain("seed");
+		expect(text).toContain("warm");
 		expect(yield* Ref.get(errors)).toBe("");
 		expect(yield* Ref.get(exitCode)).toBe(0);
+	})
+);
+
+it.effect("rejects invalid project-index warm concurrency and limit with exit code 2", () =>
+	Effect.gen(function* () {
+		const output = yield* Ref.make("");
+		const errors = yield* Ref.make("");
+		const exitCode = yield* Ref.make(0);
+
+		yield* runCli(["project-index", "warm", "project", "--concurrency", "0"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+		expect(yield* Ref.get(errors)).toContain("--concurrency requires a positive integer");
+		expect(yield* Ref.get(exitCode)).toBe(2);
+
+		yield* Ref.set(exitCode, 0);
+		yield* Ref.set(errors, "");
+		yield* runCli(["project-index", "warm", "project", "--limit", "0"]).pipe(
+			Effect.provide(runtimeLayer(output, errors, exitCode))
+		);
+		expect(yield* Ref.get(errors)).toContain("--limit requires a positive integer");
+		expect(yield* Ref.get(exitCode)).toBe(2);
 	})
 );

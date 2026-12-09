@@ -11,8 +11,9 @@ use crate::cancellation::CancellationToken;
 use crate::direct_executor::Failure;
 use crate::direct_executor::index_diagnostics::{
     ClosureReport, CookReport, DirectDepsReport, EdgeFilter, NameGrepHit, PackageRefEntry,
-    SubclassesReport, WhyPathsReport, run_closure, run_cook, run_deps, run_namegrep, run_refresh,
-    run_refs, run_status, run_subclasses, run_why,
+    SnapshotExportReport, SnapshotSeedReport, SubclassesReport, WarmCacheReport, WhyPathsReport,
+    run_closure, run_cook, run_deps, run_export, run_namegrep, run_refresh, run_refs, run_seed,
+    run_status, run_subclasses, run_warm, run_why,
 };
 
 const EXIT_SUCCESS: u8 = 0;
@@ -37,6 +38,9 @@ pub(crate) fn run(args: &[OsString]) -> u8 {
         "-h" | "--help" | "help" => write_stdout(INDEX_HELP.as_bytes()),
         "refresh" => cmd_refresh(rest),
         "status" => cmd_status(rest),
+        "export" => cmd_export(rest),
+        "seed" => cmd_seed(rest),
+        "warm" => cmd_warm(rest),
         "deps" => cmd_deps(rest),
         "refs" => cmd_refs(rest),
         "closure" => cmd_closure(rest),
@@ -878,6 +882,229 @@ fn render_cook_text(report: &CookReport) -> String {
     out
 }
 
+fn cmd_export(args: &[OsString]) -> u8 {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut cache: Option<PathBuf> = None;
+    let mut plugins = false;
+    let mut format = IndexFormat::Text;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(text) = args[i].to_str() else {
+            return usage_err("invalid UTF-8 argument");
+        };
+        if text == "-h" || text == "--help" {
+            return write_stdout(INDEX_HELP.as_bytes());
+        } else if let Some(val) = opt_value(args, &mut i, text, "--cache") {
+            match val {
+                Ok(s) => cache = Some(PathBuf::from(s)),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--format") {
+            match val.and_then(|s| parse_format(&s)) {
+                Ok(f) => format = f,
+                Err(e) => return usage_err(&e),
+            }
+        } else if text == "--plugins" {
+            plugins = true;
+        } else if text.starts_with('-') {
+            return usage_err(&format!("unknown export option {text:?}"));
+        } else {
+            positionals.push(text.to_owned());
+        }
+        i += 1;
+    }
+    if positionals.len() != 2 {
+        return usage_err("index export requires <project-root> <output-file>");
+    }
+    let output_path = PathBuf::from(&positionals[1]);
+    match run_export(&positionals[0], &output_path, cache.as_deref(), plugins) {
+        Ok(report) => match format {
+            IndexFormat::Json => write_json_line(&report),
+            IndexFormat::Text => write_stdout(render_export_text(&report).as_bytes()),
+        },
+        Err(err) => emit_failure(format, err),
+    }
+}
+
+fn cmd_seed(args: &[OsString]) -> u8 {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut cache: Option<PathBuf> = None;
+    let mut plugins = false;
+    let mut force = false;
+    let mut format = IndexFormat::Text;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(text) = args[i].to_str() else {
+            return usage_err("invalid UTF-8 argument");
+        };
+        if text == "-h" || text == "--help" {
+            return write_stdout(INDEX_HELP.as_bytes());
+        } else if let Some(val) = opt_value(args, &mut i, text, "--cache") {
+            match val {
+                Ok(s) => cache = Some(PathBuf::from(s)),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--format") {
+            match val.and_then(|s| parse_format(&s)) {
+                Ok(f) => format = f,
+                Err(e) => return usage_err(&e),
+            }
+        } else if text == "--plugins" {
+            plugins = true;
+        } else if text == "--force" {
+            force = true;
+        } else if text.starts_with('-') {
+            return usage_err(&format!("unknown seed option {text:?}"));
+        } else {
+            positionals.push(text.to_owned());
+        }
+        i += 1;
+    }
+    if positionals.len() != 2 {
+        return usage_err("index seed requires <project-root> <snapshot-file>");
+    }
+    let snapshot_path = PathBuf::from(&positionals[1]);
+    let cancel = CancellationToken::new();
+    match run_seed(
+        &positionals[0],
+        &snapshot_path,
+        cache.as_deref(),
+        plugins,
+        force,
+        &cancel,
+    ) {
+        Ok(report) => match format {
+            IndexFormat::Json => write_json_line(&report),
+            IndexFormat::Text => write_stdout(render_seed_text(&report).as_bytes()),
+        },
+        Err(err) => emit_failure(format, err),
+    }
+}
+
+fn cmd_warm(args: &[OsString]) -> u8 {
+    let mut project: Option<String> = None;
+    let mut cache: Option<PathBuf> = None;
+    let mut plugins = false;
+    let mut concurrency: Option<usize> = None;
+    let mut filter: Option<String> = None;
+    let mut limit: Option<usize> = None;
+    let mut format = IndexFormat::Text;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(text) = args[i].to_str() else {
+            return usage_err("invalid UTF-8 argument");
+        };
+        if text == "-h" || text == "--help" {
+            return write_stdout(INDEX_HELP.as_bytes());
+        } else if let Some(val) = opt_value(args, &mut i, text, "--cache") {
+            match val {
+                Ok(s) => cache = Some(PathBuf::from(s)),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--format") {
+            match val.and_then(|s| parse_format(&s)) {
+                Ok(f) => format = f,
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--concurrency") {
+            match val.and_then(|s| {
+                s.parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| "--concurrency requires a positive integer".to_owned())
+            }) {
+                Ok(n) => concurrency = Some(n),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--filter") {
+            match val {
+                Ok(s) => filter = Some(s),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--limit") {
+            match val.and_then(|s| {
+                s.parse::<usize>()
+                    .ok()
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| "--limit requires a positive integer".to_owned())
+            }) {
+                Ok(n) => limit = Some(n),
+                Err(e) => return usage_err(&e),
+            }
+        } else if text == "--plugins" {
+            plugins = true;
+        } else if text.starts_with('-') {
+            return usage_err(&format!("unknown warm option {text:?}"));
+        } else if project.is_some() {
+            return usage_err("index warm accepts one <project-root>");
+        } else {
+            project = Some(text.to_owned());
+        }
+        i += 1;
+    }
+    let Some(project_root) = project else {
+        return usage_err("index warm requires <project-root>");
+    };
+    let cancel = CancellationToken::new();
+    match run_warm(
+        &project_root,
+        cache.as_deref(),
+        plugins,
+        concurrency,
+        filter.as_deref(),
+        limit,
+        &cancel,
+    ) {
+        Ok(report) => match format {
+            IndexFormat::Json => write_json_line(&report),
+            IndexFormat::Text => write_stdout(render_warm_text(&report).as_bytes()),
+        },
+        Err(err) => emit_failure(format, err),
+    }
+}
+
+fn render_export_text(report: &SnapshotExportReport) -> String {
+    format!(
+        "Exported Project Index snapshot to {} ({:.2} MiB, packages={}, maps={}, gen={}, profile={}, compacted_delta={}, fingerprint={})\n",
+        report.output_path,
+        report.bytes as f64 / (1024.0 * 1024.0),
+        report.package_count,
+        report.map_count,
+        report.generation,
+        report.profile_version,
+        report.compacted_delta,
+        report.fingerprint
+    )
+}
+
+fn render_seed_text(report: &SnapshotSeedReport) -> String {
+    format!(
+        "Seeded Project Index from {} (gen={}, {:.2} MiB, packages={}, maps={}, completeness={}, replaced_existing={}, fingerprint={})\n",
+        report.snapshot_path,
+        report.generation,
+        report.bytes as f64 / (1024.0 * 1024.0),
+        report.package_count,
+        report.map_count,
+        report.completeness,
+        report.replaced_existing,
+        report.fingerprint
+    )
+}
+
+fn render_warm_text(report: &WarmCacheReport) -> String {
+    format!(
+        "Warmed {} / {} packages from {} ({:.2} MiB read, missing={}, errors={}, concurrency={}, {:.1} ms)\n",
+        report.files_warmed,
+        report.total_candidates,
+        report.source,
+        report.bytes_read as f64 / (1024.0 * 1024.0),
+        report.files_missing,
+        report.errors,
+        report.concurrency,
+        report.elapsed_ms
+    )
+}
+
 fn render_subclasses_text(report: &SubclassesReport) -> String {
     let mut out = String::new();
     let _ = writeln!(
@@ -979,6 +1206,9 @@ const INDEX_HELP: &str = concat!(
     "Subcommands:\n",
     "  refresh    <project>                      Refresh the Project Index cache.\n",
     "  status     <project>                      Show committed Project Index status.\n",
+    "  export     <project> <output-file>        Export a portable verified base .catalog snapshot.\n",
+    "  seed       <project> <snapshot-file>      Install a verified snapshot into local cache (--force).\n",
+    "  warm       <project>                      Background NTFS/AV header warm-up (--concurrency/--filter/--limit).\n",
     "  deps       <project> <pkg>                List direct dependencies (--hard/--soft).\n",
     "  refs       <project> <pkg>...             List referencers (--hard/--soft/--transitive/--class).\n",
     "  closure    <project> <pkg>...             Transitive closure (--soft/--minus/--within/--sizes).\n",

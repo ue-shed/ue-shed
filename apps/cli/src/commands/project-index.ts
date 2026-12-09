@@ -41,6 +41,18 @@ const runProjectIndexSubclasses = lazyWorkflow(
 	() => import("../workflows/project-index-diagnostics.js"),
 	(module) => module.runProjectIndexSubclasses
 );
+const runProjectIndexExport = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexExport
+);
+const runProjectIndexSeed = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexSeed
+);
+const runProjectIndexWarm = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexWarm
+);
 const runProjectIndexMaps = lazyWorkflow(
 	() => import("../workflows/project-index.js"),
 	(module) => module.runProjectIndexMaps
@@ -355,6 +367,104 @@ const subclassesCommand = Command.make(
 	Command.withDescription("Compute transitive C++ and Blueprint subclass tree for a base class.")
 );
 
+const portabilityFlags = {
+	projectRoot: Argument.String("project-root"),
+	cache: optionalFlag("cache"),
+	plugins: Flag.Boolean("plugins").pipe(Flag.optional),
+	format: Flag.Literals("format", ["text", "json"]).pipe(Flag.optional),
+	reader: optionalFlag("reader")
+};
+
+function sharedPortabilityFields(value: {
+	readonly projectRoot: string;
+	readonly cache: Option.Option<string>;
+	readonly plugins: Option.Option<boolean>;
+	readonly format: Option.Option<"text" | "json">;
+	readonly reader: Option.Option<string>;
+}) {
+	const cacheRoot = optionalValue(value.cache);
+	const plugins = optionalValue(value.plugins);
+	const format = optionalValue(value.format);
+	return {
+		projectRoot: value.projectRoot,
+		...(cacheRoot === undefined ? undefined : { cacheRoot }),
+		...(plugins === undefined ? undefined : { plugins }),
+		...(format === undefined ? undefined : { format }),
+		...readerFields(value.reader)
+	};
+}
+
+const exportCommand = Command.make(
+	"export",
+	{
+		...portabilityFlags,
+		outputPath: Argument.String("output-file")
+	},
+	({ outputPath, ...rest }) =>
+		runProjectIndexExport({
+			_tag: "ProjectIndexExport",
+			outputPath,
+			...sharedPortabilityFields(rest)
+		})
+).pipe(
+	Command.withDescription(
+		"Export the committed Project Index generation as a single portable .catalog snapshot."
+	)
+);
+
+const seedCommand = Command.make(
+	"seed",
+	{
+		...portabilityFlags,
+		snapshotPath: Argument.String("snapshot-file"),
+		force: Flag.Boolean("force").pipe(Flag.optional)
+	},
+	({ snapshotPath, force, ...rest }) => {
+		const forceValue = optionalValue(force);
+		return runProjectIndexSeed({
+			_tag: "ProjectIndexSeed",
+			snapshotPath,
+			...(forceValue === undefined ? undefined : { force: forceValue }),
+			...sharedPortabilityFields(rest)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Validate and install a portable .catalog snapshot into the local Project Index cache."
+	)
+);
+
+const warmCommand = Command.make(
+	"warm",
+	{
+		...portabilityFlags,
+		concurrency: positiveIntegerFlag(
+			"concurrency",
+			"--concurrency requires a positive integer"
+		).pipe(Flag.optional),
+		filter: optionalFlag("filter"),
+		limit: positiveIntegerFlag("limit", "--limit requires a positive integer").pipe(
+			Flag.optional
+		)
+	},
+	({ concurrency, filter, limit, ...rest }) => {
+		const concurrencyValue = optionalValue(concurrency);
+		const filterValue = optionalValue(filter);
+		const limitValue = optionalValue(limit);
+		return runProjectIndexWarm({
+			_tag: "ProjectIndexWarm",
+			...(concurrencyValue === undefined ? undefined : { concurrency: concurrencyValue }),
+			...(filterValue === undefined ? undefined : { filter: filterValue }),
+			...(limitValue === undefined ? undefined : { limit: limitValue }),
+			...sharedPortabilityFields(rest)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Pre-warm OS and antivirus file caches for project packages without locking the index."
+	)
+);
+
 export const projectIndexCommand = Command.make("project-index").pipe(
 	Command.withDescription("Refresh and query the headless Project Index."),
 	Command.withSubcommands([
@@ -370,6 +480,9 @@ export const projectIndexCommand = Command.make("project-index").pipe(
 		whyCommand,
 		namegrepCommand,
 		cookCommand,
-		subclassesCommand
+		subclassesCommand,
+		exportCommand,
+		seedCommand,
+		warmCommand
 	])
 );

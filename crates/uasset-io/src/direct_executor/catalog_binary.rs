@@ -30,10 +30,12 @@ use uasset_inspection::package_header::PackageHeaderData;
 
 mod committed;
 mod diagnostics;
+mod portability;
 use committed::{Committed, MergedGraph, MergedNode, Segment};
 pub(crate) use diagnostics::{
     ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, WhyPathsReport,
 };
+pub(crate) use portability::{SnapshotExportReport, SnapshotSeedReport};
 
 const CATALOG_DIRECTORY: &str = "catalogs-v10";
 const MANIFEST_FILE: &str = "manifest.json";

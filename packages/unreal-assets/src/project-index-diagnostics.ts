@@ -128,6 +128,44 @@ export interface IndexSubclassesReport {
 	readonly subclasses: ReadonlyArray<IndexSubclassNode>;
 }
 
+/** Portable Project Index snapshot export summary returned by `exportProjectIndexSnapshot`. */
+export interface IndexSnapshotExportReport {
+	readonly output_path: string;
+	readonly bytes: number;
+	readonly package_count: number;
+	readonly map_count: number;
+	readonly generation: number;
+	readonly profile_version: number;
+	readonly format_version: number;
+	readonly compacted_delta: boolean;
+	readonly fingerprint: string;
+}
+
+/** Portable Project Index snapshot seed summary returned by `seedProjectIndexSnapshot`. */
+export interface IndexSnapshotSeedReport {
+	readonly snapshot_path: string;
+	readonly generation: number;
+	readonly bytes: number;
+	readonly package_count: number;
+	readonly map_count: number;
+	readonly profile_version: number;
+	readonly completeness: string;
+	readonly replaced_existing: boolean;
+	readonly fingerprint: string;
+}
+
+/** Background OS/AV header warm-up summary returned by `warmProjectIndexCache`. */
+export interface IndexWarmCacheReport {
+	readonly source: "catalog" | "filesystem";
+	readonly total_candidates: number;
+	readonly files_warmed: number;
+	readonly files_missing: number;
+	readonly errors: number;
+	readonly bytes_read: number;
+	readonly concurrency: number;
+	readonly elapsed_ms: number;
+}
+
 function appendCommonIndexArgs(args: string[], options: ProjectIndexDiagnosticOptions): void {
 	if (options.cacheRoot !== undefined) args.push("--cache", options.cacheRoot);
 	if (options.cached) args.push("--cached");
@@ -308,4 +346,84 @@ export const indexSubclasses = Effect.fn("UnrealAssets.indexSubclasses")(functio
 	// SAFETY: Same-build native `uasset index subclasses --format json` serializes `SubclassesReport` (ADR 0012).
 	// Verified by: packages/unreal-assets/src/project-index-diagnostics.test.ts
 	return JSON.parse(result.stdout) as IndexSubclassesReport;
+});
+
+/**
+ * Exports the committed Project Index generation as a single verified portable `.catalog` base
+ * snapshot, compacting base + delta without mutating the live catalog.
+ */
+export const exportProjectIndexSnapshot = Effect.fn("UnrealAssets.exportProjectIndexSnapshot")(
+	function* (
+		projectRoot: string,
+		outputPath: string,
+		options: Omit<ProjectIndexDiagnosticOptions, "cached"> = {}
+	): Effect.fn.Return<IndexSnapshotExportReport, AssetQueryError> {
+		const args = ["index", "export", projectRoot, outputPath];
+		if (options.cacheRoot !== undefined) args.push("--cache", options.cacheRoot);
+		if (options.plugins) args.push("--plugins");
+		args.push("--format", "json");
+		const result = yield* runNativeAssetQueryCommand({
+			args,
+			...(options.reader === undefined ? undefined : { reader: options.reader })
+		});
+		// SAFETY: Same-build native `uasset index export --format json` serializes `SnapshotExportReport` (ADR 0012).
+		// Verified by: packages/unreal-assets/src/project-index-diagnostics.test.ts
+		return JSON.parse(result.stdout) as IndexSnapshotExportReport;
+	}
+);
+
+/**
+ * Validates and atomically installs a portable base `.catalog` snapshot into the local Project
+ * Index cache for `projectRoot`, clearing any source-machine USN journal cursor.
+ */
+export const seedProjectIndexSnapshot = Effect.fn("UnrealAssets.seedProjectIndexSnapshot")(
+	function* (
+		projectRoot: string,
+		snapshotPath: string,
+		options: Omit<ProjectIndexDiagnosticOptions, "cached"> & {
+			readonly force?: boolean;
+		} = {}
+	): Effect.fn.Return<IndexSnapshotSeedReport, AssetQueryError> {
+		const args = ["index", "seed", projectRoot, snapshotPath];
+		if (options.cacheRoot !== undefined) args.push("--cache", options.cacheRoot);
+		if (options.plugins) args.push("--plugins");
+		if (options.force) args.push("--force");
+		args.push("--format", "json");
+		const result = yield* runNativeAssetQueryCommand({
+			args,
+			...(options.reader === undefined ? undefined : { reader: options.reader })
+		});
+		// SAFETY: Same-build native `uasset index seed --format json` serializes `SnapshotSeedReport` (ADR 0012).
+		// Verified by: packages/unreal-assets/src/project-index-diagnostics.test.ts
+		return JSON.parse(result.stdout) as IndexSnapshotSeedReport;
+	}
+);
+
+/**
+ * Lock-free background pre-warmer: reads package headers in alphabetical path order at bounded
+ * concurrency to populate OS standby cache and clear first-open antivirus scans without locking
+ * the Project Index or modifying file access times.
+ */
+export const warmProjectIndexCache = Effect.fn("UnrealAssets.warmProjectIndexCache")(function* (
+	projectRoot: string,
+	options: Omit<ProjectIndexDiagnosticOptions, "cached"> & {
+		readonly concurrency?: number;
+		readonly filter?: string;
+		readonly limit?: number;
+	} = {}
+): Effect.fn.Return<IndexWarmCacheReport, AssetQueryError> {
+	const args = ["index", "warm", projectRoot];
+	if (options.cacheRoot !== undefined) args.push("--cache", options.cacheRoot);
+	if (options.plugins) args.push("--plugins");
+	if (options.concurrency !== undefined) args.push("--concurrency", String(options.concurrency));
+	if (options.filter !== undefined) args.push("--filter", options.filter);
+	if (options.limit !== undefined) args.push("--limit", String(options.limit));
+	args.push("--format", "json");
+	const result = yield* runNativeAssetQueryCommand({
+		args,
+		...(options.reader === undefined ? undefined : { reader: options.reader })
+	});
+	// SAFETY: Same-build native `uasset index warm --format json` serializes `WarmCacheReport` (ADR 0012).
+	// Verified by: packages/unreal-assets/src/project-index-diagnostics.test.ts
+	return JSON.parse(result.stdout) as IndexWarmCacheReport;
 });

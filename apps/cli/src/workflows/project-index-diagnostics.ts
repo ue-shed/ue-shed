@@ -130,3 +130,31 @@ export const runProjectIndexSubclasses = Effect.fn("Cli.workflow.project_index_s
 	appendSharedArgs(args, command);
 	return runIndexDiagnostic(command._tag, args, command.reader);
 });
+
+export const runProjectIndexExport = Effect.fn("Cli.workflow.project_index_export")((
+	command: Command<"ProjectIndexExport">
+) => {
+	const args = ["index", "export", command.projectRoot, command.outputPath];
+	appendSharedArgs(args, command);
+	return runIndexDiagnostic(command._tag, args, command.reader);
+});
+
+export const runProjectIndexSeed = Effect.fn("Cli.workflow.project_index_seed")((
+	command: Command<"ProjectIndexSeed">
+) => {
+	const args = ["index", "seed", command.projectRoot, command.snapshotPath];
+	if (command.force) args.push("--force");
+	appendSharedArgs(args, command);
+	return runIndexDiagnostic(command._tag, args, command.reader);
+});
+
+export const runProjectIndexWarm = Effect.fn("Cli.workflow.project_index_warm")((
+	command: Command<"ProjectIndexWarm">
+) => {
+	const args = ["index", "warm", command.projectRoot];
+	if (command.concurrency !== undefined) args.push("--concurrency", String(command.concurrency));
+	if (command.filter !== undefined) args.push("--filter", command.filter);
+	if (command.limit !== undefined) args.push("--limit", String(command.limit));
+	appendSharedArgs(args, command);
+	return runIndexDiagnostic(command._tag, args, command.reader);
+});

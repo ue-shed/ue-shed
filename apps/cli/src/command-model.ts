@@ -518,6 +518,33 @@ export const CliCommand = Schema.TaggedUnion({
 		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
 		...Reader
 	},
+	ProjectIndexExport: {
+		...Project,
+		outputPath: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexSeed: {
+		...Project,
+		snapshotPath: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		force: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexWarm: {
+		...Project,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		concurrency: Schema.optionalKey(PositiveInt),
+		filter: Schema.optionalKey(Schema.String),
+		limit: Schema.optionalKey(PositiveInt),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
 	MapHistory: {
 		actorClass: Schema.optionalKey(Schema.String),
 		actorGuid: Schema.optionalKey(Schema.String),

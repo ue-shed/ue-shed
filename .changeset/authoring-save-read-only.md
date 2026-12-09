@@ -1,5 +1,4 @@
 ---
-"@ue-shed/authoring": patch
 "@ue-shed/plugin-distribution": patch
 ---
 

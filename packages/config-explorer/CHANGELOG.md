@@ -1,5 +1,13 @@
 # @ue-shed/config-explorer
 
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [f6f46c8]
+    - @ue-shed/protocol@0.36.0
+    - @ue-shed/engine@0.36.0
+
 ## 0.35.3
 
 ### Patch Changes

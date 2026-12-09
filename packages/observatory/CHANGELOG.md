@@ -1,5 +1,15 @@
 # @ue-shed/observatory
 
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [f6f46c8]
+    - @ue-shed/protocol@0.36.0
+    - @ue-shed/engine@0.36.0
+    - @ue-shed/unreal-connection@0.36.0
+    - @ue-shed/observability@0.36.0
+
 ## 0.35.3
 
 ### Patch Changes

@@ -9,11 +9,13 @@ export type AssetsNamesCommand = Extract<CliCommand, { readonly _tag: "AssetsNam
 export type AssetsExpCommand = Extract<CliCommand, { readonly _tag: "AssetsExp" }>;
 export type AssetsDtCommand = Extract<CliCommand, { readonly _tag: "AssetsDt" }>;
 export type AssetsQueryCommand = Extract<CliCommand, { readonly _tag: "AssetsQuery" }>;
+export type AssetsDiffCommand = Extract<CliCommand, { readonly _tag: "AssetsDiff" }>;
 
 const runAndPrintNativeQuery = Effect.fn("Cli.workflow.native_asset_query")(function* (
 	commandTag: string,
 	args: ReadonlyArray<string>,
-	reader?: string
+	reader?: string,
+	acceptedExitCodes?: ReadonlyArray<number>
 ) {
 	return yield* observeCliOperation(
 		commandTag,
@@ -21,7 +23,8 @@ const runAndPrintNativeQuery = Effect.fn("Cli.workflow.native_asset_query")(func
 			const runtime = yield* CliRuntime;
 			const result = yield* runNativeAssetQueryCommand({
 				args,
-				...(reader === undefined ? undefined : { reader })
+				...(reader === undefined ? undefined : { reader }),
+				...(acceptedExitCodes === undefined ? undefined : { acceptedExitCodes })
 			}).pipe(
 				Effect.mapError(
 					(error) =>
@@ -37,6 +40,7 @@ const runAndPrintNativeQuery = Effect.fn("Cli.workflow.native_asset_query")(func
 			);
 			if (result.stdout.length > 0) yield* runtime.print(result.stdout);
 			if (result.stderr.length > 0) yield* runtime.printError(result.stderr);
+			if (result.exitCode !== 0) yield* runtime.setExitCode(result.exitCode);
 		})
 	);
 });
@@ -124,4 +128,21 @@ export const runAssetsQuery = Effect.fn("Cli.workflow.assets_query")((
 	if (command.quiet) args.push("--quiet");
 	if (command.format !== undefined) args.push("--format", command.format);
 	return runAndPrintNativeQuery(command._tag, args, command.reader);
+});
+
+export const runAssetsDiff = Effect.fn("Cli.workflow.assets_diff")((command: AssetsDiffCommand) => {
+	const args = ["diff", command.leftPath, command.rightPath];
+	if (command.classPattern !== undefined) args.push("--class", command.classPattern);
+	if (command.rowsPattern !== undefined) args.push("--rows", command.rowsPattern);
+	if (command.filterPattern !== undefined) args.push("--filter", command.filterPattern);
+	if (command.propertiesOnly) {
+		args.push("--properties-only");
+	} else {
+		if (command.noImports) args.push("--no-imports");
+		if (command.noExports) args.push("--no-exports");
+		if (command.noNames) args.push("--no-names");
+		if (command.noFlags) args.push("--no-flags");
+	}
+	if (command.format !== undefined) args.push("--format", command.format);
+	return runAndPrintNativeQuery(command._tag, args, command.reader, [0, 1]);
 });

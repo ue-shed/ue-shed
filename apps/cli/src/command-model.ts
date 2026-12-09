@@ -349,6 +349,20 @@ export const CliCommand = Schema.TaggedUnion({
 		format: Schema.optionalKey(Schema.Literals(["text", "tsv", "flat", "json"])),
 		...Reader
 	},
+	AssetsDiff: {
+		leftPath: Schema.String,
+		rightPath: Schema.String,
+		classPattern: Schema.optionalKey(Schema.String),
+		rowsPattern: Schema.optionalKey(Schema.String),
+		filterPattern: Schema.optionalKey(Schema.String),
+		noImports: Schema.optionalKey(Schema.Boolean),
+		noExports: Schema.optionalKey(Schema.Boolean),
+		noNames: Schema.optionalKey(Schema.Boolean),
+		noFlags: Schema.optionalKey(Schema.Boolean),
+		propertiesOnly: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
 	TextScan: { ...Project, ...Reader },
 	TextSearch: {
 		...Project,

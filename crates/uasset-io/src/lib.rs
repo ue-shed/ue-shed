@@ -7,6 +7,7 @@ mod cancellation;
 mod code_layer;
 mod direct_executor;
 mod legacy;
+mod legacy_diff;
 mod legacy_index;
 mod legacy_query;
 mod package_text_columns;

@@ -1,8 +1,12 @@
 //! Byte trigrams over a folded text arena: for each distinct trigram, the arena positions whose
 //! string holds it. Written beside the arena when the joined layer is published; search uses it to
 //! narrow a term of three or more bytes to the strings `memmem` then confirms.
+use crate::Result;
+#[cfg(feature = "engine")]
 use crate::engine_match::checkpoint;
-use crate::{Result, require};
+#[cfg(feature = "engine")]
+use crate::require;
+#[cfg(feature = "engine")]
 use std::sync::{Arc, atomic::AtomicBool};
 
 /// Pages of a trigram table: one per leading byte pair.
@@ -124,6 +128,7 @@ pub(crate) fn build(starts: &[u32], bytes: &[u8]) -> Result<(Vec<u32>, Vec<u32>,
 }
 
 /// The values in both ascending lists.
+#[cfg(feature = "engine")]
 pub(crate) fn intersect(mut left: Vec<u32>, right: &[u32]) -> Vec<u32> {
     let mut next = right.iter().peekable();
     left.retain(|value| {
@@ -134,12 +139,14 @@ pub(crate) fn intersect(mut left: Vec<u32>, right: &[u32]) -> Vec<u32> {
 }
 
 /// A persisted trigram index, read without copying.
+#[cfg(feature = "engine")]
 pub(crate) struct Trigrams {
     keys: Arc<[u32]>,
     offsets: Arc<[u32]>,
     postings: Arc<[u8]>,
 }
 
+#[cfg(feature = "engine")]
 impl Trigrams {
     pub fn new(keys: Arc<[u32]>, offsets: Arc<[u32]>, postings: Arc<[u8]>) -> Result<Self> {
         require(
@@ -211,6 +218,7 @@ impl Trigrams {
 }
 
 #[cfg(test)]
+#[cfg(feature = "engine")]
 mod tests {
     use super::*;
     use std::collections::BTreeMap;

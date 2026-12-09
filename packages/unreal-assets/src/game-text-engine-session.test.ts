@@ -6,7 +6,11 @@ import {
 	FrameDecoder,
 	FrameKind
 } from "./game-text-engine-frames.js";
-import { type GameTextEngineProcess, GameTextEngineSession } from "./game-text-engine-session.js";
+import {
+	type GameTextEngineProcess,
+	GameTextEngineSession,
+	resolveGameTextEngineExecutable
+} from "./game-text-engine-session.js";
 
 /** An engine process the test answers by hand. */
 function fakeEngine() {
@@ -127,5 +131,17 @@ it("G2.c closes a reader whose open reply arrived just before the host cancelled
 				JSON.stringify({ action: "close", reader: "r1" })
 			);
 		})
+	);
+});
+
+it("resolves the sibling game-text-engine executable next to uasset", () => {
+	expect(resolveGameTextEngineExecutable("C:\\bin\\uasset.exe")).toMatch(
+		/game-text-engine\.exe$/
+	);
+	expect(resolveGameTextEngineExecutable("/opt/ue-shed/uasset")).toMatch(
+		/[/\\]opt[/\\]ue-shed[/\\]game-text-engine$/
+	);
+	expect(resolveGameTextEngineExecutable("/opt/ue-shed/game-text-engine")).toBe(
+		"/opt/ue-shed/game-text-engine"
 	);
 });

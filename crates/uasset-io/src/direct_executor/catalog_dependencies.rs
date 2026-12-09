@@ -35,6 +35,15 @@ pub(crate) trait DependencyGraph {
     /// Each node's header evidence, in the order given; `None` for an entry without a header.
     fn evidence(&self, nodes: &[Self::Node]) -> Result<Vec<Option<HeaderEvidence>>, CatalogError>;
 
+    /// Like `evidence`, but callers only inspect `package_name`, `classes`, `dependencies`, and
+    /// `failure_code` (skipping `serialized_names` and `header_data`).
+    fn dependency_headers(
+        &self,
+        nodes: &[Self::Node],
+    ) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
+        self.evidence(nodes)
+    }
+
     /// Packages whose dependencies name any of `package_names`, compared without regard to ASCII
     /// case. Their evidence decides which edges count.
     fn referrers(&self, package_names: &[String]) -> Result<Vec<Self::Node>, CatalogError>;
@@ -249,9 +258,9 @@ fn dependencies<G: DependencyGraph>(
         }
     }
     while transitive && !frontier.is_empty() {
-        frontier.sort();
+        frontier.sort_unstable();
         let mut next = Vec::new();
-        for header in graph.evidence(&frontier)?.into_iter().flatten() {
+        for header in graph.dependency_headers(&frontier)?.into_iter().flatten() {
             for dependency in &header.dependencies {
                 if edges.accepts(dependency)
                     && let Some(target) = resolver.resolve(&dependency.package)?
@@ -302,7 +311,7 @@ fn dependents<G: DependencyGraph>(
             .into_iter()
             .collect::<Vec<_>>();
         let candidates = if filter_edges {
-            let evidence = graph.evidence(&candidates)?;
+            let evidence = graph.dependency_headers(&candidates)?;
             candidates
                 .into_iter()
                 .zip(evidence)
@@ -349,7 +358,7 @@ fn package_items<G: DependencyGraph>(
 ) -> Result<Vec<QueryItem>, CatalogError> {
     let mounts = graph.mount_points();
     let mut items = Vec::with_capacity(nodes.len());
-    for (node, header) in nodes.iter().zip(graph.evidence(nodes)?) {
+    for (node, header) in nodes.iter().zip(graph.dependency_headers(nodes)?) {
         let package_path = graph.package_path(node);
         let saved_name = header
             .as_ref()

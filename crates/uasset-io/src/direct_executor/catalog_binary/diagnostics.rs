@@ -109,7 +109,7 @@ pub(crate) struct WhyPathsReport {
     pub(crate) paths: Vec<WhyPath>,
 }
 
-fn short_class_label(classes: &[String]) -> String {
+fn short_class_label_from_iter<'a>(classes: impl Iterator<Item = &'a str>) -> String {
     const PRIMARY_PRIORITY: &[&str] = &[
         "World",
         "WidgetBlueprint",
@@ -143,7 +143,6 @@ fn short_class_label(classes: &[String]) -> String {
         "DataAsset",
     ];
     let shorts: Vec<&str> = classes
-        .iter()
         .map(|c| c.rsplit('.').next().filter(|s| !s.is_empty()).unwrap_or(c))
         .collect();
     for &preferred in PRIMARY_PRIORITY {
@@ -201,31 +200,36 @@ fn resolve_input_to_node(
         }
     }
 
-    // Try project-relative path directly (with or without extension).
-    if let Some(node) = graph.package_at(candidate, true)? {
-        return Ok(Some(node));
-    }
-    if !candidate.ends_with(".uasset") && !candidate.ends_with(".umap") {
-        for ext in [".uasset", ".umap"] {
-            if let Some(node) = graph.package_at(&format!("{candidate}{ext}"), true)? {
-                return Ok(Some(node));
+    // Try project-relative path directly (exact case first so we avoid building `folded_paths`).
+    let has_ext = candidate.ends_with(".uasset") || candidate.ends_with(".umap");
+    for ignore_case in [false, true] {
+        if let Some(node) = graph.package_at(candidate, ignore_case)? {
+            return Ok(Some(node));
+        }
+        if !has_ext {
+            for ext in [".uasset", ".umap"] {
+                if let Some(node) = graph.package_at(&format!("{candidate}{ext}"), ignore_case)? {
+                    return Ok(Some(node));
+                }
             }
         }
     }
 
     // Try stripping a leading project root path down to a mount prefix (e.g. `.../Content/...`).
     let lower = candidate.to_ascii_lowercase();
-    for mount in graph.mount_points() {
-        let mount_lower = mount.path.to_ascii_lowercase();
-        let needle = format!("/{mount_lower}");
-        if let Some(pos) = lower.find(&needle) {
-            let rel = &candidate[pos + 1..];
-            if let Some(node) = graph.package_at(rel, true)? {
-                return Ok(Some(node));
-            }
-            for ext in [".uasset", ".umap"] {
-                if let Some(node) = graph.package_at(&format!("{rel}{ext}"), true)? {
+    for ignore_case in [false, true] {
+        for mount in graph.mount_points() {
+            let mount_lower = mount.path.to_ascii_lowercase();
+            let needle = format!("/{mount_lower}");
+            if let Some(pos) = lower.find(&needle) {
+                let rel = &candidate[pos + 1..];
+                if let Some(node) = graph.package_at(rel, ignore_case)? {
                     return Ok(Some(node));
+                }
+                for ext in [".uasset", ".umap"] {
+                    if let Some(node) = graph.package_at(&format!("{rel}{ext}"), ignore_case)? {
+                        return Ok(Some(node));
+                    }
                 }
             }
         }
@@ -468,18 +472,34 @@ impl BinaryCatalog {
         let target_name = package_name_for_path(graph.mount_points(), &target_path)
             .unwrap_or_else(|| target_path.clone());
 
-        let header = graph
-            .evidence(&[node])?
-            .into_iter()
-            .next()
-            .flatten()
-            .ok_or_else(|| CatalogError::Unavailable {
-                message: format!("no header evidence recorded for {target_path}"),
-            })?;
+        let mut raw_deps: Option<Vec<PackageDependency>> = None;
+        committed.records(
+            &[node.segment_and_id()],
+            |_pos, _seg, _id, header, snapshot| {
+                if let Some(header) = header {
+                    let strings = &snapshot.strings()?.table;
+                    raw_deps = Some(
+                        header
+                            .dependency_ids()
+                            .map(|(dep_id, properties)| {
+                                PackageDependency::from_properties(
+                                    strings.get(dep_id as usize).to_owned(),
+                                    properties,
+                                )
+                            })
+                            .collect(),
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        let raw_deps = raw_deps.ok_or_else(|| CatalogError::Unavailable {
+            message: format!("no header evidence recorded for {target_path}"),
+        })?;
 
         let mut cache = HashMap::new();
         let mut dependencies = Vec::new();
-        for dep in header.dependencies {
+        for dep in raw_deps {
             if !edges.accepts(&dep) {
                 continue;
             }
@@ -545,16 +565,23 @@ impl BinaryCatalog {
         };
 
         let mut visited: HashSet<MergedNode> = HashSet::new();
-        let mut found: Vec<(MergedNode, usize, bool, bool)> = Vec::new();
+        let mut found: Vec<(MergedNode, usize, bool, bool, Vec<String>)> = Vec::new();
         let mut hop = 0usize;
         let filter_edges = *edges != EdgeFilter::default();
 
         while !frontier.is_empty() {
             hop += 1;
-            let target_set: HashSet<String> = frontier
-                .iter()
-                .map(|name| name.to_ascii_lowercase())
-                .collect();
+            let mut base_target_ids: HashSet<u32> = HashSet::new();
+            for name in &frontier {
+                base_target_ids.extend(committed.base.string_ids_ignoring_case(name)?);
+            }
+            let mut delta_target_ids: HashSet<u32> = HashSet::new();
+            if let Some(delta) = &committed.delta {
+                for name in &frontier {
+                    delta_target_ids.extend(delta.string_ids_ignoring_case(name)?);
+                }
+            }
+
             let candidates: Vec<MergedNode> = graph
                 .referrers(&frontier)?
                 .into_iter()
@@ -565,33 +592,49 @@ impl BinaryCatalog {
             if candidates.is_empty() {
                 break;
             }
-            let evidence = graph.evidence(&candidates)?;
+            let rows: Vec<(Segment, usize)> = candidates
+                .iter()
+                .copied()
+                .map(MergedNode::segment_and_id)
+                .collect();
             let mut next_frontier = Vec::new();
-            for (node, header) in candidates.into_iter().zip(evidence) {
+            committed.records(&rows, |position, segment, _id, header, snapshot| {
+                let Some(header) = header else {
+                    return Ok(());
+                };
+                let target_ids = match segment {
+                    Segment::Base => &base_target_ids,
+                    Segment::Delta => &delta_target_ids,
+                };
                 let (mut any_match, mut has_hard, mut has_soft) = (false, false, false);
-                if let Some(ref h) = header {
-                    for dep in &h.dependencies {
-                        if !target_set.contains(&dep.package.to_ascii_lowercase()) {
-                            continue;
-                        }
-                        if !filter_edges || edges.accepts(dep) {
-                            any_match = true;
-                            if dep.hard {
-                                has_hard = true;
-                            } else {
-                                has_soft = true;
-                            }
+                for (dep_id, properties) in header.dependency_ids() {
+                    if !target_ids.contains(&dep_id) {
+                        continue;
+                    }
+                    let dep = PackageDependency::from_properties(String::new(), properties);
+                    if !filter_edges || edges.accepts(&dep) {
+                        any_match = true;
+                        if dep.hard {
+                            has_hard = true;
+                        } else {
+                            has_soft = true;
                         }
                     }
                 }
                 if !any_match {
-                    continue;
+                    return Ok(());
                 }
+                let node = candidates[position];
                 if !visited.insert(node) {
-                    continue;
+                    return Ok(());
                 }
                 if members.as_ref().is_none_or(|m| m.contains(&node)) {
-                    found.push((node, hop, has_hard, has_soft));
+                    let strings = &snapshot.strings()?.table;
+                    let classes = header
+                        .class_ids()
+                        .map(|cid| strings.get(cid as usize).to_owned())
+                        .collect();
+                    found.push((node, hop, has_hard, has_soft, classes));
                 }
                 if transitive {
                     let path = graph.package_path(&node);
@@ -601,23 +644,21 @@ impl BinaryCatalog {
                         next_frontier.push(name);
                     }
                 }
-            }
+                Ok(())
+            })?;
             if !transitive {
                 break;
             }
             frontier = next_frontier;
         }
 
-        found.sort_by_key(|(node, _, _, _)| *node);
-        let nodes: Vec<MergedNode> = found.iter().map(|(node, _, _, _)| *node).collect();
-        let headers = graph.evidence(&nodes)?;
+        found.sort_unstable_by_key(|(node, _, _, _, _)| *node);
 
         let mut results = Vec::with_capacity(found.len());
-        for ((node, hops, hard, soft), header) in found.into_iter().zip(headers) {
+        for (node, hops, hard, soft, classes) in found {
             let package_path = graph.package_path(&node);
             let package_name = package_name_for_path(graph.mount_points(), &package_path)
                 .unwrap_or_else(|| package_path.clone());
-            let classes = header.map_or_else(Vec::new, |h| h.classes);
             results.push(PackageRefEntry {
                 package_path,
                 package_name,
@@ -675,27 +716,39 @@ impl BinaryCatalog {
             }
             while !m_frontier.is_empty() {
                 m_frontier.sort_unstable();
+                let rows: Vec<(Segment, usize)> = m_frontier
+                    .iter()
+                    .copied()
+                    .map(MergedNode::segment_and_id)
+                    .collect();
                 let mut next = Vec::new();
-                for header in graph.evidence(&m_frontier)?.into_iter().flatten() {
-                    for dep in &header.dependencies {
-                        if edges.accepts(dep)
+                committed.records(&rows, |_pos, _seg, _id, header, snapshot| {
+                    let Some(header) = header else {
+                        return Ok(());
+                    };
+                    let strings = &snapshot.strings()?.table;
+                    for (dep_id, properties) in header.dependency_ids() {
+                        let dep = PackageDependency::from_properties(String::new(), properties);
+                        if edges.accepts(&dep)
                             && let Some(target) = resolve_package_name_cached(
                                 &graph,
                                 &mut resolve_cache,
-                                &dep.package,
+                                strings.get(dep_id as usize),
                             )?
                             && excluded.insert(target)
                         {
                             next.push(target);
                         }
                     }
-                }
+                    Ok(())
+                })?;
                 m_frontier = next;
             }
         }
 
         // BFS from target roots, respecting `within` and `excluded`.
         let mut seen_hops: HashMap<MergedNode, usize> = HashMap::new();
+        let mut primary_classes: HashMap<MergedNode, String> = HashMap::new();
         let mut frontier: Vec<MergedNode> = Vec::new();
         let mut root_names = Vec::new();
         for raw in roots {
@@ -722,14 +775,34 @@ impl BinaryCatalog {
         while !frontier.is_empty() {
             depth += 1;
             frontier.sort_unstable();
+            let rows: Vec<(Segment, usize)> = frontier
+                .iter()
+                .copied()
+                .map(MergedNode::segment_and_id)
+                .collect();
             let mut next = Vec::new();
-            for header in graph.evidence(&frontier)?.into_iter().flatten() {
-                for dep in &header.dependencies {
-                    if !edges.accepts(dep) {
+            committed.records(&rows, |position, _seg, _id, header, snapshot| {
+                let Some(header) = header else {
+                    return Ok(());
+                };
+                let strings = &snapshot.strings()?.table;
+                let node = frontier[position];
+                primary_classes.insert(
+                    node,
+                    short_class_label_from_iter(
+                        header.class_ids().map(|cid| strings.get(cid as usize)),
+                    ),
+                );
+                for (dep_id, properties) in header.dependency_ids() {
+                    let dep = PackageDependency::from_properties(String::new(), properties);
+                    if !edges.accepts(&dep) {
                         continue;
                     }
-                    let Some(target) =
-                        resolve_package_name_cached(&graph, &mut resolve_cache, &dep.package)?
+                    let Some(target) = resolve_package_name_cached(
+                        &graph,
+                        &mut resolve_cache,
+                        strings.get(dep_id as usize),
+                    )?
                     else {
                         continue;
                     };
@@ -746,7 +819,8 @@ impl BinaryCatalog {
                         next.push(target);
                     }
                 }
-            }
+                Ok(())
+            })?;
             frontier = next;
         }
 
@@ -754,10 +828,9 @@ impl BinaryCatalog {
             .into_iter()
             .filter(|(node, _)| !excluded.contains(node))
             .collect();
-        kept.sort_by_key(|(node, _)| *node);
+        kept.sort_unstable_by_key(|(node, _)| *node);
 
         let nodes: Vec<MergedNode> = kept.iter().map(|(node, _)| *node).collect();
-        let headers = graph.evidence(&nodes)?;
         let bundle_sizes: Vec<u64> = if include_sizes {
             let mut sizes = Vec::with_capacity(nodes.len());
             for node in &nodes {
@@ -792,13 +865,13 @@ impl BinaryCatalog {
         let mut class_totals: BTreeMap<String, (usize, u64)> = BTreeMap::new();
         let mut packages = Vec::with_capacity(kept.len());
 
-        for (((node, hops), header), bytes) in kept.into_iter().zip(headers).zip(bundle_sizes) {
+        for ((node, hops), bytes) in kept.into_iter().zip(bundle_sizes) {
             let package_path = graph.package_path(&node);
             let package_name = package_name_for_path(graph.mount_points(), &package_path)
                 .unwrap_or_else(|| package_path.clone());
-            let primary_class = header
-                .as_ref()
-                .map_or_else(|| "Unknown".to_owned(), |h| short_class_label(&h.classes));
+            let primary_class = primary_classes
+                .remove(&node)
+                .unwrap_or_else(|| "Unknown".to_owned());
             total_bytes = total_bytes.saturating_add(bytes);
             if include_sizes {
                 let entry = class_totals.entry(primary_class.clone()).or_insert((0, 0));
@@ -824,7 +897,7 @@ impl BinaryCatalog {
                 },
             )
             .collect();
-        by_class.sort_by(|a, b| {
+        by_class.sort_unstable_by(|a, b| {
             b.total_bytes
                 .cmp(&a.total_bytes)
                 .then_with(|| a.class_name.cmp(&b.class_name))
@@ -918,7 +991,7 @@ impl BinaryCatalog {
                 break;
             }
 
-            let headers = graph.evidence(&batch)?;
+            let headers = graph.dependency_headers(&batch)?;
             for (node, header) in batch.into_iter().zip(headers) {
                 let Some(h) = header else { continue };
                 let mut outgoing = Vec::new();

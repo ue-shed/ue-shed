@@ -243,6 +243,7 @@ dependencies = [
  "icu_provider",
  "indexmap",
  "memchr",
+ "mimalloc",
  "process-metrics",
  "rayon",
  "regex",

@@ -14,13 +14,14 @@ serde_json = { version = "1.0", features = ["preserve_order", "float_roundtrip"]
 indexmap = { version = "2.14", features = ["serde"] }
 regex = "=1.12.2"
 icu_collator = "=2.1.1"
-icu_locale = "=2.1.1"
-icu_provider = "=2.3.1"
-fancy-regex = "=0.16.2"
+icu_locale = { version = "=2.1.1", optional = true }
+icu_provider = { version = "=2.3.1", optional = true }
+fancy-regex = { version = "=0.16.2", optional = true }
+mimalloc = { version = "=0.1.52", default-features = false, optional = true }
 ryu-js = "=1.0.2"
 rayon = "1.11"
 zstd = "0.13"
-fsst-rs = "0.6"
+fsst-rs = { version = "0.6", optional = true }
 sha2 = "0.10"
 rustc-hash = "=2.1.3"
 process-metrics = { path = "../process-metrics" }
@@ -31,6 +32,10 @@ ts-rs = "12.0"
 unreal-code = { path = "../unreal-code", features = ["ts"] }
 
 [features]
+default = ["engine"]
+# Query/rule engine, binary session transport, and the standalone `game-text-engine` executable.
+# `uasset-io` disables default features so `uasset` only links the builder/store half.
+engine = ["dep:fancy-regex", "dep:fsst-rs", "dep:icu_locale", "dep:icu_provider", "dep:mimalloc"]
 # Count live heap in test builds, for memory attribution runs. Off for timing runs: the counters
 # cost every allocation.
 heap-counting = []
@@ -38,6 +43,11 @@ benchmark-timings = []
 # A `probe` request that holds, panics or aborts, for the session's failure tests. Debug builds
 # have it too; release builds have it only with this feature.
 engine-probes = []
+
+[[bin]]
+name = "game-text-engine"
+path = "src/bin/game-text-engine.rs"
+required-features = ["engine"]
 
 [target.'cfg(windows)'.dependencies]
 file-id = "=0.2.3"

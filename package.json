@@ -115,7 +115,7 @@
 		"test:uasset-wasm": "pnpm run uasset:build:wasm && node scripts/test-uasset-wasm.ts",
 		"test:uasset-wasm:browser": "pnpm run uasset:build:wasm && node scripts/test-uasset-wasm-browser.ts",
 		"test:uasset-wasm:package": "node scripts/test-uasset-wasm-package.ts",
-		"uasset:build": "cargo build --locked -p uasset-io",
+		"uasset:build": "cargo build --locked -p uasset-io -p game-text-index --bin uasset --bin game-text-engine",
 		"uasset:build:wasm": "node scripts/build-uasset-wasm.ts",
 		"uasset:architecture": "node scripts/check-uasset-architecture.ts",
 		"uasset:check": "pnpm run uasset:check:libraries && pnpm run uasset:check:io",

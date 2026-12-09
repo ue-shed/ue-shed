@@ -3324,6 +3324,47 @@ impl Snapshot {
                 .collect(),
         }))
     }
+    fn expand_dependency_header(
+        &self,
+        id: usize,
+        header: Option<HeaderView<'_>>,
+    ) -> Result<Option<HeaderEvidence>, CatalogError> {
+        let (Some(header), Some(profile_version)) = (header, self.entry(id)?.profile) else {
+            return Ok(None);
+        };
+        let strings = &self.strings()?.table;
+        Ok(Some(HeaderEvidence {
+            header_data: None,
+            profile_version,
+            package_name: header.package_name.to_owned(),
+            failure_code: header.failure_code.map(str::to_owned),
+            classes: header
+                .class_ids()
+                .map(|id| strings.get(id as usize).to_owned())
+                .collect(),
+            serialized_names: Vec::new(),
+            dependencies: header
+                .dependency_ids()
+                .map(|(id, properties)| {
+                    PackageDependency::from_properties(
+                        strings.get(id as usize).to_owned(),
+                        properties,
+                    )
+                })
+                .collect(),
+        }))
+    }
+    fn dependency_headers(
+        &self,
+        ids: &[usize],
+    ) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
+        let mut headers = Vec::with_capacity(ids.len());
+        self.records(ids, |id, header| {
+            headers.push(self.expand_dependency_header(id, header)?);
+            Ok(())
+        })?;
+        Ok(headers)
+    }
     fn headers(&self, ids: &[usize]) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
         let mut headers = Vec::with_capacity(ids.len());
         self.records(ids, |id, header| {

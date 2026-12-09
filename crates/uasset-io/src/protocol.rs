@@ -77,149 +77,516 @@ pub struct ScanFilters {
     pub names: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
-    #[serde(rename = "game_text_index")]
     GameTextIndex {
         request: game_text_index::builder::BuildRequest,
     },
-    #[serde(rename = "inspect")]
     Inspect {
-        #[serde(rename = "assetPath")]
         asset_path: String,
     },
-    #[serde(rename = "blueprint")]
     Blueprint {
-        #[serde(rename = "assetPath")]
         asset_path: String,
     },
-    #[serde(rename = "level_sequence")]
     LevelSequence {
-        #[serde(rename = "assetPath")]
         asset_path: String,
     },
     /// v1.21: two saved revisions of one Blueprint compared, and one page of what changed. A side
     /// is absent for an asset the change adds or deletes.
-    #[serde(rename = "compare_blueprints")]
     CompareBlueprints {
         before: Option<String>,
         after: Option<String>,
         offset: u32,
         limit: u32,
     },
-    #[serde(rename = "authoring")]
     Authoring {
-        #[serde(rename = "assetPath")]
         asset_path: String,
     },
     /// v1.24: one package's header read from a file of its leading bytes and the declared size
     /// of the whole package. `packagePath` names the package in the header's `path`.
-    #[serde(rename = "package_header")]
     PackageHeader {
-        #[serde(rename = "assetPath")]
         asset_path: String,
-        #[serde(rename = "fileBytes")]
         file_bytes: u64,
-        #[serde(rename = "packagePath")]
         package_path: Option<String>,
     },
-    #[serde(rename = "scan")]
     Scan {
-        #[serde(rename = "cachePath")]
         cache_path: Option<String>,
         depth: ScanDepth,
-        #[serde(flatten)]
         selection: ProjectSelection,
-        #[serde(flatten)]
         filters: ScanFilters,
         inventory: Option<bool>,
     },
-    #[serde(rename = "extract_text")]
     ExtractText {
-        #[serde(flatten)]
         selection: ProjectSelection,
     },
-    #[serde(rename = "extract_text_packages")]
     ExtractTextPackages {
-        #[serde(flatten)]
         selection: ProjectSelection,
         staging: Option<PackageTextStaging>,
     },
-    #[serde(rename = "extract_texture")]
     ExtractTexture {
-        #[serde(flatten)]
         selection: ProjectSelection,
     },
-    #[serde(rename = "saved_world")]
     SavedWorld {
-        #[serde(rename = "mapPath")]
         map_path: String,
-        #[serde(rename = "projectRoot")]
         project_root: String,
     },
-    #[serde(rename = "project_index_status")]
     ProjectIndexStatus {
-        #[serde(rename = "cacheRoot")]
         cache_root: String,
-        #[serde(rename = "projectRoot")]
         project_root: String,
         /// v1.23: the index that also holds project plugin content.
-        #[serde(default)]
         plugins: bool,
     },
-    #[serde(rename = "project_index_refresh")]
     ProjectIndexRefresh {
-        #[serde(rename = "cacheRoot")]
         cache_root: String,
-        #[serde(rename = "projectRoot")]
         project_root: String,
         /// v1.23: also index the content of every project plugin that can contain content, as a
         /// separate index with its own project identity.
-        #[serde(default)]
         plugins: bool,
         /// v1.23: report the paths that changed on disk since the previous generation.
-        #[serde(default)]
         changes: bool,
         /// v1.25: the most changed and removed paths the change report lists, 1 to 1,048,576;
         /// 65,536 when absent. Past it the report lists none and counts them in `total`.
-        #[serde(default, rename = "maximumChanges")]
         maximum_changes: Option<u32>,
         /// v1.26: the files that changed since the last refresh, as a file watcher reports them
         /// (project-relative or absolute). The refresh then looks only at those files' bundles
         /// instead of walking the project; it walks anyway when it cannot be sure that gives the
         /// same result. At most 65,536 paths.
-        #[serde(default, rename = "changedPaths")]
         changed_paths: Option<Vec<String>>,
     },
-    #[serde(rename = "project_index_rebuild")]
     ProjectIndexRebuild {
-        #[serde(rename = "cacheRoot")]
         cache_root: String,
-        #[serde(rename = "projectRoot")]
         project_root: String,
-        #[serde(default)]
         plugins: bool,
-        #[serde(default)]
         changes: bool,
         /// v1.25: as on `project_index_refresh`.
-        #[serde(default, rename = "maximumChanges")]
         maximum_changes: Option<u32>,
     },
-    #[serde(rename = "project_index_query")]
     ProjectIndexQuery {
-        #[serde(rename = "cacheRoot")]
         cache_root: String,
-        #[serde(rename = "pageEncoding")]
         page_encoding: Option<ProjectIndexPageEncoding>,
         query: ProjectIndexQuery,
     },
-    #[serde(rename = "project_index_count")]
     ProjectIndexCount {
-        #[serde(rename = "cacheRoot")]
         cache_root: String,
         request: ProjectIndexCount,
     },
+}
+
+fn decode_buffered_value<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    value: serde_json::Value,
+) -> Result<T, E> {
+    let bytes = serde_json::to_vec(&value).map_err(E::custom)?;
+    serde_json::from_slice(&bytes).map_err(E::custom)
+}
+
+impl<'de> Deserialize<'de> for Operation {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+
+        enum OpRequest {
+            GameText(Box<game_text_index::builder::BuildRequest>),
+            Count(ProjectIndexCount),
+            Buffered(serde_json::Value),
+        }
+
+        #[derive(Default)]
+        struct Slots {
+            kind: Option<String>,
+            request: Option<OpRequest>,
+            asset_path: Option<String>,
+            before: Option<Option<String>>,
+            after: Option<Option<String>>,
+            offset: Option<u32>,
+            limit: Option<u32>,
+            file_bytes: Option<u64>,
+            package_path: Option<Option<String>>,
+            cache_path: Option<Option<String>>,
+            depth: Option<ScanDepth>,
+            paths: Option<Option<Vec<String>>>,
+            project_root: Option<String>,
+            class_name_suffixes: Option<Option<Vec<String>>>,
+            class_prefixes: Option<Option<Vec<String>>>,
+            classes: Option<Option<Vec<String>>>,
+            names: Option<Option<Vec<String>>>,
+            inventory: Option<Option<bool>>,
+            staging: Option<Option<PackageTextStaging>>,
+            map_path: Option<String>,
+            cache_root: Option<String>,
+            plugins: Option<bool>,
+            changes: Option<bool>,
+            maximum_changes: Option<Option<u32>>,
+            changed_paths: Option<Option<Vec<String>>>,
+            page_encoding: Option<Option<ProjectIndexPageEncoding>>,
+            query: Option<ProjectIndexQuery>,
+        }
+
+        impl Slots {
+            fn ensure_empty<E: Error>(&self) -> Result<(), E> {
+                let extra = if self.request.is_some() {
+                    Some("request")
+                } else if self.asset_path.is_some() {
+                    Some("assetPath")
+                } else if self.before.is_some() {
+                    Some("before")
+                } else if self.after.is_some() {
+                    Some("after")
+                } else if self.offset.is_some() {
+                    Some("offset")
+                } else if self.limit.is_some() {
+                    Some("limit")
+                } else if self.file_bytes.is_some() {
+                    Some("fileBytes")
+                } else if self.package_path.is_some() {
+                    Some("packagePath")
+                } else if self.cache_path.is_some() {
+                    Some("cachePath")
+                } else if self.depth.is_some() {
+                    Some("depth")
+                } else if self.paths.is_some() {
+                    Some("paths")
+                } else if self.project_root.is_some() {
+                    Some("projectRoot")
+                } else if self.class_name_suffixes.is_some() {
+                    Some("classNameSuffixes")
+                } else if self.class_prefixes.is_some() {
+                    Some("classPrefixes")
+                } else if self.classes.is_some() {
+                    Some("classes")
+                } else if self.names.is_some() {
+                    Some("names")
+                } else if self.inventory.is_some() {
+                    Some("inventory")
+                } else if self.staging.is_some() {
+                    Some("staging")
+                } else if self.map_path.is_some() {
+                    Some("mapPath")
+                } else if self.cache_root.is_some() {
+                    Some("cacheRoot")
+                } else if self.plugins.is_some() {
+                    Some("plugins")
+                } else if self.changes.is_some() {
+                    Some("changes")
+                } else if self.maximum_changes.is_some() {
+                    Some("maximumChanges")
+                } else if self.changed_paths.is_some() {
+                    Some("changedPaths")
+                } else if self.page_encoding.is_some() {
+                    Some("pageEncoding")
+                } else if self.query.is_some() {
+                    Some("query")
+                } else {
+                    None
+                };
+                if let Some(field) = extra {
+                    return Err(E::unknown_field(field, &[]));
+                }
+                Ok(())
+            }
+        }
+
+        fn set_once<T, E: Error>(
+            slot: &mut Option<T>,
+            val: T,
+            name: &'static str,
+        ) -> Result<(), E> {
+            if slot.is_some() {
+                return Err(E::duplicate_field(name));
+            }
+            *slot = Some(val);
+            Ok(())
+        }
+
+        struct OpVisitor;
+        impl<'de> Visitor<'de> for OpVisitor {
+            type Value = Operation;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an operation object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Operation, A::Error> {
+                let mut s = Slots::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "kind" => set_once(&mut s.kind, map.next_value()?, "kind")?,
+                        "request" => {
+                            let val = match s.kind.as_deref() {
+                                Some("game_text_index") => {
+                                    OpRequest::GameText(Box::new(map.next_value()?))
+                                }
+                                Some("project_index_count") => OpRequest::Count(map.next_value()?),
+                                _ => OpRequest::Buffered(map.next_value()?),
+                            };
+                            set_once(&mut s.request, val, "request")?;
+                        }
+                        "assetPath" => set_once(&mut s.asset_path, map.next_value()?, "assetPath")?,
+                        "before" => set_once(&mut s.before, map.next_value()?, "before")?,
+                        "after" => set_once(&mut s.after, map.next_value()?, "after")?,
+                        "offset" => set_once(&mut s.offset, map.next_value()?, "offset")?,
+                        "limit" => set_once(&mut s.limit, map.next_value()?, "limit")?,
+                        "fileBytes" => set_once(&mut s.file_bytes, map.next_value()?, "fileBytes")?,
+                        "packagePath" => {
+                            set_once(&mut s.package_path, map.next_value()?, "packagePath")?
+                        }
+                        "cachePath" => set_once(&mut s.cache_path, map.next_value()?, "cachePath")?,
+                        "depth" => set_once(&mut s.depth, map.next_value()?, "depth")?,
+                        "paths" => set_once(&mut s.paths, map.next_value()?, "paths")?,
+                        "projectRoot" => {
+                            set_once(&mut s.project_root, map.next_value()?, "projectRoot")?
+                        }
+                        "classNameSuffixes" => set_once(
+                            &mut s.class_name_suffixes,
+                            map.next_value()?,
+                            "classNameSuffixes",
+                        )?,
+                        "classPrefixes" => {
+                            set_once(&mut s.class_prefixes, map.next_value()?, "classPrefixes")?
+                        }
+                        "classes" => set_once(&mut s.classes, map.next_value()?, "classes")?,
+                        "names" => set_once(&mut s.names, map.next_value()?, "names")?,
+                        "inventory" => set_once(&mut s.inventory, map.next_value()?, "inventory")?,
+                        "staging" => set_once(&mut s.staging, map.next_value()?, "staging")?,
+                        "mapPath" => set_once(&mut s.map_path, map.next_value()?, "mapPath")?,
+                        "cacheRoot" => set_once(&mut s.cache_root, map.next_value()?, "cacheRoot")?,
+                        "plugins" => set_once(&mut s.plugins, map.next_value()?, "plugins")?,
+                        "changes" => set_once(&mut s.changes, map.next_value()?, "changes")?,
+                        "maximumChanges" => {
+                            set_once(&mut s.maximum_changes, map.next_value()?, "maximumChanges")?
+                        }
+                        "changedPaths" => {
+                            set_once(&mut s.changed_paths, map.next_value()?, "changedPaths")?
+                        }
+                        "pageEncoding" => {
+                            set_once(&mut s.page_encoding, map.next_value()?, "pageEncoding")?
+                        }
+                        "query" => set_once(&mut s.query, map.next_value()?, "query")?,
+                        other => return Err(A::Error::unknown_field(other, &[])),
+                    }
+                }
+                let kind = s
+                    .kind
+                    .take()
+                    .ok_or_else(|| A::Error::missing_field("kind"))?;
+                let op = match kind.as_str() {
+                    "game_text_index" => {
+                        let req = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            OpRequest::GameText(r) => *r,
+                            OpRequest::Buffered(v) => decode_buffered_value(v)?,
+                            OpRequest::Count(_) => {
+                                return Err(A::Error::custom("unexpected request payload"));
+                            }
+                        };
+                        Operation::GameTextIndex { request: req }
+                    }
+                    "inspect" => Operation::Inspect {
+                        asset_path: s
+                            .asset_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("assetPath"))?,
+                    },
+                    "blueprint" => Operation::Blueprint {
+                        asset_path: s
+                            .asset_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("assetPath"))?,
+                    },
+                    "level_sequence" => Operation::LevelSequence {
+                        asset_path: s
+                            .asset_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("assetPath"))?,
+                    },
+                    "compare_blueprints" => Operation::CompareBlueprints {
+                        before: s.before.take().flatten(),
+                        after: s.after.take().flatten(),
+                        offset: s
+                            .offset
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("offset"))?,
+                        limit: s
+                            .limit
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("limit"))?,
+                    },
+                    "authoring" => Operation::Authoring {
+                        asset_path: s
+                            .asset_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("assetPath"))?,
+                    },
+                    "package_header" => Operation::PackageHeader {
+                        asset_path: s
+                            .asset_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("assetPath"))?,
+                        file_bytes: s
+                            .file_bytes
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("fileBytes"))?,
+                        package_path: s.package_path.take().flatten(),
+                    },
+                    "scan" => Operation::Scan {
+                        cache_path: s.cache_path.take().flatten(),
+                        depth: s
+                            .depth
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("depth"))?,
+                        selection: ProjectSelection {
+                            paths: s.paths.take().flatten(),
+                            project_root: s
+                                .project_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        },
+                        filters: ScanFilters {
+                            class_name_suffixes: s.class_name_suffixes.take().flatten(),
+                            class_prefixes: s.class_prefixes.take().flatten(),
+                            classes: s.classes.take().flatten(),
+                            names: s.names.take().flatten(),
+                        },
+                        inventory: s.inventory.take().flatten(),
+                    },
+                    "extract_text" => Operation::ExtractText {
+                        selection: ProjectSelection {
+                            paths: s.paths.take().flatten(),
+                            project_root: s
+                                .project_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        },
+                    },
+                    "extract_text_packages" => Operation::ExtractTextPackages {
+                        selection: ProjectSelection {
+                            paths: s.paths.take().flatten(),
+                            project_root: s
+                                .project_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        },
+                        staging: s.staging.take().flatten(),
+                    },
+                    "extract_texture" => Operation::ExtractTexture {
+                        selection: ProjectSelection {
+                            paths: s.paths.take().flatten(),
+                            project_root: s
+                                .project_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        },
+                    },
+                    "saved_world" => Operation::SavedWorld {
+                        map_path: s
+                            .map_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("mapPath"))?,
+                        project_root: s
+                            .project_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                    },
+                    "project_index_status" => Operation::ProjectIndexStatus {
+                        cache_root: s
+                            .cache_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                        project_root: s
+                            .project_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        plugins: s.plugins.take().unwrap_or(false),
+                    },
+                    "project_index_refresh" => Operation::ProjectIndexRefresh {
+                        cache_root: s
+                            .cache_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                        project_root: s
+                            .project_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        plugins: s.plugins.take().unwrap_or(false),
+                        changes: s.changes.take().unwrap_or(false),
+                        maximum_changes: s.maximum_changes.take().flatten(),
+                        changed_paths: s.changed_paths.take().flatten(),
+                    },
+                    "project_index_rebuild" => Operation::ProjectIndexRebuild {
+                        cache_root: s
+                            .cache_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                        project_root: s
+                            .project_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        plugins: s.plugins.take().unwrap_or(false),
+                        changes: s.changes.take().unwrap_or(false),
+                        maximum_changes: s.maximum_changes.take().flatten(),
+                    },
+                    "project_index_query" => Operation::ProjectIndexQuery {
+                        cache_root: s
+                            .cache_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                        page_encoding: s.page_encoding.take().flatten(),
+                        query: s
+                            .query
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("query"))?,
+                    },
+                    "project_index_count" => {
+                        let req = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            OpRequest::Count(r) => r,
+                            OpRequest::Buffered(v) => decode_buffered_value(v)?,
+                            OpRequest::GameText(_) => {
+                                return Err(A::Error::custom("unexpected request payload"));
+                            }
+                        };
+                        Operation::ProjectIndexCount {
+                            cache_root: s
+                                .cache_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                            request: req,
+                        }
+                    }
+                    other => {
+                        return Err(A::Error::unknown_variant(
+                            other,
+                            &[
+                                "game_text_index",
+                                "inspect",
+                                "blueprint",
+                                "level_sequence",
+                                "compare_blueprints",
+                                "authoring",
+                                "package_header",
+                                "scan",
+                                "extract_text",
+                                "extract_text_packages",
+                                "extract_texture",
+                                "saved_world",
+                                "project_index_status",
+                                "project_index_refresh",
+                                "project_index_rebuild",
+                                "project_index_query",
+                                "project_index_count",
+                            ],
+                        ));
+                    }
+                };
+                s.ensure_empty::<A::Error>()?;
+                Ok(op)
+            }
+        }
+
+        deserializer.deserialize_map(OpVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -230,8 +597,7 @@ pub struct ProjectIndexCount {
     pub filters: Vec<ProjectIndexFilter>,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectIndexFilter {
     Maps,
     ExactClasses { values: Vec<String> },
@@ -240,14 +606,92 @@ pub enum ProjectIndexFilter {
     SerializedNames { values: Vec<String> },
 }
 
+impl<'de> Deserialize<'de> for ProjectIndexFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            kind: String,
+            values: Option<Vec<String>>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind.as_str() {
+            "maps" => {
+                if raw.values.is_some() {
+                    return Err(D::Error::unknown_field("values", &["kind"]));
+                }
+                Ok(Self::Maps)
+            }
+            "exact_classes" => Ok(Self::ExactClasses {
+                values: raw
+                    .values
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+            }),
+            "class_prefixes" => Ok(Self::ClassPrefixes {
+                values: raw
+                    .values
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+            }),
+            "class_name_suffixes" => Ok(Self::ClassNameSuffixes {
+                values: raw
+                    .values
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+            }),
+            "serialized_names" => Ok(Self::SerializedNames {
+                values: raw
+                    .values
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+            }),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "maps",
+                    "exact_classes",
+                    "class_prefixes",
+                    "class_name_suffixes",
+                    "serialized_names",
+                ],
+            )),
+        }
+    }
+}
+
 /// v1.27: one filter of a union query.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectIndexHeaderFilter {
     ExactClasses { values: Vec<String> },
     ClassPrefixes { values: Vec<String> },
     ClassNameSuffixes { values: Vec<String> },
     SerializedNames { values: Vec<String> },
+}
+
+impl<'de> Deserialize<'de> for ProjectIndexHeaderFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            kind: String,
+            values: Vec<String>,
+        }
+        let raw = Raw::deserialize(deserializer)?;
+        match raw.kind.as_str() {
+            "exact_classes" => Ok(Self::ExactClasses { values: raw.values }),
+            "class_prefixes" => Ok(Self::ClassPrefixes { values: raw.values }),
+            "class_name_suffixes" => Ok(Self::ClassNameSuffixes { values: raw.values }),
+            "serialized_names" => Ok(Self::SerializedNames { values: raw.values }),
+            other => Err(D::Error::unknown_variant(
+                other,
+                &[
+                    "exact_classes",
+                    "class_prefixes",
+                    "class_name_suffixes",
+                    "serialized_names",
+                ],
+            )),
+        }
+    }
 }
 
 impl ProjectIndexHeaderFilter {
@@ -306,126 +750,244 @@ pub enum ProjectIndexPageEncoding {
     Dictionary,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectIndexQuery {
-    #[serde(rename = "inventory")]
     Inventory {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
     },
-    #[serde(rename = "maps")]
     Maps {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
     },
-    #[serde(rename = "exact_classes")]
     ExactClasses {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         values: Vec<String>,
         /// v1.27: the header fields each item carries; absent for all of them.
-        #[serde(default)]
         fields: Option<Vec<ProjectIndexHeaderField>>,
     },
-    #[serde(rename = "class_prefixes")]
     ClassPrefixes {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         values: Vec<String>,
         /// v1.27: the header fields each item carries; absent for all of them.
-        #[serde(default)]
         fields: Option<Vec<ProjectIndexHeaderField>>,
     },
-    #[serde(rename = "class_name_suffixes")]
     ClassNameSuffixes {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         values: Vec<String>,
         /// v1.27: the header fields each item carries; absent for all of them.
-        #[serde(default)]
         fields: Option<Vec<ProjectIndexHeaderField>>,
     },
-    #[serde(rename = "serialized_names")]
     SerializedNames {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         values: Vec<String>,
         /// v1.27: the header fields each item carries; absent for all of them.
-        #[serde(default)]
         fields: Option<Vec<ProjectIndexHeaderField>>,
     },
     /// v1.27: header items for the packages any of `filters` matches, each once, in path order.
-    #[serde(rename = "union")]
     Union {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         filters: Vec<ProjectIndexHeaderFilter>,
-        #[serde(default)]
         fields: Option<Vec<ProjectIndexHeaderField>>,
     },
     /// v1.23: the packages at `paths` with their dependencies; with `transitive`, also every
     /// indexed package they reach through dependencies `edges` accepts.
-    #[serde(rename = "dependencies")]
     Dependencies {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         paths: Vec<String>,
-        #[serde(default)]
         transitive: bool,
-        #[serde(default)]
         edges: ProjectIndexEdges,
     },
     /// v1.23: indexed packages that depend on the packages at `paths`; with `transitive`, also
     /// their dependents. `classes` keeps results with one of those exact export classes.
-    #[serde(rename = "dependents")]
     Dependents {
         cursor: Option<String>,
-        #[serde(rename = "expectedGeneration")]
         expected_generation: u64,
         limit: u32,
-        #[serde(rename = "projectId")]
         project_id: String,
         paths: Vec<String>,
-        #[serde(default)]
         transitive: bool,
-        #[serde(default)]
         edges: ProjectIndexEdges,
-        #[serde(default)]
         classes: Vec<String>,
     },
+}
+
+impl<'de> Deserialize<'de> for ProjectIndexQuery {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Raw {
+            kind: String,
+            cursor: Option<String>,
+            #[serde(rename = "expectedGeneration")]
+            expected_generation: u64,
+            limit: u32,
+            #[serde(rename = "projectId")]
+            project_id: String,
+            values: Option<Vec<String>>,
+            fields: Option<Vec<ProjectIndexHeaderField>>,
+            filters: Option<Vec<ProjectIndexHeaderFilter>>,
+            paths: Option<Vec<String>>,
+            transitive: Option<bool>,
+            edges: Option<ProjectIndexEdges>,
+            classes: Option<Vec<String>>,
+        }
+        let mut r = Raw::deserialize(deserializer)?;
+        let query = match r.kind.as_str() {
+            "inventory" => Self::Inventory {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+            },
+            "maps" => Self::Maps {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+            },
+            "exact_classes" => Self::ExactClasses {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                values: r
+                    .values
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+                fields: r.fields.take(),
+            },
+            "class_prefixes" => Self::ClassPrefixes {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                values: r
+                    .values
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+                fields: r.fields.take(),
+            },
+            "class_name_suffixes" => Self::ClassNameSuffixes {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                values: r
+                    .values
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+                fields: r.fields.take(),
+            },
+            "serialized_names" => Self::SerializedNames {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                values: r
+                    .values
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("values"))?,
+                fields: r.fields.take(),
+            },
+            "union" => Self::Union {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                filters: r
+                    .filters
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("filters"))?,
+                fields: r.fields.take(),
+            },
+            "dependencies" => Self::Dependencies {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                paths: r
+                    .paths
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("paths"))?,
+                transitive: r.transitive.take().unwrap_or(false),
+                edges: r.edges.take().unwrap_or_default(),
+            },
+            "dependents" => Self::Dependents {
+                cursor: r.cursor,
+                expected_generation: r.expected_generation,
+                limit: r.limit,
+                project_id: r.project_id,
+                paths: r
+                    .paths
+                    .take()
+                    .ok_or_else(|| D::Error::missing_field("paths"))?,
+                transitive: r.transitive.take().unwrap_or(false),
+                edges: r.edges.take().unwrap_or_default(),
+                classes: r.classes.take().unwrap_or_default(),
+            },
+            other => {
+                return Err(D::Error::unknown_variant(
+                    other,
+                    &[
+                        "inventory",
+                        "maps",
+                        "exact_classes",
+                        "class_prefixes",
+                        "class_name_suffixes",
+                        "serialized_names",
+                        "union",
+                        "dependencies",
+                        "dependents",
+                    ],
+                ));
+            }
+        };
+        let extra = if r.values.is_some() {
+            Some("values")
+        } else if r.fields.is_some() {
+            Some("fields")
+        } else if r.filters.is_some() {
+            Some("filters")
+        } else if r.paths.is_some() {
+            Some("paths")
+        } else if r.transitive.is_some() {
+            Some("transitive")
+        } else if r.edges.is_some() {
+            Some("edges")
+        } else if r.classes.is_some() {
+            Some("classes")
+        } else {
+            None
+        };
+        if let Some(field) = extra {
+            return Err(D::Error::unknown_field(field, &[]));
+        }
+        Ok(query)
+    }
 }
 
 /// Which dependencies a dependency walk follows, by Unreal's `EDependencyProperty`. A set field

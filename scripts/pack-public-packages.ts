@@ -675,6 +675,16 @@ async function packAndValidate(
 	) {
 		failures.push(`${ENGINE_WINDOWS_PACKAGE_NAME} must contain its Job Object supervisor`);
 	}
+	if (workspacePackage.name === "@ue-shed/uasset-win32-x64") {
+		if (!files.includes("package/bin/uasset.exe")) {
+			failures.push("@ue-shed/uasset-win32-x64 must contain package/bin/uasset.exe");
+		}
+		if (!files.includes("package/bin/game-text-engine.exe")) {
+			failures.push(
+				"@ue-shed/uasset-win32-x64 must contain package/bin/game-text-engine.exe"
+			);
+		}
+	}
 	if (failures.length > 0) {
 		throw new Error(
 			`${workspacePackage.name} pack validation failed:\n- ${failures.join("\n- ")}`
@@ -708,18 +718,30 @@ export async function packPublicPackages({
 	await assertPublicPackageSet();
 	if (build) {
 		const windowsTarget = process.platform === "win32" ? undefined : WINDOWS_GNU_TARGET;
-		const nativeBuildArgs = [
+		const commonNativeBuildArgs = [
 			"build",
 			"--locked",
 			...(nativeProfile === "release" ? ["--release"] : []),
-			...(windowsTarget === undefined ? [] : ["--target", windowsTarget]),
-			"-p",
-			"uasset-io",
-			"-p",
-			"engine-process-supervisor"
+			...(windowsTarget === undefined ? [] : ["--target", windowsTarget])
 		];
-		withSpan("build native executables", { "cargo.profile": nativeProfile }, () =>
-			run("cargo", nativeBuildArgs)
+		// Build `uasset-io` separately from `game-text-index` so Cargo feature unification does
+		// not enable `game-text-index`'s default `engine` feature inside `uasset.exe`.
+		withSpan("build uasset executable", { "cargo.profile": nativeProfile }, () =>
+			run("cargo", [...commonNativeBuildArgs, "-p", "uasset-io", "--bin", "uasset"])
+		);
+		withSpan(
+			"build engine and supervisor executables",
+			{ "cargo.profile": nativeProfile },
+			() =>
+				run("cargo", [
+					...commonNativeBuildArgs,
+					"-p",
+					"game-text-index",
+					"--bin",
+					"game-text-engine",
+					"-p",
+					"engine-process-supervisor"
+				])
 		);
 		const cargoTargetDirectory = process.env.CARGO_TARGET_DIR
 			? resolve(repositoryRoot, process.env.CARGO_TARGET_DIR)

@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { channel } from "node:diagnostics_channel";
+import { basename, dirname, extname, join } from "node:path";
 import { Effect, Option, Schema } from "effect";
 import type { GameTextContract } from "@ue-shed/protocol";
 import { AssetReaderError, type AssetReaderProtocolObservation } from "./asset-reader.js";
@@ -45,8 +46,20 @@ export interface GameTextEngineProcess {
 
 export type GameTextEngineProcessFactory = () => GameTextEngineProcess;
 
+/**
+ * Resolves the sibling `game-text-engine` executable next to `uasset` (or returns `executable`
+ * directly when it already names `game-text-engine`).
+ */
+export function resolveGameTextEngineExecutable(executable: string): string {
+	const ext = extname(executable);
+	if (basename(executable, ext).toLowerCase() === "game-text-engine") {
+		return executable;
+	}
+	return join(dirname(executable), `game-text-engine${ext}`);
+}
+
 function spawnEngine(executable: string): GameTextEngineProcess {
-	const child = spawn(executable, ["game-text-engine"], { windowsHide: true });
+	const child = spawn(resolveGameTextEngineExecutable(executable), [], { windowsHide: true });
 	// A worker that exits while a write is pending fails that write with EPIPE; the exit fails the
 	// requests, so the stream error has nothing to add.
 	child.stdin.on("error", () => {});
@@ -476,7 +489,7 @@ class Worker {
 }
 
 /**
- * The host's Game Text engine: one `uasset game-text-engine` process, started by the first call
+ * The host's Game Text engine: one `game-text-engine` process, started by the first call
  * and again after it exits. Requests carry IDs, so calls may overlap. Reader handles belong to the
  * process that opened them; `generation` names it, so callers can tell when a restart lost them.
  */

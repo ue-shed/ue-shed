@@ -407,7 +407,7 @@ impl<'a> Parser<'a> {
             namespaces.push(namespace);
         }
         let mut order = (0..self.rows.len()).collect::<Vec<_>>();
-        order.sort_by_key(|i| self.rows[*i].0);
+        order.sort_unstable_by_key(|&i| (self.rows[i].0, i));
         for (ordinal, i) in order.into_iter().enumerate() {
             self.rows[i].1.ordinal = ordinal;
         }

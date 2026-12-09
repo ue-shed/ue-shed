@@ -152,15 +152,12 @@ fn entry(
     stages.hash += hashing.elapsed().as_secs_f64();
     if !importer {
         let record = points::record_file(configuration, &key);
-        if let (true, Ok(status)) = (
-            record.is_file(),
-            fs::read_to_string(record.with_extension("status")),
-        ) {
+        if let (true, Ok(status)) = (record.is_file(), fs::read(record.with_extension("status"))) {
             point.reused += 1;
             return Ok(PointEntry {
                 path,
                 record: Some(key),
-                status: serde_json::from_str(&status)?,
+                status: serde_json::from_slice(&status)?,
             });
         }
     }

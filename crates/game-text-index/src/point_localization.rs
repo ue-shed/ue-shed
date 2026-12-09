@@ -71,7 +71,7 @@ pub(crate) fn open_or_build(
         .iter()
         .map(|archive| format!("{}={}", archive.culture, archive.archive.revision))
         .collect::<Vec<_>>();
-    archives.sort();
+    archives.sort_unstable();
     names.extend(archives);
     let key = digest(names.join("\0").as_bytes());
     let path = configuration

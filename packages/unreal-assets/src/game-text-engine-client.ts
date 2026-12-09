@@ -13,7 +13,8 @@ export {
 	answerJson,
 	answerRows,
 	type EngineAnswer,
-	type EngineProgressObserver
+	type EngineProgressObserver,
+	resolveGameTextEngineExecutable
 } from "./game-text-engine-session.js";
 
 /**

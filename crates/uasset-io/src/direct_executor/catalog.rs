@@ -10,8 +10,9 @@ pub(crate) use super::signature_arena::SplitPath;
 pub use uasset_parser::dependencies::PackageDependency;
 
 /// Versioned set of package-header probes shared by current Project Index consumers. Profile 3
-/// adds Asset Registry package dependencies.
-pub const INDEX_PROFILE_VERSION: u32 = 3;
+/// adds Asset Registry package dependencies; Profile 4 indexes full package name tables (no
+/// 64-name truncation) so `serialized_names` and `namegrep` have complete coverage.
+pub const INDEX_PROFILE_VERSION: u32 = 4;
 /// Bounded page size shared by Rust, TypeScript, and the language-neutral protocol contract.
 pub const PROJECT_INDEX_MAX_PAGE_SIZE: usize = 1024;
 /// Distinct strings a dictionary page may carry; dependency pages end early to stay within it.
@@ -23,7 +24,12 @@ pub const PROJECT_INDEX_MAX_DEPENDENCIES: usize =
 /// Diagnostics a refresh summary keeps; it counts the rest in `omitted_diagnostics`.
 pub const PROJECT_INDEX_MAX_DIAGNOSTICS: usize = 64;
 pub const PROJECT_INDEX_MAX_CLASSES: usize = 64;
-pub const PROJECT_INDEX_MAX_NAMES: usize = 64;
+/// Maximum unique serialized names indexed per package in the Catalog. High enough to retain the
+/// full Unreal name table for real packages while keeping pathological inputs bounded.
+pub const PROJECT_INDEX_MAX_NAMES: usize = 65_536;
+/// Maximum serialized names emitted per header item on a v1 protocol page (`event.schema.json`).
+/// Matched filter names are always included; remaining slots keep the first names in stored order.
+pub const PROJECT_INDEX_MAX_PAGE_NAMES: usize = 64;
 /// Changed and removed paths one refresh lists by default; beyond its limit it reports only how
 /// many there were. A request's `maximumChanges` raises the limit.
 pub const PROJECT_INDEX_MAX_REPORTED_CHANGES: usize = 65_536;
@@ -394,7 +400,12 @@ impl HeaderFields {
                 Vec::new()
             },
             match self.serialized_names {
-                NameField::All => serialized_names.to_vec(),
+                NameField::All => {
+                    select_page_names(serialized_names.iter().map(String::as_str), matched)
+                        .into_iter()
+                        .map(str::to_owned)
+                        .collect()
+                }
                 NameField::Matched => serialized_names
                     .iter()
                     .filter(|name| matched.contains(&name.as_str()))
@@ -404,6 +415,36 @@ impl HeaderFields {
             },
         )
     }
+}
+
+/// Selects at most [`PROJECT_INDEX_MAX_PAGE_NAMES`] names in stored order while guaranteeing every
+/// name present in `matched` is retained.
+pub(crate) fn select_page_names<'a>(
+    names: impl Iterator<Item = &'a str>,
+    matched: &[&str],
+) -> Vec<&'a str> {
+    if matched.is_empty() {
+        return names.take(PROJECT_INDEX_MAX_PAGE_NAMES).collect();
+    }
+    let all: Vec<&'a str> = names.collect();
+    if all.len() <= PROJECT_INDEX_MAX_PAGE_NAMES {
+        return all;
+    }
+    let matched_count = all.iter().filter(|n| matched.contains(n)).count();
+    let mut non_matched_budget = PROJECT_INDEX_MAX_PAGE_NAMES.saturating_sub(matched_count);
+    let mut selected = Vec::with_capacity(PROJECT_INDEX_MAX_PAGE_NAMES);
+    for name in all {
+        if selected.len() >= PROJECT_INDEX_MAX_PAGE_NAMES {
+            break;
+        }
+        if matched.contains(&name) {
+            selected.push(name);
+        } else if non_matched_budget > 0 {
+            non_matched_budget -= 1;
+            selected.push(name);
+        }
+    }
+    selected
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

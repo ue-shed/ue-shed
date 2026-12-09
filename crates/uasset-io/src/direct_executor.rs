@@ -20,6 +20,7 @@ mod catalog_dependencies;
 #[cfg(test)]
 mod catalog_memory;
 mod disk_changes;
+pub(crate) mod index_diagnostics;
 mod inspection;
 mod inventory_digest;
 mod project_index;

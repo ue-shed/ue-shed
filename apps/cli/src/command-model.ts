@@ -424,6 +424,86 @@ export const CliCommand = Schema.TaggedUnion({
 		limit: PositiveInt,
 		values: Schema.Array(Schema.String).check(Schema.isMinLength(1))
 	},
+	ProjectIndexDeps: {
+		...Project,
+		target: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		hard: Schema.optionalKey(Schema.Boolean),
+		soft: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexRefs: {
+		...Project,
+		targets: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		transitive: Schema.optionalKey(Schema.Boolean),
+		hard: Schema.optionalKey(Schema.Boolean),
+		soft: Schema.optionalKey(Schema.Boolean),
+		classes: Schema.optionalKey(Schema.Array(Schema.String)),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexClosure: {
+		...Project,
+		roots: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		soft: Schema.optionalKey(Schema.Boolean),
+		minus: Schema.optionalKey(Schema.Array(Schema.String)),
+		within: Schema.optionalKey(Schema.String),
+		sizes: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexWhy: {
+		...Project,
+		from: Schema.String,
+		to: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		soft: Schema.optionalKey(Schema.Boolean),
+		all: Schema.optionalKey(Schema.Boolean),
+		slack: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+		maxPaths: Schema.optionalKey(PositiveInt),
+		noVia: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexNamegrep: {
+		...Project,
+		pattern: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexCook: {
+		...Project,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		noSizes: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexSubclasses: {
+		...Project,
+		baseClass: Schema.String,
+		sourceDirs: Schema.optionalKey(Schema.Array(Schema.String)),
+		cacheRoot: Schema.optionalKey(Schema.String),
+		cached: Schema.optionalKey(Schema.Boolean),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
 	MapHistory: {
 		actorClass: Schema.optionalKey(Schema.String),
 		actorGuid: Schema.optionalKey(Schema.String),

@@ -484,6 +484,12 @@ pub(super) struct MergedNode {
     id: u32,
 }
 
+impl MergedNode {
+    pub(super) fn segment_and_id(self) -> (Segment, usize) {
+        (self.segment, self.id as usize)
+    }
+}
+
 /// One committed generation read as a dependency graph.
 pub(super) struct MergedGraph<'a> {
     pub(super) committed: &'a Committed,

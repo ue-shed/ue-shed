@@ -1,11 +1,45 @@
 import { Argument, Command, Flag } from "effect/cli";
 import { Option } from "effect";
-import { optionalFlag, optionalValue, positiveIntegerFlag, readerFields } from "./options.js";
+import {
+	nonNegativeIntegerFlag,
+	optionalFlag,
+	optionalValue,
+	positiveIntegerFlag,
+	readerFields
+} from "./options.js";
 import { lazyWorkflow } from "../lazy-workflows.js";
 
 const runProjectIndexCount = lazyWorkflow(
 	() => import("../workflows/project-index.js"),
 	(module) => module.runProjectIndexCount
+);
+const runProjectIndexDeps = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexDeps
+);
+const runProjectIndexRefs = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexRefs
+);
+const runProjectIndexClosure = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexClosure
+);
+const runProjectIndexWhy = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexWhy
+);
+const runProjectIndexNamegrep = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexNamegrep
+);
+const runProjectIndexCook = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexCook
+);
+const runProjectIndexSubclasses = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexSubclasses
 );
 const runProjectIndexMaps = lazyWorkflow(
 	() => import("../workflows/project-index.js"),
@@ -125,7 +159,217 @@ const count = Command.make(
 	)
 );
 
+const diagnosticFlags = {
+	projectRoot: Argument.String("project-root"),
+	cache: optionalFlag("cache"),
+	cached: Flag.Boolean("cached").pipe(Flag.optional),
+	plugins: Flag.Boolean("plugins").pipe(Flag.optional),
+	format: Flag.Literals("format", ["text", "json"]).pipe(Flag.optional),
+	reader: optionalFlag("reader")
+};
+
+function sharedDiagnosticFields(value: {
+	readonly projectRoot: string;
+	readonly cache: Option.Option<string>;
+	readonly cached: Option.Option<boolean>;
+	readonly plugins: Option.Option<boolean>;
+	readonly format: Option.Option<"text" | "json">;
+	readonly reader: Option.Option<string>;
+}) {
+	const cacheRoot = optionalValue(value.cache);
+	const cached = optionalValue(value.cached);
+	const plugins = optionalValue(value.plugins);
+	const format = optionalValue(value.format);
+	return {
+		projectRoot: value.projectRoot,
+		...(cacheRoot === undefined ? undefined : { cacheRoot }),
+		...(cached === undefined ? undefined : { cached }),
+		...(plugins === undefined ? undefined : { plugins }),
+		...(format === undefined ? undefined : { format }),
+		...readerFields(value.reader)
+	};
+}
+
+const depsCommand = Command.make(
+	"deps",
+	{
+		...diagnosticFlags,
+		target: Argument.String("package"),
+		hard: Flag.Boolean("hard").pipe(Flag.optional),
+		soft: Flag.Boolean("soft").pipe(Flag.optional)
+	},
+	({ target, hard, soft, ...rest }) => {
+		const hardValue = optionalValue(hard);
+		const softValue = optionalValue(soft);
+		return runProjectIndexDeps({
+			_tag: "ProjectIndexDeps",
+			target,
+			...(hardValue === undefined ? undefined : { hard: hardValue }),
+			...(softValue === undefined ? undefined : { soft: softValue }),
+			...sharedDiagnosticFields(rest)
+		});
+	}
+).pipe(Command.withDescription("List direct hard/soft dependencies of a package."));
+
+const refsCommand = Command.make(
+	"refs",
+	{
+		...diagnosticFlags,
+		targets: Argument.String("package").pipe(Argument.variadic({ min: 1 })),
+		transitive: Flag.Boolean("transitive").pipe(Flag.optional),
+		hard: Flag.Boolean("hard").pipe(Flag.optional),
+		soft: Flag.Boolean("soft").pipe(Flag.optional),
+		classes: Flag.String("class").pipe(Flag.atMost(64))
+	},
+	({ targets, transitive, hard, soft, classes, ...rest }) => {
+		const transitiveValue = optionalValue(transitive);
+		const hardValue = optionalValue(hard);
+		const softValue = optionalValue(soft);
+		return runProjectIndexRefs({
+			_tag: "ProjectIndexRefs",
+			targets,
+			...(transitiveValue === undefined ? undefined : { transitive: transitiveValue }),
+			...(hardValue === undefined ? undefined : { hard: hardValue }),
+			...(softValue === undefined ? undefined : { soft: softValue }),
+			...(classes.length === 0 ? undefined : { classes }),
+			...sharedDiagnosticFields(rest)
+		});
+	}
+).pipe(Command.withDescription("List direct or transitive referencers from the Project Index."));
+
+const closureCommand = Command.make(
+	"closure",
+	{
+		...diagnosticFlags,
+		roots: Argument.String("package").pipe(Argument.variadic({ min: 1 })),
+		soft: Flag.Boolean("soft").pipe(Flag.optional),
+		minus: Flag.String("minus").pipe(Flag.atMost(64)),
+		within: optionalFlag("within"),
+		sizes: Flag.Boolean("sizes").pipe(Flag.optional)
+	},
+	({ roots, soft, minus, within, sizes, ...rest }) => {
+		const softValue = optionalValue(soft);
+		const withinValue = optionalValue(within);
+		const sizesValue = optionalValue(sizes);
+		return runProjectIndexClosure({
+			_tag: "ProjectIndexClosure",
+			roots,
+			...(softValue === undefined ? undefined : { soft: softValue }),
+			...(minus.length === 0 ? undefined : { minus }),
+			...(withinValue === undefined ? undefined : { within: withinValue }),
+			...(sizesValue === undefined ? undefined : { sizes: sizesValue }),
+			...sharedDiagnosticFields(rest)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Compute transitive dependency closure with optional --minus, --within, and --sizes."
+	)
+);
+
+const whyCommand = Command.make(
+	"why",
+	{
+		...diagnosticFlags,
+		from: Argument.String("from-package"),
+		to: Argument.String("to-package"),
+		soft: Flag.Boolean("soft").pipe(Flag.optional),
+		all: Flag.Boolean("all").pipe(Flag.optional),
+		slack: nonNegativeIntegerFlag("slack", "--slack requires a non-negative integer").pipe(
+			Flag.optional
+		),
+		maxPaths: positiveIntegerFlag("max-paths", "--max-paths requires a positive integer").pipe(
+			Flag.optional
+		),
+		noVia: Flag.Boolean("no-via").pipe(Flag.optional)
+	},
+	({ from, to, soft, all, slack, maxPaths, noVia, ...rest }) => {
+		const softValue = optionalValue(soft);
+		const allValue = optionalValue(all);
+		const slackValue = optionalValue(slack);
+		const maxPathsValue = optionalValue(maxPaths);
+		const noViaValue = optionalValue(noVia);
+		return runProjectIndexWhy({
+			_tag: "ProjectIndexWhy",
+			from,
+			to,
+			...(softValue === undefined ? undefined : { soft: softValue }),
+			...(allValue === undefined ? undefined : { all: allValue }),
+			...(slackValue === undefined ? undefined : { slack: slackValue }),
+			...(maxPathsValue === undefined ? undefined : { maxPaths: maxPathsValue }),
+			...(noViaValue === undefined ? undefined : { noVia: noViaValue }),
+			...sharedDiagnosticFields(rest)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Explain shortest dependency path(s) from source to target with exact reference sites."
+	)
+);
+
+const namegrepCommand = Command.make(
+	"namegrep",
+	{
+		...diagnosticFlags,
+		pattern: Argument.String("regex")
+	},
+	({ pattern, ...rest }) =>
+		runProjectIndexNamegrep({
+			_tag: "ProjectIndexNamegrep",
+			pattern,
+			...sharedDiagnosticFields(rest)
+		})
+).pipe(Command.withDescription("Regex search across full indexed package name tables."));
+
+const cookCommand = Command.make(
+	"cook",
+	{
+		...diagnosticFlags,
+		noSizes: Flag.Boolean("no-sizes").pipe(Flag.optional)
+	},
+	({ noSizes, ...rest }) => {
+		const noSizesValue = optionalValue(noSizes);
+		return runProjectIndexCook({
+			_tag: "ProjectIndexCook",
+			...(noSizesValue === undefined ? undefined : { noSizes: noSizesValue }),
+			...sharedDiagnosticFields(rest)
+		});
+	}
+).pipe(Command.withDescription("Compute offline cook-root closure from Config/DefaultGame.ini."));
+
+const subclassesCommand = Command.make(
+	"subclasses",
+	{
+		...diagnosticFlags,
+		baseClass: Argument.String("class"),
+		sourceDirs: Flag.String("source").pipe(Flag.atMost(32))
+	},
+	({ baseClass, sourceDirs, ...rest }) =>
+		runProjectIndexSubclasses({
+			_tag: "ProjectIndexSubclasses",
+			baseClass,
+			...(sourceDirs.length === 0 ? undefined : { sourceDirs }),
+			...sharedDiagnosticFields(rest)
+		})
+).pipe(
+	Command.withDescription("Compute transitive C++ and Blueprint subclass tree for a base class.")
+);
+
 export const projectIndexCommand = Command.make("project-index").pipe(
 	Command.withDescription("Refresh and query the headless Project Index."),
-	Command.withSubcommands([status, refresh, rebuild, maps, query, count])
+	Command.withSubcommands([
+		status,
+		refresh,
+		rebuild,
+		maps,
+		query,
+		count,
+		depsCommand,
+		refsCommand,
+		closureCommand,
+		whyCommand,
+		namegrepCommand,
+		cookCommand,
+		subclassesCommand
+	])
 );

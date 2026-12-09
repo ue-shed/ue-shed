@@ -87,14 +87,13 @@ fn strip_suffix_ignore_ascii_case<'a>(value: &'a str, suffix: &str) -> Option<&'
     tail.eq_ignore_ascii_case(suffix).then(|| &value[..split])
 }
 
-/// One page of a dependency or dependents query, in package path order after `after`. A page ends
-/// early, with a cursor, before its distinct strings would exceed the dictionary page bound.
-pub(crate) fn dependency_page<G: DependencyGraph>(
+/// Computes the complete sorted set of nodes matched by a `Dependencies` or `Dependents` query.
+/// Callers with a persistent session (such as `BinaryCatalog`) can cache this sorted vector across
+/// consecutive pages so multi-page transitive walks never recompute the BFS per page.
+pub(crate) fn resolve_dependency_walk<G: DependencyGraph>(
     graph: &G,
     kind: &QueryKind,
-    after: &str,
-    limit: usize,
-) -> Result<(Vec<QueryItem>, Option<String>), CatalogError> {
+) -> Result<Vec<G::Node>, CatalogError> {
     let mut resolver = Resolver::new(graph);
     let selected = match kind {
         QueryKind::Dependencies {
@@ -114,16 +113,27 @@ pub(crate) fn dependency_page<G: DependencyGraph>(
             });
         }
     };
-    let mut page = selected
-        .into_iter()
-        .map(|node| (graph.package_path(&node), node))
-        .filter(|(path, _)| path.as_str() > after)
-        .take(limit + 1)
-        .collect::<Vec<_>>();
-    let mut more = page.len() > limit;
-    page.truncate(limit);
-    let nodes = page.into_iter().map(|(_, node)| node).collect::<Vec<_>>();
-    let mut items = package_items(graph, &mut resolver, &nodes)?;
+    Ok(selected.into_iter().collect())
+}
+
+/// Slices one page after `after` from an already-computed sorted `selected` node list (ordered by
+/// package path). Ends early before distinct strings would exceed `PROJECT_INDEX_MAX_PAGE_STRINGS`.
+pub(crate) fn dependency_page_from_selected<G: DependencyGraph>(
+    graph: &G,
+    selected: &[G::Node],
+    after: &str,
+    limit: usize,
+) -> Result<(Vec<QueryItem>, Option<String>), CatalogError> {
+    let start = if after.is_empty() {
+        0
+    } else {
+        selected.partition_point(|node| graph.package_path(node).as_str() <= after)
+    };
+    let tail = &selected[start..];
+    let mut more = tail.len() > limit;
+    let page_nodes = &tail[..tail.len().min(limit)];
+    let mut resolver = Resolver::new(graph);
+    let mut items = package_items(graph, &mut resolver, page_nodes)?;
     let kept = within_string_budget(&items, PROJECT_INDEX_MAX_PAGE_STRINGS);
     if kept < items.len() {
         items.truncate(kept);
@@ -131,6 +141,19 @@ pub(crate) fn dependency_page<G: DependencyGraph>(
     }
     let next_cursor = more.then(|| items.last().map(item_path)).flatten();
     Ok((items, next_cursor))
+}
+
+/// One page of a dependency or dependents query, in package path order after `after`. A page ends
+/// early, with a cursor, before its distinct strings would exceed the dictionary page bound.
+#[cfg(test)]
+pub(crate) fn dependency_page<G: DependencyGraph>(
+    graph: &G,
+    kind: &QueryKind,
+    after: &str,
+    limit: usize,
+) -> Result<(Vec<QueryItem>, Option<String>), CatalogError> {
+    let selected = resolve_dependency_walk(graph, kind)?;
+    dependency_page_from_selected(graph, &selected, after, limit)
 }
 
 fn item_path(item: &QueryItem) -> String {

@@ -9,7 +9,9 @@
 //! merge the base's live rows with the delta's in path order. A small refresh rewrites only the
 //! delta; one that would make the delta too large writes a new base instead (compaction).
 use super::catalog::*;
-use super::catalog_dependencies::{DependencyGraph, dependency_page};
+use super::catalog_dependencies::{
+    DependencyGraph, dependency_page_from_selected, resolve_dependency_walk,
+};
 use super::change_journal::ChangeJournal;
 use super::inventory_digest::{BundleWalker, InventorySum, bundle_stem, stem_sum};
 use super::project_index::{CatalogSnapshot, CoordinatorError};
@@ -27,7 +29,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uasset_inspection::package_header::PackageHeaderData;
 
 mod committed;
-use committed::{Committed, MergedGraph, Segment};
+mod diagnostics;
+use committed::{Committed, MergedGraph, MergedNode, Segment};
+pub(crate) use diagnostics::{
+    ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, WhyPathsReport,
+};
 
 const CATALOG_DIRECTORY: &str = "catalogs-v10";
 const MANIFEST_FILE: &str = "manifest.json";
@@ -4750,6 +4756,14 @@ fn open_committed(
     Ok(committed)
 }
 
+/// Cached result of the most recent dependency/dependents walk on this open catalog so multi-page
+/// transitive queries compute the BFS once instead of once per page.
+struct CachedDependencyWalk {
+    generation: Generation,
+    kind: QueryKind,
+    nodes: Vec<MergedNode>,
+}
+
 pub(crate) struct BinaryCatalog {
     // A sibling lock survives quarantine/clear; the OS releases it even on process termination.
     writer_lock: Option<File>,
@@ -4758,6 +4772,7 @@ pub(crate) struct BinaryCatalog {
     project_id: ProjectId,
     manifest: Option<Manifest>,
     committed: RefCell<Option<Committed>>,
+    last_dependency_walk: RefCell<Option<CachedDependencyWalk>>,
     staging: Option<Staging>,
     quarantined_from: Option<PathBuf>,
     writes: CatalogWriteCounts,
@@ -4855,6 +4870,7 @@ impl BinaryCatalog {
             project_id: project_id.clone(),
             manifest: None,
             committed: RefCell::new(None),
+            last_dependency_walk: RefCell::new(None),
             staging: None,
             quarantined_from: None,
             writes: CatalogWriteCounts::default(),
@@ -4969,6 +4985,7 @@ impl BinaryCatalog {
             project_id: project_id.clone(),
             manifest,
             committed: RefCell::new(committed),
+            last_dependency_walk: RefCell::new(None),
             staging: None,
             quarantined_from,
             writes: CatalogWriteCounts::default(),
@@ -5106,7 +5123,7 @@ impl BinaryCatalog {
         let mut page_texts: std::collections::HashMap<String, u32> =
             std::collections::HashMap::new();
         let mut page_strings = Vec::new();
-        let (items, next_cursor) = self.page(
+        let (mut items, mut next_cursor) = self.page(
             request,
             |item| match item {
                 QueryItem::Inventory {
@@ -5137,7 +5154,6 @@ impl BinaryCatalog {
                             return *existing;
                         }
                         page_strings.push(text.to_owned());
-                        // A page carries at most PROJECT_INDEX_MAX_PAGE_STRINGS strings.
                         let page_id = (page_strings.len() - 1) as u32;
                         if two_segments {
                             page_texts.insert(text.to_owned(), page_id);
@@ -5160,7 +5176,31 @@ impl BinaryCatalog {
                         Vec::new()
                     },
                     serialized_names: match fields.serialized_names {
-                        NameField::All => header.name_ids().map(&mut page_id).collect(),
+                        NameField::All => {
+                            let matched_count = if matched.is_empty() {
+                                0
+                            } else {
+                                header
+                                    .name_ids()
+                                    .filter(|id| matched.contains(&strings.get(*id as usize)))
+                                    .count()
+                            };
+                            let mut non_matched =
+                                PROJECT_INDEX_MAX_PAGE_NAMES.saturating_sub(matched_count);
+                            let mut out = Vec::with_capacity(PROJECT_INDEX_MAX_PAGE_NAMES);
+                            for id in header.name_ids() {
+                                if out.len() >= PROJECT_INDEX_MAX_PAGE_NAMES {
+                                    break;
+                                }
+                                if matched.contains(&strings.get(id as usize)) {
+                                    out.push(page_id(id));
+                                } else if non_matched > 0 {
+                                    non_matched -= 1;
+                                    out.push(page_id(id));
+                                }
+                            }
+                            out
+                        }
                         NameField::Matched => header
                             .name_ids()
                             .filter(|id| matched.contains(&strings.get(*id as usize)))
@@ -5171,6 +5211,54 @@ impl BinaryCatalog {
                 }
             },
         )?;
+        // With full package name tables (Profile 4), `NameField::All` across many large packages
+        // can exceed the protocol's per-page string bound (`PROJECT_INDEX_MAX_PAGE_STRINGS`). End
+        // the page early with a cursor and compact the kept strings when that happens.
+        if page_strings.len() > PROJECT_INDEX_MAX_PAGE_STRINGS {
+            let mut remap: std::collections::HashMap<u32, u32, BuildIdHasher> =
+                std::collections::HashMap::default();
+            let mut compact_strings: Vec<String> = Vec::new();
+            let mut kept_count = items.len();
+            for (index, item) in items.iter_mut().enumerate() {
+                let SharedStringItem::Header {
+                    classes,
+                    serialized_names,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                let mut added = 0usize;
+                let mut seen_new: std::collections::HashSet<u32, BuildIdHasher> =
+                    std::collections::HashSet::default();
+                for &id in classes.iter().chain(serialized_names.iter()) {
+                    if !remap.contains_key(&id) && seen_new.insert(id) {
+                        added += 1;
+                    }
+                }
+                if index > 0 && compact_strings.len() + added > PROJECT_INDEX_MAX_PAGE_STRINGS {
+                    kept_count = index;
+                    break;
+                }
+                for id in classes.iter_mut().chain(serialized_names.iter_mut()) {
+                    let old = *id;
+                    let new_id = *remap.entry(old).or_insert_with(|| {
+                        compact_strings.push(page_strings[old as usize].clone());
+                        (compact_strings.len() - 1) as u32
+                    });
+                    *id = new_id;
+                }
+            }
+            if kept_count < items.len() {
+                items.truncate(kept_count);
+                next_cursor = items.last().map(|item| match item {
+                    SharedStringItem::Header { package_path, .. }
+                    | SharedStringItem::Inventory { package_path, .. } => package_path.clone(),
+                    SharedStringItem::Map { map_path, .. } => map_path.clone(),
+                });
+            }
+            page_strings = compact_strings;
+        }
         Ok(SharedStringPage {
             project_id: request.project_id.clone(),
             generation,
@@ -6079,8 +6167,23 @@ impl BinaryCatalog {
                 committed,
                 mounts: manifest.summary.mount_points(),
             };
+            let cache_hit = self
+                .last_dependency_walk
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| w.generation == generation && w.kind == request.kind);
+            if !cache_hit {
+                let nodes = resolve_dependency_walk(&graph, &request.kind)?;
+                *self.last_dependency_walk.borrow_mut() = Some(CachedDependencyWalk {
+                    generation,
+                    kind: request.kind.clone(),
+                    nodes,
+                });
+            }
+            let walk_guard = self.last_dependency_walk.borrow();
+            let selected = walk_guard.as_ref().map_or(&[][..], |w| w.nodes.as_slice());
             let (items, next_cursor) =
-                dependency_page(&graph, &request.kind, &cursor, request.limit)?;
+                dependency_page_from_selected(&graph, selected, &cursor, request.limit)?;
             return Ok(QueryPage {
                 project_id: request.project_id.clone(),
                 generation,
@@ -6110,7 +6213,10 @@ impl BinaryCatalog {
                         Vec::new()
                     },
                     serialized_names: match fields.serialized_names {
-                        NameField::All => header.name_ids().map(|id| text(id).to_owned()).collect(),
+                        NameField::All => select_page_names(header.name_ids().map(text), &matched)
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
                         NameField::Matched => header
                             .name_ids()
                             .map(text)

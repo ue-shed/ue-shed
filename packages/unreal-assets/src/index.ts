@@ -223,7 +223,15 @@ export {
 } from "./game-text-engine-client.js";
 export {
 	AssetQueryError,
+	type ArchetypeVia,
 	diffPackages,
+	type EffectiveArchetypeLink,
+	type EffectiveChainEnd,
+	type EffectiveExport,
+	type EffectiveField,
+	type EffectivePropertiesOptions,
+	type EffectivePropertiesResult,
+	type EffectiveValueSource,
 	type ExportFilterOptions,
 	type ExportSummary,
 	type ImportSummary,
@@ -247,6 +255,9 @@ export {
 	type PackageInfo,
 	type PackageNameEntry,
 	type PackageVersionInfo,
+	type PlacedVolume,
+	type PlacedVolumesOptions,
+	type PlacedVolumesResult,
 	type QueriedDataTable,
 	type QueriedDataTableRow,
 	type QueriedExport,
@@ -254,9 +265,15 @@ export {
 	queryPackageDataTable,
 	queryPackageExports,
 	queryPackages,
+	queryPlacedVolumes,
+	readEffectiveProperties,
 	readPackageInfo,
 	readPackageNames,
-	runNativeAssetQueryCommand
+	runNativeAssetQueryCommand,
+	type UnresolvedVolume,
+	type VolumeExtent,
+	type VolumeFileHit,
+	type VolumeKind
 } from "./package-query.js";
 export {
 	exportProjectIndexSnapshot,

@@ -364,16 +364,18 @@ pub struct Package {
     pub(crate) decode_memo: DecodeMemo,
 }
 
+pub(crate) type GraphNodeSlot =
+    once_cell::sync::OnceCell<Option<std::collections::HashSet<String>>>;
+
 /// Per-package memo of decode facts that several exports ask for. It never changes what a
 /// decode returns, only how often the underlying payload is read; it is not part of a
 /// package's identity, so clones start empty and comparisons ignore it.
 #[derive(Default)]
 pub(crate) struct DecodeMemo {
     /// For an outer export: the object paths its saved `Nodes` array references, or `None`
-    /// when its properties cannot be decoded. Single-threaded, as the parser is portable.
-    pub(crate) graph_nodes: core::cell::RefCell<
-        std::collections::HashMap<u32, Option<std::collections::HashSet<String>>>,
-    >,
+    /// when its properties cannot be decoded. Stored in lock-free `OnceCell` slots indexed by
+    /// export index so a parsed package can be shared across threads without OS locks.
+    pub(crate) graph_nodes: once_cell::sync::OnceCell<Box<[GraphNodeSlot]>>,
 }
 
 impl Clone for DecodeMemo {

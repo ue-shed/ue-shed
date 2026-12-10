@@ -1,5 +1,6 @@
 #include "UEShedBuildFixtureCommandlet.h"
 #include "UEShedSavedReviewFixture.h"
+#include "UEShedComposedStateFixture.h"
 #include "UEShedWorldPartitionFixture.h"
 #include "UEShedLocalizationFixture.h"
 #include "UEShedGameTextActionsFixture.h"
@@ -3521,6 +3522,14 @@ int32 UUEShedBuildFixtureCommandlet::Main(const FString& Params)
 			return WriteSavedReviewBlueprintEvidence(Evidence) && WriteLevelSequenceEvidence(Evidence) ? 0 : 1;
 		return 0;
 	}
+	if (FParse::Param(*Params, TEXT("ComposedStateOnly")))
+	{
+		if (!VerifyOnly && !GenerateComposedStateFixture()) return 1;
+		FString Evidence;
+		if (FParse::Value(*Params, TEXT("ComposedStateEvidence="), Evidence))
+			return WriteComposedStateEvidence(Evidence) ? 0 : 1;
+		return 0;
+	}
 	if (FParse::Param(*Params, TEXT("BlueprintOnly")))
 	{
 		return (VerifyOnly ? VerifyBlueprintGraphFixture() : GenerateBlueprintGraphFixture())
@@ -3552,6 +3561,7 @@ int32 UUEShedBuildFixtureCommandlet::Main(const FString& Params)
 		RecordResult(TEXT("GenerateEnhancedInputFixtures"), GenerateEnhancedInputFixtures());
 		Succeeded = GenerateMovementGym() && Succeeded;
 		RecordResult(TEXT("GenerateNativeParserFixtures"), GenerateNativeParserFixtures());
+		RecordResult(TEXT("GenerateComposedStateFixture"), GenerateComposedStateFixture());
 	}
 	else
 	{

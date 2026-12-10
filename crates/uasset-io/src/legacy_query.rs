@@ -20,16 +20,16 @@ use crate::direct_executor::query::{
     resolve_package_path,
 };
 
-const EXIT_SUCCESS: u8 = 0;
+pub(crate) const EXIT_SUCCESS: u8 = 0;
 const EXIT_MALFORMED: u8 = 2;
 const EXIT_UNSUPPORTED: u8 = 3;
 const EXIT_IO: u8 = 4;
 const EXIT_INTERNAL: u8 = 5;
 const EXIT_RESOURCE_LIMIT: u8 = 7;
-const EXIT_USAGE: u8 = 64;
+pub(crate) const EXIT_USAGE: u8 = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum QueryFormat {
+pub(crate) enum QueryFormat {
     Text,
     Tsv,
     Flat,
@@ -611,7 +611,7 @@ fn parse_bounds_xy(raw: &str) -> Result<BoundingBox2D, String> {
     })
 }
 
-fn opt_value(
+pub(crate) fn opt_value(
     args: &[OsString],
     index: &mut usize,
     text: &str,
@@ -631,7 +631,7 @@ fn opt_value(
         .map(|val| Ok(val.to_owned()))
 }
 
-fn parse_format(raw: &str, allowed: &[QueryFormat]) -> Result<QueryFormat, String> {
+pub(crate) fn parse_format(raw: &str, allowed: &[QueryFormat]) -> Result<QueryFormat, String> {
     let parsed = match raw {
         "text" => QueryFormat::Text,
         "tsv" => QueryFormat::Tsv,
@@ -660,7 +660,7 @@ fn parse_format(raw: &str, allowed: &[QueryFormat]) -> Result<QueryFormat, Strin
     }
 }
 
-fn extend_csv(raw: &str, out: &mut Vec<String>) {
+pub(crate) fn extend_csv(raw: &str, out: &mut Vec<String>) {
     for part in raw.split(',') {
         let trimmed = part.trim();
         if !trimmed.is_empty() {
@@ -947,11 +947,11 @@ fn render_query_flat(result: &MultiPackageQueryResult) -> String {
     out
 }
 
-fn sanitize_tsv(value: &str) -> String {
+pub(crate) fn sanitize_tsv(value: &str) -> String {
     value.replace(['\t', '\r', '\n'], " ")
 }
 
-fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
+pub(crate) fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
     match serde_json::to_vec(value) {
         Ok(mut bytes) => {
             bytes.push(b'\n');
@@ -964,7 +964,7 @@ fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
     }
 }
 
-fn write_stdout(bytes: &[u8]) -> u8 {
+pub(crate) fn write_stdout(bytes: &[u8]) -> u8 {
     match io::stdout().write_all(bytes) {
         Ok(()) => EXIT_SUCCESS,
         Err(error) => {
@@ -974,12 +974,12 @@ fn write_stdout(bytes: &[u8]) -> u8 {
     }
 }
 
-fn usage_err(message: &str) -> u8 {
+pub(crate) fn usage_err(message: &str) -> u8 {
     eprintln!("uasset: {message}");
     EXIT_USAGE
 }
 
-fn emit_failure(format: QueryFormat, path: &str, error: Failure) -> u8 {
+pub(crate) fn emit_failure(format: QueryFormat, path: &str, error: Failure) -> u8 {
     if format == QueryFormat::Json {
         let status = write_json_line(&json!({
             "error": {

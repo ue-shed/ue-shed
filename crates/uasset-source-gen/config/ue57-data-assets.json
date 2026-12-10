@@ -303,6 +303,19 @@
 			"include_types": ["UFoliageInstancedStaticMeshComponent"]
 		},
 		{
+			"name": "Engine",
+			"root": "engine_source",
+			"headers": ["Runtime/Engine/Classes/Animation/MorphTarget.h"],
+			"sources": [
+				"Runtime/Engine/Private/MorphTarget.cpp",
+				"Runtime/Core/Public/UObject/FortniteMainBranchObjectVersions.inl",
+				"Runtime/Core/Public/UObject/UE5SpecialProjectStreamObjectVersion.inl",
+				"Runtime/Core/Public/UObject/EditorObjectVersion.h",
+				"Runtime/Core/Private/UObject/DevObjectVersion.cpp"
+			],
+			"include_types": ["UMorphTarget"]
+		},
+		{
 			"name": "Core",
 			"root": "engine_source",
 			"headers": [

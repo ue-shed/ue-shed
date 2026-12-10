@@ -1,4 +1,5 @@
-//! Human-facing CLI adapters for the single-package mesh audits: `uasset mesh-components`.
+//! Human-facing CLI adapters for the single-package mesh audits: `uasset mesh-components` and
+//! `uasset morph-targets`.
 //!
 //! Each command reads one package and writes one JSON document. Exit codes: `0` complete,
 //! `2` malformed, `3` unsupported, `4` IO, `6` partial, `64` usage.
@@ -10,6 +11,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::json;
 use uasset_inspection::mesh_components::{MeshLodVertices, inspect_mesh_components_bytes};
+use uasset_inspection::morph_targets::{DEFAULT_POSITION_TOLERANCE, inspect_morph_targets_bytes};
 use uasset_parser::{PackageError, PackageErrorKind};
 
 const EXIT_SUCCESS: u8 = 0;
@@ -30,10 +32,20 @@ const MESH_COMPONENTS_HELP: &str = concat!(
     "  --format json    The only format (default).\n"
 );
 
+const MORPH_TARGETS_HELP: &str = concat!(
+    "Usage: uasset morph-targets <package> [--position-tolerance <value>]\n",
+    "Morph targets saved in one package: per-LOD deltas, sections and the deltas the engine's\n",
+    "morph delta codec clamps or drops at the LOD's position error tolerance.\n\n",
+    "  --position-tolerance  Tolerance for morph targets whose skeletal mesh isn't in this\n",
+    "                        package (default 20, the engine's LOD default).\n",
+    "  --format json         The only format (default).\n"
+);
+
 /// Runs a mesh audit command, or returns `None` when `command` isn't one.
 pub(crate) fn try_run(command: &str, args: &[OsString]) -> Option<u8> {
     match command {
         "mesh-components" => Some(mesh_components(args)),
+        "morph-targets" => Some(morph_targets(args)),
         _ => None,
     }
 }
@@ -116,6 +128,34 @@ fn mesh_components(args: &[OsString]) -> u8 {
         Err(error) => return failure(&path, "io", &error.to_string(), EXIT_IO),
     };
     match inspect_mesh_components_bytes(&path, &bytes, &vertices) {
+        Ok(output) => finish(&output, output.status),
+        Err(error) => package_failure(&path, &error),
+    }
+}
+
+fn morph_targets(args: &[OsString]) -> u8 {
+    let arguments = match parse(args, &["position-tolerance"], MORPH_TARGETS_HELP) {
+        Ok(arguments) => arguments,
+        Err(code) => return code,
+    };
+    let mut tolerance = DEFAULT_POSITION_TOLERANCE;
+    for (_, value) in &arguments.options {
+        match value.parse::<f32>() {
+            Ok(value) if value.is_finite() && value > 0.0 => tolerance = value,
+            _ => {
+                return usage(
+                    "--position-tolerance expects a positive number",
+                    MORPH_TARGETS_HELP,
+                );
+            }
+        }
+    }
+    let path = arguments.input.display().to_string();
+    let bytes = match std::fs::read(&arguments.input) {
+        Ok(bytes) => bytes,
+        Err(error) => return failure(&path, "io", &error.to_string(), EXIT_IO),
+    };
+    match inspect_morph_targets_bytes(&path, &bytes, tolerance) {
         Ok(output) => finish(&output, output.status),
         Err(error) => package_failure(&path, &error),
     }

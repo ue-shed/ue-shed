@@ -38,6 +38,12 @@ colours that don't match the host-supplied mesh LOD vertex count (the map check'
 renderer ignores them), colours for a LOD the mesh lacks, painted vertices cached for a different
 colour count, and a single painted vertex the editor discards on save.
 
+`morph_targets::inspect_morph_targets_bytes` reads `UMorphTarget`'s saved LOD models and applies
+the quantization of `UE::MorphTargetVertexCodec::Encode`: positions in 28-bit cells of
+`ComputePositionPrecision(tolerance)`, tangents in 16-bit cells of 1/2048, clamped outside the
+range, and deltas dropped when both quantize to zero. The tolerance comes from the base skeletal
+mesh's LOD info when it is in the package, otherwise from the caller.
+
 `authoring::inspect_authoring_bytes` returns the saved-file authoring contract 2.1 snapshot
 for exactly one DataTable or Composite DataTable. `authoring::project_authoring_table` accepts
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,

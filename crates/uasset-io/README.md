@@ -51,6 +51,14 @@ painted vertex counts with findings from the editor's colour rules. The mesh's v
 in the component's package; pass them to check colours against the mesh. A component that keeps
 its archetype's instances reports no count and a coverage gap. Exit 0 is complete, 6 partial.
 
+`uasset morph-targets <package> [--position-tolerance <value>]` emits schema-1 morph target
+summaries: per LOD the saved delta count, base mesh vertex count, sections, the generated-by-engine
+flag and source file, and the source vertices whose position or tangent the UE 5.7/5.8 morph delta
+codec clamps, or whose delta it drops as zero. The precision comes from the LOD's
+`MorphTargetPositionErrorTolerance` when the base skeletal mesh is in the same package; otherwise
+from `--position-tolerance` (default 20, the engine's default). UE 4.27's half-float rule isn't
+applied.
+
 DataTable authoring and typed inspection now delegate to `uasset-inspection::authoring` and
 `uasset-inspection::saved_inspection`. `protocol_result` re-exports their existing wire models.
 IO owns file reads, cancellation tokens and failure mapping; portable projection calls receive

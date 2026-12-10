@@ -15,6 +15,7 @@ pub mod gather_coverage;
 pub mod generic;
 pub mod level_sequence;
 pub mod mesh_components;
+pub mod morph_targets;
 pub mod package_diff;
 pub mod package_header;
 pub mod projection;

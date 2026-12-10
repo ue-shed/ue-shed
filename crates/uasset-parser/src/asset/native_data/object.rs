@@ -19,6 +19,7 @@ const EDITOR_GUID: [u32; 4] = [0xE4B068ED, 0xF49442E9, 0xA231DA0B, 0x2E46BB41];
 const FORTNITE_MAIN: [u32; 4] = [0x601D1886, 0xAC644F84, 0xAA16D3DE, 0x0DEAC7D6];
 const MOBILE_GUID: [u32; 4] = [0xB02B49B5, 0xBB2044E9, 0xA30432B7, 0x52E40360];
 const RELEASE_GUID: [u32; 4] = [0x9C54D522, 0xA8264FBE, 0x94210746, 0x61B482D0];
+const MORPH_TARGET_CLASS: &str = "/Script/Engine.MorphTarget";
 
 /// The package versions an object tail reads, settled once by a decode session.
 #[derive(Clone, Copy)]
@@ -29,6 +30,7 @@ pub(crate) struct TailSummary {
     scene_static_bounds: bool,
     niagara_v51: bool,
     mesh: MeshTailVersions,
+    morph: super::morph::MorphTailVersions,
 }
 
 /// Version gates for the static-mesh component records; the source generator checks each value.
@@ -77,6 +79,7 @@ impl TailSummary {
             niagara_v51: package.summary.versions.ue5 == 0
                 && custom_version(package, NIAGARA_GUID) >= 51,
             mesh: MeshTailVersions::of(package),
+            morph: morph_versions(package),
         }
     }
 }
@@ -93,6 +96,7 @@ pub(crate) struct ObjectTailFacts {
     scene_component: bool,
     ue427_static_mesh_component: bool,
     mesh_class: MeshClass,
+    morph_target: bool,
 }
 
 /// Which stock static-mesh serializer levels an export's class inherits.
@@ -103,6 +107,15 @@ pub(crate) enum MeshClass {
     StaticMesh,
     Instanced,
     Hierarchical,
+}
+
+fn morph_versions(package: &Package) -> super::morph::MorphTailVersions {
+    let main = custom_version(package, FORTNITE_MAIN);
+    super::morph::MorphTailVersions {
+        section_indices: custom_version(package, EDITOR_GUID) >= 23,
+        generated_flag_source_and_cooked_flag: main >= 211,
+        stripped_vertices_flag: custom_version(package, SPECIAL_PROJECT) >= 8,
+    }
 }
 
 fn mesh_class(context: &AssetDecodeContext<'_>, export: &Export) -> MeshClass {
@@ -132,6 +145,7 @@ impl ObjectTailFacts {
             scene_component: class_is_a(context, export, "/Script/Engine.SceneComponent"),
             ue427_static_mesh_component: is_ue427_static_mesh_component(context, export),
             mesh_class: mesh_class(context, export),
+            morph_target: class_is_a(context, export, MORPH_TARGET_CLASS),
         }
     }
 }
@@ -411,6 +425,28 @@ pub(crate) fn decode(
             ));
         }
     }
+    let morph_target = facts.map_or_else(
+        || class_is_a(context, export, MORPH_TARGET_CLASS),
+        |facts| facts.morph_target,
+    );
+    if morph_target {
+        let versions = facts.map_or_else(|| morph_versions(package), |facts| facts.summary.morph);
+        // UMorphTarget::Serialize calls UObject first. Probe transactionally: a layout this
+        // decoder cannot prove keeps every byte opaque.
+        let mut probe = reader.clone();
+        if let Ok(guid) = object_guid(&mut probe, &export.object_path)
+            && let Ok(fields) =
+                super::morph::decode(&mut probe, context, &export.object_path, versions)
+            && probe.remaining() == 0
+        {
+            *reader = probe;
+            return Ok((
+                guid,
+                Some(Box::new(PropertyValue::NativeStruct { fields })),
+                Span::new(reader.tell(), 0)?,
+            ));
+        }
+    }
     let actor = facts.map_or_else(
         || class_is_a(context, export, "/Script/Engine.Actor"),
         |facts| facts.actor,
@@ -426,20 +462,7 @@ pub(crate) fn decode(
         return Ok((guid, None, tail));
     }
     // These source-proven serializers all call UObject before adding native data.
-    let object_guid =
-        match reader.read_i32(&format_args!("{}.ObjectGuid.Present", export.object_path))? {
-            0 => None,
-            1 => Some(reader.read_guid(&format_args!("{}.ObjectGuid", export.object_path))?),
-            marker => {
-                return Err(AssetError::new(
-                    AssetErrorKind::MalformedData,
-                    format!(
-                        "{}: invalid object GUID marker {marker}",
-                        export.object_path
-                    ),
-                ));
-            }
-        };
+    let object_guid = object_guid(reader, &export.object_path)?;
     let read_actor_cooked_label = actor
         && facts.map_or_else(
             || custom_version(package, SPECIAL_PROJECT) >= 4,
@@ -549,6 +572,18 @@ pub(crate) fn decode(
     let tail = Span::new(reader.tell(), reader.remaining())?;
     let data = (!fields.is_empty()).then(|| Box::new(PropertyValue::NativeStruct { fields }));
     Ok((object_guid, data, tail))
+}
+
+/// UObject::Serialize's optional object GUID: an int32 marker, then the GUID when it is 1.
+fn object_guid(reader: &mut Reader<'_>, path: &ObjectPath) -> Result<Option<Guid>, AssetError> {
+    match reader.read_i32(&format_args!("{path}.ObjectGuid.Present"))? {
+        0 => Ok(None),
+        1 => Ok(Some(reader.read_guid(&format_args!("{path}.ObjectGuid"))?)),
+        marker => Err(AssetError::new(
+            AssetErrorKind::MalformedData,
+            format!("{path}: invalid object GUID marker {marker}"),
+        )),
+    }
 }
 
 fn niagara_system(

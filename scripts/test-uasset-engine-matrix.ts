@@ -368,7 +368,8 @@ for (const engine of engines) {
 			for (const filename of [
 				"native-coverage.json",
 				"blueprint-review.json",
-				"mesh-components.json"
+				"mesh-components.json",
+				"morph-targets.json"
 			])
 				cpSync(
 					join(evidence, filename),
@@ -401,7 +402,9 @@ for (const engine of engines) {
 				"--test",
 				"native_coverage",
 				"--test",
-				"mesh_components"
+				"mesh_components",
+				"--test",
+				"morph_targets"
 			],
 			environment
 		);

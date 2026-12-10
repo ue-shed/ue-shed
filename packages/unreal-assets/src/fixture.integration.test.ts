@@ -58,15 +58,15 @@ describe.skipIf(!executable)("batched project scan", () => {
 
 	it("inspects every fixture package in one reader process", async () => {
 		const scan = await runReader(scanSavedProject({ projectRoot: fixture.root }));
-		// 116 = 82 `.uasset` packages (World Partition actors, Blueprints, animations, Level
+		// 117 = 83 `.uasset` packages (World Partition actors, Blueprints, animations, Level
 		// Sequences, Enhanced Input, native coverage, Game Text) + 3 maps incl. Movement Gym + 10
 		// Game Text problem + 12 identity packages + identity slice 2's nine. Levels use the same
 		// classic package container, so enumeration selects them too.
-		expect(scan.summary.scannedAssets).toBe(116);
-		expect(scan.summary.emittedAssets).toBe(116);
+		expect(scan.summary.scannedAssets).toBe(117);
+		expect(scan.summary.emittedAssets).toBe(117);
 		expect(scan.summary.skippedAssets).toBe(0);
 		expect(scan.failures).toEqual([]);
-		expect(scan.assets).toHaveLength(116);
+		expect(scan.assets).toHaveLength(117);
 		expect(scan.assets.every((entry) => entry.fileBytes > 0)).toBe(true);
 	}, 15_000);
 
@@ -152,7 +152,7 @@ describe.skipIf(!executable)("batched project scan", () => {
 		const scan = await runReader(
 			scanSavedProject({ classes: ["Texture2D"], projectRoot: fixture.root })
 		);
-		expect(scan.summary.scannedAssets).toBe(116);
+		expect(scan.summary.scannedAssets).toBe(117);
 		expect(scan.summary.emittedAssets).toBe(17);
 		// The levels, Level Sequences, saved World Partition actor packages, and every Enhanced Input
 		// asset carry no Texture2D export, so they are ruled out before any decode.
@@ -283,7 +283,7 @@ describe.skipIf(!executable)("batched project scan", () => {
 			})
 		);
 		expect(scan.summary.depth).toBe("header");
-		expect(scan.summary.scannedAssets).toBe(116);
+		expect(scan.summary.scannedAssets).toBe(117);
 		// The twelve authoring tables, the localization table, the two Game Text problem tables and
 		// the three Game Text identity tables, each exporting exactly one table.
 		expect(scan.summary.emittedAssets).toBe(18);

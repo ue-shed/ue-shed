@@ -29,6 +29,7 @@
 #include "UObject/SavePackage.h"
 #include "UEShedCoverageBatchFixture.h"
 #include "UEShedMeshComponentFixture.h"
+#include "UEShedMorphTargetFixture.h"
 
 namespace
 {
@@ -302,7 +303,7 @@ bool GenerateNativeParserFixtures()
 	}
 	TransformSection->SetMask(EMovieSceneTransformChannel::Translation | EMovieSceneTransformChannel::Rotation);
 	return Save(Sequence) && GenerateDiscreteSequenceFixture() && GenerateSavedSequenceFixture()
-		&& GenerateMeshComponentFixture();
+		&& GenerateMeshComponentFixture() && GenerateMorphTargetFixture();
 }
 
 bool WriteNativeParserEvidence(const FString& OutputDirectory)
@@ -421,7 +422,7 @@ bool WriteNativeParserEvidence(const FString& OutputDirectory)
 	}
 	Result->SetArrayField(TEXT("sequence_channels"), SequenceChannels);
 	Result->SetArrayField(TEXT("transform_channels"), TransformChannels);
-	if (!WriteMeshComponentEvidence(OutputDirectory)) return false;
+	if (!WriteMeshComponentEvidence(OutputDirectory) || !WriteMorphTargetEvidence(OutputDirectory)) return false;
 	FString Json;
 	const auto Writer = TJsonWriterFactory<>::Create(&Json);
 	if (!FJsonSerializer::Serialize(Result, Writer)) return false;

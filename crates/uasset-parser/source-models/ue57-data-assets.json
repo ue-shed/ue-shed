@@ -2627,6 +2627,28 @@
 			]
 		},
 		{
+			"path": "/Script/Engine.MorphTarget",
+			"cpp_name": "UMorphTarget",
+			"super_path": "/Script/CoreUObject.Object",
+			"fields": [
+				{
+					"name": "BaseSkelMesh",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.SkeletalMesh"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
 			"path": "/Script/Engine.MovementComponent",
 			"cpp_name": "UMovementComponent",
 			"super_path": "/Script/Engine.ActorComponent",
@@ -7653,6 +7675,147 @@
 					}
 				]
 			}
+		},
+		"UMorphTarget.MorphLODModels": {
+			"kind": "array",
+			"element": {
+				"kind": "record",
+				"fields": [
+					{
+						"name": "VerticesStrippedForCookedBuilds",
+						"layout": {
+							"kind": "bool"
+						}
+					},
+					{
+						"name": "Vertices",
+						"layout": {
+							"kind": "array",
+							"element": {
+								"kind": "record",
+								"fields": [
+									{
+										"name": "PositionDelta",
+										"layout": {
+											"kind": "record",
+											"fields": [
+												{
+													"name": "X",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Y",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Z",
+													"layout": {
+														"kind": "float"
+													}
+												}
+											]
+										}
+									},
+									{
+										"name": "TangentZDelta",
+										"layout": {
+											"kind": "record",
+											"fields": [
+												{
+													"name": "X",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Y",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Z",
+													"layout": {
+														"kind": "float"
+													}
+												}
+											]
+										}
+									},
+									{
+										"name": "SourceIdx",
+										"layout": {
+											"kind": "int32"
+										}
+									}
+								]
+							}
+						}
+					},
+					{
+						"name": "NumBaseMeshVerts",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "SectionIndices",
+						"layout": {
+							"kind": "array",
+							"element": {
+								"kind": "int32"
+							}
+						}
+					},
+					{
+						"name": "GeneratedByEngine",
+						"layout": {
+							"kind": "bool"
+						}
+					},
+					{
+						"name": "SourceFilename",
+						"layout": {
+							"kind": "string"
+						}
+					}
+				]
+			}
+		},
+		"UMorphTarget.Prefix": {
+			"kind": "record",
+			"fields": [
+				{
+					"name": "StripFlags",
+					"layout": {
+						"kind": "record",
+						"fields": [
+							{
+								"name": "GlobalStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							},
+							{
+								"name": "ClassStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							}
+						]
+					}
+				},
+				{
+					"name": "Cooked",
+					"layout": {
+						"kind": "bool"
+					}
+				}
+			]
 		},
 		"USceneComponent.StaticBoundsCooked": {
 			"kind": "bool"

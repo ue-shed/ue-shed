@@ -1,11 +1,12 @@
-import { Layer, Effect } from "effect";
-import { printJson } from "../cli-runtime.js";
+import { Layer, Effect, FileSystem } from "effect";
+import { CliCommandError, printJson } from "../cli-runtime.js";
 import { observeCliOperation, readerLayer } from "../cli-operation.js";
 import type { CliCommand } from "../command-model.js";
 
 type AuditTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditTextures" }>;
 type AuditCookedTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditCookedTextures" }>;
 type AuditSpritesCommand = Extract<CliCommand, { readonly _tag: "AuditSprites" }>;
+type AuditTextureLogCommand = Extract<CliCommand, { readonly _tag: "AuditTextureLog" }>;
 
 export const runAuditTextures = Effect.fn("Cli.workflow.audit_textures")(
 	(command: AuditTexturesCommand) =>
@@ -62,6 +63,33 @@ export const runAuditSprites = Effect.fn("Cli.workflow.audit_sprites")(
 					resizeSpriteData: !command.noSpriteResize
 				}).pipe(Effect.provide(readerLayer(command.reader)));
 				return yield* printJson(report);
+			})
+		)
+);
+
+export const runAuditTextureLog = Effect.fn("Cli.workflow.audit_texture_log")(
+	(command: AuditTextureLogCommand) =>
+		observeCliOperation(
+			command._tag,
+			Effect.gen(function* () {
+				const fs = yield* FileSystem.FileSystem;
+				const log = yield* fs.readFileString(command.logFile).pipe(
+					Effect.mapError(
+						(cause) =>
+							new CliCommandError({
+								cause,
+								recovery: "Pass the path of an Unreal log file this user can read.",
+								retrySafe: false,
+								nextStep: "fix_input",
+								code: "cli_command_failed",
+								message: `The log file ${command.logFile} could not be read.`
+							})
+					)
+				);
+				const { summarizeTextureMemoryLog } = yield* Effect.promise(
+					() => import("@ue-shed/asset-audits")
+				);
+				return yield* printJson(summarizeTextureMemoryLog(log, command.top));
 			})
 		)
 );

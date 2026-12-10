@@ -17,6 +17,11 @@ const runAuditSprites = lazyWorkflow(
 	(module) => module.runAuditSprites
 );
 
+const runAuditTextureLog = lazyWorkflow(
+	() => import("../workflows/audit.js"),
+	(module) => module.runAuditTextureLog
+);
+
 const auditTexturesCommand = Command.make(
 	"textures",
 	{
@@ -78,7 +83,33 @@ const auditSpritesCommand = Command.make(
 	)
 );
 
+const auditTextureLogCommand = Command.make(
+	"texture-log",
+	{
+		logFile: Argument.String("log-file"),
+		top: Flag.Int("top").pipe(
+			Flag.withDescription("How many of the largest freed and held textures to list."),
+			Flag.optional
+		)
+	},
+	({ logFile, top }) =>
+		runAuditTextureLog({
+			_tag: "AuditTextureLog",
+			logFile,
+			top: Math.max(1, optionalValue(top) ?? 25)
+		})
+).pipe(
+	Command.withDescription(
+		"Summarize ListTextures, obj gc, obj refs and r.VT.ListPhysicalPools output in a game log."
+	)
+);
+
 export const auditCommand = Command.make("audit").pipe(
 	Command.withDescription("Run saved-asset audits."),
-	Command.withSubcommands([auditTexturesCommand, auditCookedTexturesCommand, auditSpritesCommand])
+	Command.withSubcommands([
+		auditTexturesCommand,
+		auditCookedTexturesCommand,
+		auditSpritesCommand,
+		auditTextureLogCommand
+	])
 );

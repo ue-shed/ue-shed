@@ -8,3 +8,5 @@ fixtures/**/FixtureExpected/localization/*-output/** -text
 fixtures/**/FixtureSource/UnrealSource/** -text
 fixtures/**/Content/Fixture/UnrealSource/** -text
 fixtures/**/FixtureExpected/unreal-code/** -text
+# Captured Unreal console output: parser fixtures, kept byte for byte.
+fixtures/**/FixtureExpected/texture-audit/*.log -text

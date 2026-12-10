@@ -95,3 +95,26 @@ describe.skipIf(!reader)("ue-shed audit sprites", () => {
 		]);
 	});
 });
+
+describe("ue-shed audit texture-log", () => {
+	it("summarizes Unreal's texture-memory console output", async () => {
+		const stdout = await runSuccessfulCli([
+			"audit",
+			"texture-log",
+			join(fixture.root, "FixtureExpected/texture-audit/console.ue5.7.log"),
+			"--top",
+			"3"
+		]);
+		// SAFETY: the command prints one TextureMemoryLogSummary as JSON.
+		const summary = JSON.parse(stdout) as {
+			readonly listings: readonly { readonly format: string }[];
+			readonly residency: { readonly garbageCollectedBetween: boolean };
+			readonly holders: readonly { readonly objectPath: string }[];
+		};
+		expect(summary.listings.map((listing) => listing.format)).toEqual(["text", "text", "csv"]);
+		expect(summary.residency.garbageCollectedBetween).toBe(true);
+		expect(summary.holders.map((entry) => entry.objectPath)).toEqual([
+			"/Engine/EngineResources/DefaultTexture.DefaultTexture"
+		]);
+	});
+});

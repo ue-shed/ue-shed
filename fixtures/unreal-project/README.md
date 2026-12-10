@@ -44,6 +44,11 @@ Windows cook (`-run=cook -targetplatform=Windows -COOKDIR=<project>/Content/Fixt
 `-SkipZenStore` on 5.8 so it writes loose files): the mip bytes that stream. The matrix does not
 run this cook because it compiles shaders first; rerun it by hand when the fixture textures change.
 
+`console.ue<version>.log` is real console output for the texture-memory log parsers, trimmed to
+the commands: a `-game -NullRHI` session on `L_CameraLoad` with
+`-ExecCmds="ListTextures,obj gc,ListTextures,ListTextures -csv,obj refs name=/Engine/EngineResources/DefaultTexture.DefaultTexture,r.VT.ListPhysicalPools,quit"`.
+NullRHI creates no virtual texture pools, so only the pool totals appear.
+
 ## Localization target
 
 `FixtureGame` has native `en` and foreign `de`/`fr`. It gathers only

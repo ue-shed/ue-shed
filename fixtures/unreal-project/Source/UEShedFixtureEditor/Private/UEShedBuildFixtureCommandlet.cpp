@@ -1,9 +1,11 @@
 #include "UEShedBuildFixtureCommandlet.h"
 #include "UEShedSavedReviewFixture.h"
+#include "UEShedComposedStateFixture.h"
 #include "UEShedWorldPartitionFixture.h"
 #include "UEShedLocalizationFixture.h"
 #include "UEShedGameTextActionsFixture.h"
 #include "UEShedGameTextProblemsFixture.h"
+#include "UEShedTextureAuditFixture.h"
 #include "Misc/EngineVersionComparison.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -3521,6 +3523,22 @@ int32 UUEShedBuildFixtureCommandlet::Main(const FString& Params)
 			return WriteSavedReviewBlueprintEvidence(Evidence) && WriteLevelSequenceEvidence(Evidence) ? 0 : 1;
 		return 0;
 	}
+	if (FParse::Param(*Params, TEXT("ComposedStateOnly")))
+	{
+		if (!VerifyOnly && !GenerateComposedStateFixture()) return 1;
+		FString Evidence;
+		if (FParse::Value(*Params, TEXT("ComposedStateEvidence="), Evidence))
+			return WriteComposedStateEvidence(Evidence) ? 0 : 1;
+		return 0;
+	}
+	if (FParse::Param(*Params, TEXT("TextureAuditOnly")))
+	{
+		if (!VerifyOnly && !GenerateTextureAuditFixtures()) return 1;
+		FString Evidence;
+		if (!FParse::Value(*Params, TEXT("TextureAuditEvidence="), Evidence))
+			Evidence = FPaths::ProjectSavedDir() / TEXT("TextureAuditEvidence");
+		return WriteTextureAuditEvidence(Evidence) ? 0 : 1;
+	}
 	if (FParse::Param(*Params, TEXT("BlueprintOnly")))
 	{
 		return (VerifyOnly ? VerifyBlueprintGraphFixture() : GenerateBlueprintGraphFixture())
@@ -3544,6 +3562,7 @@ int32 UUEShedBuildFixtureCommandlet::Main(const FString& Params)
 		Succeeded = GenerateOfflineWorldMap() && Succeeded;
 		Succeeded = GenerateCameraMap() && Succeeded;
 		Succeeded = GenerateAuditTextures() && Succeeded;
+		RecordResult(TEXT("GenerateTextureAuditFixtures"), GenerateTextureAuditFixtures());
 		Succeeded = GenerateBlueprintGraphFixture() && Succeeded;
 		RecordResult(TEXT("GenerateSavedReviewBlueprintFixture"), GenerateSavedReviewBlueprintFixture());
 		Succeeded = GenerateAnimationFixtures() && Succeeded;
@@ -3552,6 +3571,7 @@ int32 UUEShedBuildFixtureCommandlet::Main(const FString& Params)
 		RecordResult(TEXT("GenerateEnhancedInputFixtures"), GenerateEnhancedInputFixtures());
 		Succeeded = GenerateMovementGym() && Succeeded;
 		RecordResult(TEXT("GenerateNativeParserFixtures"), GenerateNativeParserFixtures());
+		RecordResult(TEXT("GenerateComposedStateFixture"), GenerateComposedStateFixture());
 	}
 	else
 	{

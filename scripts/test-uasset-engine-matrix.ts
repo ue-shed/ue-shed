@@ -94,7 +94,15 @@ engineStages.start("matrix prerequisites");
 const packageManager =
 	process.env.npm_execpath ?? (process.platform === "win32" ? "pnpm.cmd" : "pnpm");
 const packageManagerIsScript = /\.(?:c|m)?js$/iu.test(packageManager);
-for (const name of ["protocol", "blueprints", "unreal-assets"])
+// In dependency order: the collision checks also read config through Config Explorer.
+for (const name of [
+	"protocol",
+	"unreal-connection",
+	"engine",
+	"config-explorer",
+	"blueprints",
+	"unreal-assets"
+])
 	run(
 		join(output, `build-${name}.log`),
 		packageManagerIsScript ? process.execPath : packageManager,
@@ -235,7 +243,8 @@ for (const engine of engines) {
 			const tools = unrealEngineTools(engine.root);
 			for (const [mode, flag] of [
 				["native", "-NativeParserOnly"],
-				["review", "-SavedReviewOnly"]
+				["review", "-SavedReviewOnly"],
+				["composed", "-ComposedStateOnly"]
 			])
 				run(join(root, `verify-${mode}.log`), tools.editorCommandlet, [
 					join(fixture, "UEShedFixture.uproject"),
@@ -244,6 +253,7 @@ for (const engine of engines) {
 					"-VerifyOnly",
 					`-NativeParserEvidence=${evidence}`,
 					`-SavedReviewEvidence=${evidence}`,
+					`-ComposedStateEvidence=${evidence}`,
 					"-unattended",
 					"-SCCProvider=None",
 					...localDerivedDataCacheArguments,
@@ -353,12 +363,76 @@ for (const engine of engines) {
 				`-SavedReviewEvidence=${evidence}`
 			]);
 
+			// The selected engine must save these itself: archetype and attachment layout is
+			// what the composed-state checks read.
+			const composedArgs = commandletArgs.map((arg) =>
+				arg === "-NativeParserOnly" ? "-ComposedStateOnly" : arg
+			);
+			rmSync(join(fixture, "Content/Fixture/Composed"), { recursive: true, force: true });
+			run(join(root, "generate-composed.log"), tools.editorCommandlet, composedArgs);
+			run(join(root, "verify-composed.log"), tools.editorCommandlet, [
+				...composedArgs,
+				"-VerifyOnly",
+				`-ComposedStateEvidence=${evidence}`
+			]);
+
 			run(join(root, "verify.log"), tools.editorCommandlet, [
 				...commandletArgs,
 				"-VerifyOnly",
 				`-NativeParserEvidence=${evidence}`
 			]);
 		}
+		phases.start("texture audit fixtures");
+		const textureEvidence = join(root, "texture-audit-evidence");
+		const textureArgs = [
+			join(fixture, "UEShedFixture.uproject"),
+			"-run=UEShedBuildFixture",
+			"-TextureAuditOnly",
+			`-TextureAuditEvidence=${textureEvidence}`,
+			"-unattended",
+			"-SCCProvider=None",
+			...localDerivedDataCacheArguments,
+			"-NullRHI",
+			"-nosplash"
+		];
+		const textureTools = unrealEngineTools(engine.root);
+		if (!retainedRoot) {
+			// The selected engine must save every texture and sprite the oracle reads back.
+			for (const directory of ["Cooked", "Sprites"])
+				rmSync(join(fixture, "Content/Fixture/Audits", directory), {
+					recursive: true,
+					force: true
+				});
+			run(
+				join(root, "texture-audit-generate.log"),
+				textureTools.editorCommandlet,
+				textureArgs
+			);
+		}
+		run(join(root, "texture-audit-verify.log"), textureTools.editorCommandlet, [
+			...textureArgs,
+			"-VerifyOnly"
+		]);
+		for (const name of ["texture-cook", "paper-sprites"]) {
+			const withoutProducer = (path: string) => {
+				const { producer, ...rest } = parseJsonObject(readFileSync(path, "utf8"));
+				assert.ok(
+					isJsonString(producer) && producer.startsWith(`Unreal ${engine.version}.`)
+				);
+				return rest;
+			};
+			assert.deepEqual(
+				withoutProducer(join(textureEvidence, `${name}.json`)),
+				withoutProducer(
+					join(
+						fixtureSource,
+						`FixtureExpected/texture-audit/${name}.ue${engine.version}.json`
+					)
+				),
+				`UE ${engine.version} ${name} evidence drift`
+			);
+		}
+
 		const oracle = parseJsonObject(
 			readFileSync(join(evidence, "native-coverage.json"), "utf8")
 		);
@@ -368,6 +442,7 @@ for (const engine of engines) {
 			for (const filename of [
 				"native-coverage.json",
 				"blueprint-review.json",
+				"composed-state.json",
 				"mesh-components.json",
 				"morph-targets.json",
 				"body-setups.json",
@@ -415,6 +490,25 @@ for (const engine of engines) {
 			environment
 		);
 		run(
+			join(root, "composed-state-parity.log"),
+			"cargo",
+			["test", "--locked", "-p", "uasset-io", "--test", "composed_state"],
+			environment
+		);
+		// Collision: the resolver against what the editor loaded, and Config Explorer's own
+		// layering of this engine's Base config against the config the editor merged.
+		run(
+			join(root, "collision-parity.log"),
+			process.execPath,
+			[
+				join(repositoryRoot, "node_modules", "vitest", "vitest.mjs"),
+				"run",
+				"packages/unreal-assets/src/collision-parity.test.ts",
+				"apps/cli/src/workflows/asset-collision.integration.test.ts"
+			],
+			{ ...environment, UE_SHED_UNREAL_ENGINE_ROOT: engine.root }
+		);
+		run(
 			join(root, "wasm-parity.log"),
 			process.execPath,
 			["scripts/test-uasset-wasm.ts"],
@@ -425,6 +519,17 @@ for (const engine of engines) {
 			process.execPath,
 			["--import", "tsx", "scripts/test-saved-review.ts"],
 			environment
+		);
+		run(
+			join(root, "texture-audit-parity.log"),
+			process.execPath,
+			[
+				join(repositoryRoot, "node_modules", "vitest", "vitest.mjs"),
+				"run",
+				"packages/asset-audits/src/cooked-texture.integration.test.ts",
+				"packages/asset-audits/src/paper-sprite.integration.test.ts"
+			],
+			{ ...environment, UE_SHED_TEXTURE_AUDIT_PROJECT: fixture }
 		);
 		phases.end();
 		engineStages.end();

@@ -12,8 +12,8 @@ use uasset_inspection::blueprint_text::reconcile_blueprint_text;
 use uasset_inspection::gather_coverage::{DecodedTextKeys, GatherCoverage, gather_table};
 use uasset_inspection::package_header::LeadingHeader;
 use uasset_inspection::projection::{
-    TextAssetProjection, TextureRecord, project_text_asset, project_texture_asset,
-    text_feature_version_gap,
+    NamedPropertyFilter, TextAssetProjection, TextureRecord, project_text_asset,
+    project_texture_asset, text_feature_version_gap,
 };
 use uasset_inspection::saved_world::{
     SavedWorldPackageFragment, SavedWorldTransform, project_saved_world_package,
@@ -24,6 +24,7 @@ use uasset_inspection::text_wire::{
     gather_coverage as gather_coverage_record, text_coverage_gap, text_occurrence,
 };
 use uasset_inspection::texture_wire::texture_record;
+use uasset_parser::HeaderIndex;
 use uasset_parser::asset::{AssetDecodeContext, AssetDecodeSession, AssetErrorKind};
 use uasset_parser::package::{
     Export, ObjectPath, Package, PackageError, PackageErrorKind, PackageIndex,
@@ -40,13 +41,13 @@ use crate::package_text_columns::{self, Columns, Expected, SnapshotRequest};
 use crate::protocol::{Operation, ProjectSelection, Request, ScanDepth, ScanFilters};
 use crate::protocol_result::{
     Completeness, ManifestEntryKind, PackageHeaderOutcome, ProjectionStatus, ResultFrame,
-    SavedAssetHeader, SavedAssetHeaderExport, SavedAssetHeaderPackage, SavedAssetManifestEntry,
-    SavedAssetPackageTextEvent, SavedAssetPackageTextRecord, SavedAssetProjectionDiagnostic,
-    SavedAssetScanEntry, SavedAssetScanSummary, SavedAssetTextExtractionEvent,
-    SavedAssetTextureExtractionEvent, SavedWorld, SavedWorldAuthority, SavedWorldContract,
-    SavedWorldContractName, SavedWorldContractVersion, SavedWorldDiagnostic,
-    SavedWorldPackageError, SavedWorldSourceKind, SavedWorldSummary, ScanSummaryDepth,
-    TextGapCounts,
+    SavedAssetExtractionEvent, SavedAssetHeader, SavedAssetHeaderExport, SavedAssetHeaderPackage,
+    SavedAssetManifestEntry, SavedAssetPackageTextEvent, SavedAssetPackageTextRecord,
+    SavedAssetProjectionDiagnostic, SavedAssetScanEntry, SavedAssetScanSummary,
+    SavedAssetTextExtractionEvent, SavedAssetTextureExtractionEvent, SavedWorld,
+    SavedWorldAuthority, SavedWorldContract, SavedWorldContractName, SavedWorldContractVersion,
+    SavedWorldDiagnostic, SavedWorldPackageError, SavedWorldSourceKind, SavedWorldSummary,
+    ScanSummaryDepth, TextGapCounts,
 };
 use crate::reader_memory::{self, Stage as MemoryStage};
 
@@ -552,21 +553,20 @@ pub(crate) fn extract_text_with_cancellation(
     )
 }
 
-pub(crate) fn extract_text_streaming(
+/// Streams a compact projection (text, package text, texture or asset extraction, chosen by the
+/// request's operation) one package at a time instead of collecting it.
+pub(crate) fn extract_streaming(
     request: &Request,
     cancellation: &CancellationToken,
     emit: &mut ProjectionSink<'_>,
 ) -> Result<ProjectionOutput, Failure> {
-    projection(
-        request,
-        if matches!(request.operation, Operation::ExtractTextPackages { .. }) {
-            ProjectionKind::TextPackages
-        } else {
-            ProjectionKind::Text
-        },
-        cancellation,
-        Some(emit),
-    )
+    let kind = match request.operation {
+        Operation::ExtractTextPackages { .. } => ProjectionKind::TextPackages,
+        Operation::ExtractTexture { .. } => ProjectionKind::Texture,
+        Operation::ExtractAssets { .. } => ProjectionKind::Assets,
+        _ => ProjectionKind::Text,
+    };
+    projection(request, kind, cancellation, Some(emit))
 }
 
 pub(crate) enum ProjectionStreamEvent<'a> {
@@ -578,14 +578,12 @@ type ProjectionSink<'a> =
     dyn for<'event> FnMut(ProjectionStreamEvent<'event>) -> Result<(), Failure> + 'a;
 
 pub(crate) fn extract_texture(request: &Request) -> Result<ProjectionOutput, Failure> {
-    extract_texture_with_cancellation(request, &CancellationToken::new())
-}
-
-pub(crate) fn extract_texture_with_cancellation(
-    request: &Request,
-    cancellation: &CancellationToken,
-) -> Result<ProjectionOutput, Failure> {
-    projection(request, ProjectionKind::Texture, cancellation, None)
+    projection(
+        request,
+        ProjectionKind::Texture,
+        &CancellationToken::new(),
+        None,
+    )
 }
 
 /// Projection reads parse whole packages; one large package can take a worker for most of a
@@ -597,12 +595,35 @@ fn default_projection_workers() -> usize {
     std::thread::available_parallelism().map_or(4, |cores| cores.get().clamp(4, 12))
 }
 
+/// Workers for `kind`. Selected-export reads hold at most a header and a few exports each, and
+/// wait on opening and reading files far more than they decode, so they run more workers than
+/// cores: 24 measured 20% faster than 12 over 37,000 texture packages on 32 cores.
+fn projection_workers(kind: ProjectionKind) -> usize {
+    if !kind.reads_selected_exports() {
+        return default_projection_workers();
+    }
+    std::thread::available_parallelism().map_or(12, |cores| (cores.get() * 2).clamp(12, 24))
+}
+
 #[derive(Clone, Copy)]
 enum ProjectionKind {
     Text,
     TextPackages,
     Texture,
+    /// v1.28 `extract_assets`: exports of the requested classes as inspection assets.
+    Assets,
 }
+
+impl ProjectionKind {
+    /// Kinds that decode only some exports read a package's header and those exports, never
+    /// the bulk data saved after them, so they budget a package by what they read.
+    fn reads_selected_exports(self) -> bool {
+        matches!(self, Self::Texture | Self::Assets)
+    }
+}
+
+/// The in-flight budget charged per package by kinds that read only selected exports.
+const SELECTED_EXPORTS_BUDGET_BYTES: u64 = 1024 * 1024;
 
 /// A package's bundle signature as the Catalog records it (`bundle_signature`), from its files as
 /// they are now: the package, then its `.uexp`, `.ubulk` and `.uptnl` sidecars.
@@ -738,7 +759,8 @@ fn projection(
     let _span = game_text_index::scan_timings::Span::new("extract.coordinator");
     let (selection, staging) = match (&request.operation, kind) {
         (Operation::ExtractText { selection }, ProjectionKind::Text)
-        | (Operation::ExtractTexture { selection }, ProjectionKind::Texture) => (selection, None),
+        | (Operation::ExtractTexture { selection }, ProjectionKind::Texture)
+        | (Operation::ExtractAssets { selection, .. }, ProjectionKind::Assets) => (selection, None),
         (Operation::ExtractTextPackages { selection, staging }, ProjectionKind::TextPackages) => {
             (selection, staging.as_ref())
         }
@@ -785,7 +807,23 @@ fn projection(
     let worker_count = request
         .limits
         .concurrency
-        .map_or_else(default_projection_workers, |count| count.max(1) as usize);
+        .map_or_else(|| projection_workers(kind), |count| count.max(1) as usize);
+    let property_filter = match &request.operation {
+        Operation::ExtractAssets {
+            properties: Some(properties),
+            ..
+        } => Some(NamedPropertyFilter::new(properties.iter().cloned())),
+        _ => None,
+    };
+    let filters = match &request.operation {
+        Operation::ExtractAssets { classes, .. } => ScanFilters {
+            class_name_suffixes: None,
+            class_prefixes: None,
+            classes: Some(classes.clone()),
+            names: None,
+        },
+        _ => projection_filters(kind, selection.paths.is_none()),
+    };
     let (roots, paths) = if from_plan_file
         && let Some(planned_paths) = &selection.paths
         && planned_paths.iter().all(|rel| {
@@ -805,6 +843,19 @@ fn projection(
         )?;
         let roots = resolved.clone();
         (roots, resolved)
+    } else if selection.paths.is_none()
+        && staging.is_none()
+        && let Some(paths) = super::indexed_selection::indexed_candidates(
+            &selection.project_root,
+            &filters,
+            cancellation,
+        )?
+    {
+        // A Project Index already in the cache names the packages a header scan would find.
+        (
+            vec![Path::new(&selection.project_root).join("Content")],
+            paths,
+        )
     } else {
         let roots = if emit.is_some() {
             resolve_roots_with_concurrency(selection, cancellation, worker_count)?
@@ -820,7 +871,6 @@ fn projection(
     let mut stager = staging.map(PackageTextStager::new).transpose()?;
     checkpoint(cancellation, "discovery")?;
     enforce_maximum_assets(request, paths.len())?;
-    let filters = projection_filters(kind, selection.paths.is_none());
     memory_probe.configure(&paths, || {
         let path_storage = |paths: &[PathBuf]| paths.iter().map(|p| p.capacity()).sum::<usize>();
         [
@@ -867,7 +917,13 @@ fn projection(
             if let Some(groups) = &staging_groups {
                 groups.verify(&paths[index])?;
             }
-            let result = project_one_path(&paths[index], kind, &filters, cancellation)?;
+            let result = project_one_path(
+                &paths[index],
+                kind,
+                &filters,
+                property_filter.as_ref(),
+                cancellation,
+            )?;
             if let Some(groups) = &staging_groups {
                 groups.verify(&paths[index])?;
             }
@@ -986,6 +1042,9 @@ fn projection(
                 {
                     return Ok(size);
                 }
+                if kind.reads_selected_exports() {
+                    return Ok(SELECTED_EXPORTS_BUDGET_BYTES);
+                }
                 // Unknown sizes reserve the largest size and keep the worker's read diagnostic.
                 Ok(fs::metadata(path).map_or_else(
                     |_| {
@@ -1017,6 +1076,7 @@ fn projection(
     let depth = match kind {
         ProjectionKind::Text | ProjectionKind::TextPackages => ScanSummaryDepth::Text,
         ProjectionKind::Texture => ScanSummaryDepth::Texture,
+        ProjectionKind::Assets => ScanSummaryDepth::Assets,
     };
     let summary = SavedAssetScanSummary {
         cache_hits: 0,
@@ -1049,6 +1109,11 @@ fn projection(
         },
         ProjectionKind::Texture => ResultFrame::ExtractTexture {
             event: SavedAssetTextureExtractionEvent::TextureSummary {
+                summary: summary.clone(),
+            },
+        },
+        ProjectionKind::Assets => ResultFrame::ExtractAssets {
+            event: SavedAssetExtractionEvent::AssetSummary {
                 summary: summary.clone(),
             },
         },
@@ -1829,7 +1894,8 @@ fn project_one_staged_path_with_hook(
                     _ => "Other",
                 };
             }
-            project_parsed_package(kind, path_string, bytes, &package, cancellation)
+            let file_bytes = bytes.len() as u64;
+            project_parsed_package(kind, path_string, bytes, file_bytes, &package, cancellation)
         })();
         if bytes.capacity() > EXTRACT_SCRATCH_RETAIN_BYTES {
             *bytes = Vec::new();
@@ -1851,8 +1917,12 @@ fn project_one_path(
     path: &Path,
     kind: ProjectionKind,
     filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
     cancellation: &CancellationToken,
 ) -> Result<ProjectionWorkResult, Failure> {
+    if kind.reads_selected_exports() {
+        return project_selected_exports(path, kind, filters, property_filter, cancellation);
+    }
     let mut measured_package = game_text_index::scan_timings::PackageTimer::new();
     let _span = game_text_index::scan_timings::Span::new("extract.package");
     let path_string = path.to_string_lossy().into_owned();
@@ -1958,9 +2028,134 @@ fn project_one_path(
             _ => "Other",
         };
     }
-    let result = project_parsed_package(kind, path_string, &bytes, &package, cancellation);
+    let file_bytes = bytes.len() as u64;
+    let result = project_parsed_package(
+        kind,
+        path_string,
+        &bytes,
+        file_bytes,
+        &package,
+        cancellation,
+    );
     reader_memory::checkpoint(MemoryStage::Release);
     result
+}
+
+/// Projects a package from its header and the exports `kind` decodes: the read stops at the
+/// end of the last of them, so bulk data saved after the exports (texture pixels, for example)
+/// is never read. A package `filters` does not match is skipped after its header.
+fn project_selected_exports(
+    path: &Path,
+    kind: ProjectionKind,
+    filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
+    cancellation: &CancellationToken,
+) -> Result<ProjectionWorkResult, Failure> {
+    let _span = game_text_index::scan_timings::Span::new("extract.package");
+    let path_string = path.to_string_lossy().into_owned();
+    let failed = |code: &str, message: String| ProjectionWorkResult {
+        results: Vec::new(),
+        diagnostic: Some(scan_diagnostic(code, message, &path_string)),
+        failed: true,
+        partial: false,
+        skipped: false,
+    };
+    EXTRACT_SCRATCH.with_borrow_mut(|scratch| {
+        let result = (|| {
+            let skipped = || ProjectionWorkResult {
+                results: Vec::new(),
+                diagnostic: None,
+                failed: false,
+                partial: false,
+                skipped: true,
+            };
+            let opened = scanner::open_and_parse_header_if(path, scratch, cancellation, |index| {
+                header_may_match(index, filters)
+            });
+            let (package, mut file, bytes_read, file_len) = match opened {
+                Ok(Some(opened)) => opened,
+                Ok(None) => return Ok(skipped()),
+                Err(error) if error.code == "cancelled" => return Err(error),
+                Err(error) => {
+                    let message = format!("could not inspect asset ({})", error.code);
+                    return Ok(failed(&error.code, message));
+                }
+            };
+            checkpoint(cancellation, "inspection")?;
+            if !filters_empty(filters) && !package_matches(&package, filters) {
+                return Ok(skipped());
+            }
+            let end = package
+                .exports
+                .iter()
+                .filter(|export| selected_export(kind, filters, export))
+                .map(|export| {
+                    export
+                        .serial_offset
+                        .get()
+                        .saturating_add(export.serial_size)
+                })
+                .max()
+                .map_or(0, |end| usize::try_from(end).unwrap_or(usize::MAX))
+                .min(file_len);
+            checkpoint(cancellation, "read")?;
+            if let Err(error) = scanner::read_package_prefix(&mut file, scratch, bytes_read, end) {
+                let message = format!("could not read asset {path_string}: {}", error.message);
+                return Ok(failed("asset_io", message));
+            }
+            drop(file);
+            let bytes = &scratch[..bytes_read.max(end)];
+            let _memory_read = reader_memory::read_buffer(bytes.len());
+            game_text_index::scan_timings::count("extract.packages", 1);
+            game_text_index::scan_timings::count("extract.read_bytes", bytes.len() as u64);
+            checkpoint(cancellation, "parsing")?;
+            reader_memory::checkpoint(MemoryStage::Decode);
+            let result = match kind {
+                ProjectionKind::Assets => project_package_assets(
+                    path_string.clone(),
+                    bytes,
+                    file_len as u64,
+                    &package,
+                    filters,
+                    property_filter,
+                    cancellation,
+                ),
+                _ => project_parsed_package(
+                    kind,
+                    path_string.clone(),
+                    bytes,
+                    file_len as u64,
+                    &package,
+                    cancellation,
+                ),
+            };
+            reader_memory::checkpoint(MemoryStage::Release);
+            result
+        })();
+        if scratch.capacity() > EXTRACT_SCRATCH_RETAIN_BYTES {
+            *scratch = Vec::new();
+        }
+        result
+    })
+}
+
+/// Whether `kind` decodes `export`: Texture2D for textures, the requested classes for assets.
+fn selected_export(kind: ProjectionKind, filters: &ScanFilters, export: &Export) -> bool {
+    let Some(class_path) = export.class_path.as_ref() else {
+        return false;
+    };
+    match kind {
+        ProjectionKind::Texture => {
+            class_path.as_str() == uasset_inspection::projection::TEXTURE2D_CLASS
+        }
+        ProjectionKind::Assets => filters
+            .classes
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|filter| class_filter_matches(filter, class_path.as_str())),
+        ProjectionKind::Text | ProjectionKind::TextPackages => true,
+    }
 }
 
 /// One parsed package's text events, projected as the shard staging projects them, and whether
@@ -1974,6 +2169,7 @@ pub(crate) fn package_text_events(
         ProjectionKind::TextPackages,
         path.to_owned(),
         bytes,
+        bytes.len() as u64,
         package,
         &CancellationToken::new(),
     )?;
@@ -1992,18 +2188,27 @@ fn project_parsed_package(
     kind: ProjectionKind,
     path_string: String,
     bytes: &[u8],
+    file_bytes: u64,
     package: &Package,
     cancellation: &CancellationToken,
 ) -> Result<ProjectionWorkResult, Failure> {
     let _span = game_text_index::scan_timings::Span::new("extract.text");
     checkpoint(cancellation, "parsing")?;
     checkpoint(cancellation, "inspection")?;
+    if let ProjectionKind::Assets = kind {
+        // Asset packages decode through their request's classes (project_selected_exports).
+        return Err(Failure::new(
+            "contract",
+            "asset extraction needs its requested classes",
+            false,
+        ));
+    }
     let context = AssetDecodeContext {
         property_filter: match kind {
             ProjectionKind::Text | ProjectionKind::TextPackages => {
                 Some(&uasset_inspection::projection::TextDecodeFilter)
             }
-            ProjectionKind::Texture => None,
+            ProjectionKind::Texture | ProjectionKind::Assets => None,
         },
         source: bytes,
         package,
@@ -2016,7 +2221,7 @@ fn project_parsed_package(
     let mut text_gap_count = 0_u64;
     let mut texture_count = 0_u64;
     let mut record = SavedAssetPackageTextRecord {
-        file_bytes: bytes.len() as u64,
+        file_bytes,
         path: path_string.clone(),
         package_name: Some(package.summary.package_name.clone()),
         asset_class: owning_asset_class(package, &path_string),
@@ -2079,9 +2284,8 @@ fn project_parsed_package(
                         .coverage_gaps
                         .extend(projection.coverage_gaps);
                 }
-                ProjectionKind::Texture => {
-                    if let Some(record) = project_texture_asset(package, &asset, bytes.len() as u64)
-                    {
+                ProjectionKind::Texture | ProjectionKind::Assets => {
+                    if let Some(record) = project_texture_asset(package, &asset, file_bytes) {
                         checkpoint(cancellation, "inspection")?;
                         texture_count += 1;
                         results.push(texture_record_result(&path_string, record));
@@ -2116,11 +2320,7 @@ fn project_parsed_package(
             record.push_gap(text_coverage_gap(gap));
         }
     } else if matches!(kind, ProjectionKind::Text) {
-        results.extend(text_results(
-            &path_string,
-            bytes.len() as u64,
-            text_projection,
-        ));
+        results.extend(text_results(&path_string, file_bytes, text_projection));
     }
     // Undecoded properties rarely hold text. When the package's own gather table can be read,
     // text coverage is partial only if a runtime entry from that table was not decoded.
@@ -2155,7 +2355,7 @@ fn project_parsed_package(
         }
         ProjectionKind::Text => results.push(ResultFrame::ExtractText {
             event: SavedAssetTextExtractionEvent::TextPackage {
-                file_bytes: bytes.len() as u64,
+                file_bytes,
                 path: path_string,
                 schema_version: 1,
                 status: if partial {
@@ -2168,23 +2368,69 @@ fn project_parsed_package(
                 coverage_gaps: coverage_gap_count,
             },
         }),
-        ProjectionKind::Texture => results.push(ResultFrame::ExtractTexture {
-            event: SavedAssetTextureExtractionEvent::TexturePackage {
-                file_bytes: bytes.len() as u64,
-                path: path_string,
-                schema_version: 1,
-                status: if partial {
-                    ProjectionStatus::Partial
-                } else {
-                    ProjectionStatus::Complete
+        ProjectionKind::Texture | ProjectionKind::Assets => {
+            results.push(ResultFrame::ExtractTexture {
+                event: SavedAssetTextureExtractionEvent::TexturePackage {
+                    file_bytes,
+                    path: path_string,
+                    schema_version: 1,
+                    status: if partial {
+                        ProjectionStatus::Partial
+                    } else {
+                        ProjectionStatus::Complete
+                    },
+                    diagnostics,
+                    records: texture_count,
                 },
-                diagnostics,
-                records: texture_count,
-            },
-        }),
+            })
+        }
     }
     Ok(ProjectionWorkResult {
         results,
+        diagnostic: None,
+        failed: false,
+        partial,
+        skipped: false,
+    })
+}
+
+/// One package's exports of the requested classes as an inspection (v1.28 `extract_assets`).
+/// `bytes` may end after the last of them; decode failures make the package partial.
+fn project_package_assets(
+    path_string: String,
+    bytes: &[u8],
+    file_bytes: u64,
+    package: &Package,
+    filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
+    cancellation: &CancellationToken,
+) -> Result<ProjectionWorkResult, Failure> {
+    let select = |export: &Export| selected_export(ProjectionKind::Assets, filters, export);
+    let (inspection, partial) =
+        uasset_inspection::saved_inspection::inspect_package_exports_with_checkpoint(
+            &path_string,
+            bytes,
+            package,
+            &|stage| {
+                checkpoint(cancellation, stage).map_err(|error| {
+                    uasset_inspection::saved_inspection::InspectionError::new(
+                        error.code,
+                        error.message,
+                        error.retry_safe,
+                    )
+                })
+            },
+            &select,
+            property_filter.map(|filter| filter as &dyn uasset_parser::asset::PropertyDecodeFilter),
+        )
+        .map_err(|error| Failure::new(error.code, error.message, error.retry_safe))?;
+    Ok(ProjectionWorkResult {
+        results: vec![ResultFrame::ExtractAssets {
+            event: SavedAssetExtractionEvent::AssetPackage {
+                file_bytes,
+                inspection: Box::new(inspection),
+            },
+        }],
         diagnostic: None,
         failed: false,
         partial,
@@ -2277,7 +2523,8 @@ fn projection_filters(kind: ProjectionKind, implicit_selection: bool) -> ScanFil
             classes: Some(vec!["/Script/Engine.StringTable".to_owned()]),
             names: Some(vec!["TextProperty".to_owned()]),
         },
-        ProjectionKind::Texture => ScanFilters {
+        // Asset requests always filter by their own classes (see `projection`).
+        ProjectionKind::Texture | ProjectionKind::Assets => ScanFilters {
             class_name_suffixes: None,
             class_prefixes: None,
             classes: Some(vec![
@@ -2337,6 +2584,34 @@ fn package_matches(package: &Package, filters: &ScanFilters) -> bool {
             .unwrap_or_default()
             .iter()
             .any(|name| package.names.iter().any(|entry| entry == name))
+}
+
+/// Whether a header can pass [`package_matches`]: class-only filters are checked against the
+/// export classes [`HeaderIndex`] builds; any other filter waits for the full header.
+fn header_may_match(index: &HeaderIndex<'_>, filters: &ScanFilters) -> bool {
+    let classes = filters.classes.as_deref().unwrap_or_default();
+    let class_only = !classes.is_empty()
+        && filters
+            .class_prefixes
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        && filters
+            .class_name_suffixes
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty()
+        && filters.names.as_deref().unwrap_or_default().is_empty();
+    if !class_only {
+        return true;
+    }
+    index.export_class_paths().map_or(true, |class_paths| {
+        class_paths.iter().any(|class_path| {
+            classes
+                .iter()
+                .any(|filter| class_filter_matches(filter, class_path))
+        })
+    })
 }
 
 fn class_filter_matches(filter: &str, class_path: &str) -> bool {
@@ -3554,6 +3829,7 @@ mod tests {
                     kind,
                     "Content/BP_Keys.uasset".to_owned(),
                     &bytes,
+                    bytes.len() as u64,
                     &package,
                     &CancellationToken::new(),
                 )
@@ -3623,7 +3899,7 @@ mod tests {
             let buffered = super::extract_text_with_cancellation(&request, &cancellation).unwrap();
             let mut results = Vec::new();
             let mut progress = Vec::new();
-            let streamed = super::extract_text_streaming(&request, &cancellation, &mut |event| {
+            let streamed = super::extract_streaming(&request, &cancellation, &mut |event| {
                 match event {
                     super::ProjectionStreamEvent::Result(result) => results.push(result.clone()),
                     super::ProjectionStreamEvent::Progress { completed, total } => {
@@ -3811,7 +4087,7 @@ mod tests {
                     }),
                 });
             }
-            super::extract_text_streaming(&request, &CancellationToken::new(), &mut |_| Ok(()))
+            super::extract_streaming(&request, &CancellationToken::new(), &mut |_| Ok(()))
                 .map(|_| ())
         };
         stage("current", &|path| super::bundle_signature(path).unwrap()).unwrap();
@@ -3951,7 +4227,7 @@ mod tests {
             });
         }
         let failure =
-            super::extract_text_streaming(&request, &CancellationToken::new(), &mut |_| Ok(()))
+            super::extract_streaming(&request, &CancellationToken::new(), &mut |_| Ok(()))
                 .unwrap_err();
         assert_eq!(failure.code, "invalid_request");
         assert!(
@@ -4083,7 +4359,7 @@ mod tests {
             });
         }
         let mut completed = 0;
-        super::extract_text_streaming(&request, &cancellation, &mut |event| {
+        super::extract_streaming(&request, &cancellation, &mut |event| {
             if let super::ProjectionStreamEvent::Result(
                 crate::protocol_result::ResultFrame::StagedTextPackage { .. },
             ) = event
@@ -4162,7 +4438,7 @@ mod tests {
             snapshots: None,
         });
         let mut staged = Vec::new();
-        let output = super::extract_text_streaming(&request, &cancellation, &mut |event| {
+        let output = super::extract_streaming(&request, &cancellation, &mut |event| {
             if let super::ProjectionStreamEvent::Result(result) = event {
                 staged.push(result.clone());
             }
@@ -4254,7 +4530,7 @@ mod tests {
                 snapshots: None,
             });
             let mut staged = 0;
-            super::extract_text_streaming(&request, &cancellation, &mut |event| {
+            super::extract_streaming(&request, &cancellation, &mut |event| {
                 if let super::ProjectionStreamEvent::Result(_) = event {
                     staged += 1;
                 }
@@ -4350,7 +4626,7 @@ mod tests {
         let request = text_projection_request(true);
         let cancellation = CancellationToken::new();
         let mut received = 0;
-        let failure = super::extract_text_streaming(&request, &cancellation, &mut |event| {
+        let failure = super::extract_streaming(&request, &cancellation, &mut |event| {
             if matches!(event, super::ProjectionStreamEvent::Result(_)) {
                 received += 1;
                 return Err(super::Failure::new("test_sink", "consumer failed", false));
@@ -4367,7 +4643,7 @@ mod tests {
         let request = text_projection_request(true);
         let cancellation = CancellationToken::new();
         let mut received = 0;
-        let failure = super::extract_text_streaming(&request, &cancellation, &mut |event| {
+        let failure = super::extract_streaming(&request, &cancellation, &mut |event| {
             if matches!(event, super::ProjectionStreamEvent::Result(_)) {
                 received += 1;
                 cancellation.cancel();
@@ -4536,6 +4812,7 @@ mod tests {
                 super::ProjectionKind::TextPackages,
                 "Fixture.uasset".into(),
                 &source,
+                source.len() as u64,
                 &package,
                 &crate::cancellation::CancellationToken::new(),
             )

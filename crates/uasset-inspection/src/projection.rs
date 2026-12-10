@@ -73,6 +73,50 @@ fn is_text_projection_read_property(package: &Package, name: NameRef) -> bool {
         .is_some_and(|name| TEXT_PROJECTION_READ_PROPERTIES.contains(&name))
 }
 
+/// Materializes only the tagged properties named in its list, at every depth: the fields of a
+/// tagged struct are matched by their own names, so a caller lists a struct and the fields it
+/// reads in it. Other records are read and validated but left out of the property streams.
+/// Properties the parser's own decoders read are decoded whatever their names.
+#[derive(Clone, Debug, Default)]
+pub struct NamedPropertyFilter {
+    names: HashSet<String>,
+}
+
+impl NamedPropertyFilter {
+    #[must_use]
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            names: names.into_iter().collect(),
+        }
+    }
+
+    fn named(&self, package: &Package, name: NameRef) -> bool {
+        package
+            .resolve_name_str(name)
+            .is_some_and(|name| self.names.contains(name))
+    }
+}
+
+impl PropertyDecodeFilter for NamedPropertyFilter {
+    fn decode(&self, package: &Package, record: &PropertyRecord) -> bool {
+        self.named(package, record.name)
+    }
+
+    // Reads only the record's name and keeps no state.
+    fn depends_only_on_record_header(&self) -> bool {
+        true
+    }
+
+    // Callers read the listed properties by name and never the records left out.
+    fn omit_unrequested_records(&self) -> bool {
+        true
+    }
+
+    fn may_decode_tag(&self, package: &Package, name: NameRef, _top_type: NameRef) -> bool {
+        self.named(package, name)
+    }
+}
+
 /// The property path of a text literal in a compiled function's script bytecode.
 pub const SCRIPT_BYTECODE_PROPERTY_PATH: &str = "ScriptBytecode";
 

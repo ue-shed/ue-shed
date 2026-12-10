@@ -935,6 +935,52 @@ fn protocol_process_emits_typed_empty_projection_summaries() {
 }
 
 #[test]
+fn protocol_process_extracts_only_exports_of_requested_classes() {
+    let project_root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/unreal-project");
+    let extract = |classes: Value| {
+        let mut request = base_request(serde_json::json!({
+            "kind": "extract_assets",
+            "projectRoot": project_root.to_string_lossy(),
+            "classes": classes
+        }));
+        request["contract"]["version"]["minor"] = serde_json::json!(28);
+        let (success, events, stderr) = run_request(request);
+        assert!(success, "asset extraction failed: {stderr}");
+        assert_valid_events(&events);
+        events
+            .into_iter()
+            .filter(|event| event["kind"] == "result")
+            .map(|event| event["result"]["event"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    let textures = extract(serde_json::json!(["/Script/Engine.Texture2D"]));
+    let packages = textures
+        .iter()
+        .filter(|event| event["event"] == "asset_package")
+        .collect::<Vec<_>>();
+    assert!(!packages.is_empty(), "the fixture project has textures");
+    for package in &packages {
+        let assets = package["inspection"]["assets"].as_array().unwrap();
+        assert!(!assets.is_empty());
+        assert!(
+            assets
+                .iter()
+                .all(|asset| asset["class_path"] == "/Script/Engine.Texture2D")
+        );
+        assert!(package["fileBytes"].as_u64().unwrap() > 0);
+    }
+    let summary = textures.last().unwrap();
+    assert_eq!(summary["event"], "asset_summary");
+    assert_eq!(summary["depth"], "assets");
+
+    let none = extract(serde_json::json!(["/Script/Nowhere.NoSuchClass"]));
+    assert_eq!(none.len(), 1, "only the summary: {none:?}");
+    assert_eq!(none[0]["event"], "asset_summary");
+}
+
+#[test]
 fn protocol_process_emits_saved_world_with_deterministic_actor_order() {
     let project_root =
         std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/unreal-project");

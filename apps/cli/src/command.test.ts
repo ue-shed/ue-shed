@@ -1,8 +1,8 @@
 import { it } from "@effect/vitest";
 import { Cause, Effect, Exit, Layer, Ref } from "effect";
 import { expect } from "vitest";
-import { CliRuntime, type CliRuntimeApi } from "./cli-runtime.js";
-import { runCli } from "./command.js";
+import { type CliCommandError, CliRuntime, type CliRuntimeApi } from "./cli-runtime.js";
+import { cliSubcommands, loadCliCommand, runCli, runCliCommand } from "./command.js";
 import { normalizeCliArgs } from "./msys-path.js";
 
 function runtimeLayer(output: Ref.Ref<string>, errors: Ref.Ref<string>, exitCode: Ref.Ref<number>) {
@@ -280,6 +280,9 @@ it.effect("lists general-purpose asset query subcommands in assets --help", () =
 		expect(text).toContain("dt");
 		expect(text).toContain("query");
 		expect(text).toContain("diff");
+		expect(text).toContain("effective");
+		expect(text).toContain("volumes");
+		expect(text).toContain("collision");
 		expect(yield* Ref.get(errors)).toBe("");
 		expect(yield* Ref.get(exitCode)).toBe(0);
 	})
@@ -372,4 +375,47 @@ it.effect("rejects invalid project-index warm concurrency and limit with exit co
 		expect(yield* Ref.get(errors)).toContain("--limit requires a positive integer");
 		expect(yield* Ref.get(exitCode)).toBe(2);
 	})
+);
+
+it.effect(
+	"loads each named command alone with the same help, errors and exit codes as the full tree",
+	() =>
+		Effect.gen(function* () {
+			const whole = yield* loadCliCommand(undefined);
+			const capture = Effect.fn(function* (
+				run: (
+					args: ReadonlyArray<string>
+				) => Effect.Effect<void, CliCommandError, CliRuntime>,
+				args: ReadonlyArray<string>
+			) {
+				const output = yield* Ref.make("");
+				const errors = yield* Ref.make("");
+				const exitCode = yield* Ref.make(0);
+				yield* run(args).pipe(Effect.provide(runtimeLayer(output, errors, exitCode)));
+				return {
+					output: yield* Ref.get(output),
+					errors: yield* Ref.get(errors),
+					exitCode: yield* Ref.get(exitCode)
+				};
+			});
+			for (const [name] of cliSubcommands) {
+				const loaded = yield* loadCliCommand(name);
+				expect(
+					loaded.subcommands.flatMap((group) =>
+						group.commands.map((command) => command.name)
+					)
+				).toEqual([name]);
+				for (const args of [
+					[name, "--help"],
+					[name, "--not-a-ue-shed-flag"]
+				]) {
+					const alone = yield* capture(runCli, args);
+					expect(alone, args.join(" ")).toEqual(
+						yield* capture((input) => runCliCommand(whole, input), args)
+					);
+					expect(alone.output + alone.errors, args.join(" ")).not.toBe("");
+				}
+			}
+		}),
+	60_000
 );

@@ -62,6 +62,9 @@ pub enum ResultFrame {
     ExtractTexture {
         event: SavedAssetTextureExtractionEvent,
     },
+    /// v1.28: one package's exports of the requested classes, or the closing summary.
+    #[serde(rename = "extract_assets")]
+    ExtractAssets { event: SavedAssetExtractionEvent },
     #[serde(rename = "saved_world")]
     SavedWorld { world: SavedWorld },
     #[serde(rename = "project_index_status")]
@@ -401,6 +404,7 @@ pub enum ScanSummaryDepth {
     Full,
     Text,
     Texture,
+    Assets,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -723,6 +727,24 @@ pub enum SavedAssetTextureExtractionEvent {
         path: String,
         #[serde(rename = "retrySafe")]
         retry_safe: bool,
+    },
+}
+
+/// v1.28 `extract_assets` events. A package's `inspection` holds only the exports of the
+/// requested classes and no package metadata; packages without one are not reported.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(tag = "event", deny_unknown_fields)]
+pub enum SavedAssetExtractionEvent {
+    #[serde(rename = "asset_package")]
+    AssetPackage {
+        #[serde(rename = "fileBytes")]
+        file_bytes: u64,
+        inspection: Box<SavedAssetInspection>,
+    },
+    #[serde(rename = "asset_summary")]
+    AssetSummary {
+        #[serde(flatten)]
+        summary: SavedAssetScanSummary,
     },
 }
 

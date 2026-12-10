@@ -20,6 +20,12 @@ before reading the next. It supports inspection, authoring, leading-bytes header
 Project Index queries so a scoped client can amortize process startup without allowing unbounded
 concurrent decode work. Batched scans continue to use the one-request `protocol` command.
 
+Protocol v1.28 `extract_assets` and the `extract_texture` projection read a package through
+`scanner::open_and_parse_header` and then only up to the end of the last export they decode
+(`project_io::project_selected_exports`), so a texture's pixel data, saved after its exports, is
+never read. Both stream one package at a time. `extract_assets` decodes only the exports of the
+requested classes, through `uasset_inspection::saved_inspection::inspect_package_exports_with_checkpoint`.
+
 Protocol v1.24 `package_header` reads one package's header from a file of its leading bytes and
 the declared size of the whole package. `scanner::read_leading_package_header` reads the summary
 window and then the header, never export data. It hands those bytes to the portable

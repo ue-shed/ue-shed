@@ -219,6 +219,9 @@ export const CliCommand = Schema.TaggedUnion({
 		evidenceLimit: Schema.optionalKey(PositiveInt)
 	},
 	AuditTextures: { ...Project, ruleFile: Schema.String, ...Reader },
+	AuditCookedTextures: { ...Project, policyFile: Schema.String, ...Reader },
+	AuditSprites: { ...Project, noSpriteResize: Schema.Boolean, ...Reader },
+	AuditTextureLog: { logFile: Schema.String, top: PositiveInt },
 	AuthoringTables: { ...Project, ...Reader },
 	AuthoringRelationships: { ...Project, ...Reader },
 	AuthoringJoin: {
@@ -361,6 +364,45 @@ export const CliCommand = Schema.TaggedUnion({
 		noFlags: Schema.optionalKey(Schema.Boolean),
 		propertiesOnly: Schema.optionalKey(Schema.Boolean),
 		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	AssetsEffective: {
+		path: Schema.String,
+		fields: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		outerPattern: Schema.optionalKey(Schema.String),
+		outerClassPattern: Schema.optionalKey(Schema.String),
+		projectRoot: Schema.optionalKey(Schema.String),
+		engineRoot: Schema.optionalKey(Schema.String),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	AssetsCollision: {
+		path: Schema.String,
+		engineRoot: Schema.String,
+		projectRoot: Schema.optionalKey(Schema.String),
+		platform: Schema.optionalKey(Schema.String),
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		nativeProfiles: Schema.optionalKey(Schema.Array(Schema.String)),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	AssetsVolumes: {
+		paths: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		kindPattern: Schema.optionalKey(Schema.String),
+		box: Schema.optionalKey(Schema.String),
+		at: Schema.optionalKey(Schema.String),
+		nativeVolumeClasses: Schema.optionalKey(Schema.Array(Schema.String)),
+		nativeAttachRoot: Schema.optionalKey(Schema.Boolean),
+		projectRoot: Schema.optionalKey(Schema.String),
+		engineRoot: Schema.optionalKey(Schema.String),
+		concurrency: Schema.optionalKey(PositiveInt),
+		quiet: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "tsv", "json"])),
 		...Reader
 	},
 	TextScan: { ...Project, ...Reader },

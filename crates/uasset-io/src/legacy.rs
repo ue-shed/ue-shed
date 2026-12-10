@@ -41,6 +41,9 @@ pub fn run(arguments: Vec<OsString>) -> u8 {
         if let Some(exit_code) = crate::legacy_query::try_run(command, rest) {
             return exit_code;
         }
+        if let Some(exit_code) = crate::legacy_composed::try_run(command, rest) {
+            return exit_code;
+        }
         if let Some(exit_code) = crate::legacy_mesh_audit::try_run(command, rest) {
             return exit_code;
         }
@@ -916,7 +919,7 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|diff|index|inspect|authoring|animation|mesh-components|morph-targets|body-setups|curves|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|effective|volumes|diff|index|inspect|authoring|animation|mesh-components|morph-targets|body-setups|curves|scan|saved-world> <path> [options]";
 
 const HELP: &str = concat!(
     "uasset — Unreal asset inspection and project IO\n\n",
@@ -926,6 +929,8 @@ const HELP: &str = concat!(
     "  exp         Inspect and filter exports inside one package (--class/--name/--where/--fields).\n",
     "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
     "  query       Header-first parallel query across directories or package files.\n",
+    "  effective   Effective property values of exports, resolved through their archetypes.\n",
+    "  volumes     World-space box, sphere and capsule components of actors placed in maps.\n",
     "  diff        Semantic value-by-value diff of two saved packages (exit 0 identical, 1 changed).\n",
     "  index       Project Index diagnostics (refresh|status|export|seed|warm|deps|refs|closure|why|namegrep|cook|subclasses).\n",
     "  inspect     Inspect one package as text or JSON.\n",

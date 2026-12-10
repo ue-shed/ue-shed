@@ -630,7 +630,7 @@ fn process_query_file(
     }))
 }
 
-fn select_with_compiled_header(
+pub(crate) fn select_with_compiled_header(
     package: &uasset_parser::Package,
     header: &CompiledHeaderFilter,
 ) -> Vec<usize> {
@@ -853,7 +853,7 @@ pub(crate) fn scan_selected_exports<T: Send>(
     })
 }
 
-fn run_in_pool<R: Send>(
+pub(crate) fn run_in_pool<R: Send>(
     concurrency: Option<usize>,
     work: impl FnOnce() -> R + Send,
 ) -> Result<R, Failure> {

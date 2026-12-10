@@ -200,6 +200,32 @@ bytecode reconstruction, and package mutation are outside this boundary. A non-e
 `coverage_gaps` array means the topology remains useful but a reference,
 native property payload, or node-subclass tail was not fully projected.
 
+## Reading the exports of chosen classes
+
+`extractProjectAssets({ projectRoot, classes })` streams each package's exports of `classes` as a
+`SavedAssetInspection`, one package at a time, then an `asset_summary`. Classes match as scan
+`classes` filters do. Each inspection holds only those exports and no package metadata, and the
+reader reads only the package's header and those exports, never bulk data saved after them. Use it
+instead of a full-depth `scanSavedProject` when a project-wide pass needs a few classes, such as
+every `Texture2D`: the full scan decodes every export of each matching package and returns them all
+at once. It needs native protocol minor 1.28.
+
+```ts
+import { Effect, Stream } from "effect";
+import { extractProjectAssets } from "@ue-shed/unreal-assets";
+
+const textureCount = extractProjectAssets({
+	projectRoot: "C:/Projects/Example",
+	classes: ["/Script/Engine.Texture2D"]
+}).pipe(
+	Stream.runFold(
+		() => 0,
+		(count, event) =>
+			event.event === "asset_package" ? count + event.inspection.assets.length : count
+	)
+);
+```
+
 ## Reading a header from a package's leading bytes
 
 `readSavedPackageHeader` reads one package's header from a file that holds only the package's
@@ -410,6 +436,102 @@ always validated. This library does not mutate or save packages.
 `@ue-shed/uasset` is the separately published executable launcher. The library never downloads a
 binary and never falls back to a source checkout. Use `assetReaderLayer` to configure an explicit
 executable when embedding another compatible producer.
+
+## Values a package does not save
+
+Unreal saves only what differs from an object's archetype, so a placed component with no
+`BoxExtent` of its own still has one. `readEffectiveProperties` follows the archetypes the way
+`UObject::GetArchetype` does: the same-named subobject of the outer's archetype, the Blueprint
+class's construction-script template, an inherited component override of a child Blueprint, the
+same-named template of a Blueprint super class, then the class default object. Blueprint classes in
+other packages are found from the project root (the nearest folder above the package with a
+`.uproject`, or `project`: the root or its `.uproject`). Structs merge member by member, as tagged structs are saved.
+
+```ts
+const result =
+	yield *
+	readEffectiveProperties("Content/Maps/L_Town.umap", {
+		classPattern: "^BoxComponent$",
+		fields: ["BoxExtent", "BodyInstance.CollisionProfileName"]
+	});
+// result.exports[0].chain  -> the objects the values were inherited through
+// result.exports[0].fields -> { path, source, value, depth, owner }
+```
+
+Each field has a `source`. `saved` values name the object that saved them. The rest are not in any
+package: `class_default` is the native class default, and `native_constructor` means the chain ends
+at a default subobject whose native constructor may have set the value (a trigger box's extent, a
+character's capsule size). Those are reported, never guessed. `unresolved` means the chain broke
+before the value was found; `reason` says why and `unresolved_path` names the object. An object
+whose saved properties cannot be read (`unsupported_version` for tagged properties saved before UE
+4.27, or `decode_failed`) may have saved the value, so nothing past it is searched.
+
+`queryPlacedVolumes` lists the box, sphere and capsule components of actors placed in maps with
+their world transform, scaled size and bounds. Transforms compose through `AttachParent` with
+Unreal's rules: absolute location, rotation and scale flags, the matrix path when a scale is
+negative, capsule radius scaled by the smaller of X and Y. What saved packages cannot answer stays
+visible:
+
+- A native default subobject often saves no `AttachParent`. It is listed under `unresolved` unless
+  `nativeSubobjectsAttachToRoot` says to treat it as attached to the actor's root.
+- Socket attachments, and parents saved in another package, are `unresolved`.
+- A component whose map or archetype saved its properties before UE 4.27 is `unresolved` with the
+  issue `unsupported_version`, never a volume at a default place or size.
+- `extent.source` is `native_constructor` when the size shown is the component class default and a
+  native constructor may have changed it.
+- A project's native shape subclasses are unknown to saved packages; name them in `nativeVolumeClasses`.
+
+## Effective collision
+
+A component's collision is its saved `FBodyInstance` combined with the project's collision config,
+the way `FBodyInstance::LoadProfileData` combines them when Unreal loads it. The config is the
+merged `[/Script/Engine.CollisionProfile]` arrays (`Profiles`, `DefaultChannelResponses`,
+`EditProfiles`, `ProfileRedirects`, `CollisionChannelRedirects`) of the engine's `BaseEngine.ini`
+and the project's `DefaultEngine.ini`; `collisionConfigFromExplanations` takes them from Config
+Explorer with the line that wrote each value.
+
+```ts
+const settings = collisionSettingsFromConfig(config, collisionChannelCount(engineVersion));
+const saved =
+	yield *
+	readEffectiveProperties("Content/Maps/L_Town.umap", {
+		classPattern: "Component$",
+		fields: ["BodyInstance", "bUseDefaultCollision"]
+	});
+const collision = resolveComponentCollision(saved.exports[0]!, settings, {
+	nativeProfiles: { "/Script/Engine.BoxComponent": "OverlapAllDynamic" }
+});
+// collision.collisionEnabled, .objectType, .responses (one per channel), each with its source
+```
+
+The engine's rules apply, verified against UE 5.7 and 5.8 source and the editor's own answers:
+
+- A profile name other than `Custom` takes collision enabled, object type and every response
+  from that profile, after a profile redirect; whatever the body saved for them is ignored.
+- `Custom` (and a profile the config does not define, which Unreal turns into `Custom`) keeps the
+  saved collision enabled and object type. Responses start at each channel's default (Block, the
+  gizmo channel Ignore, a project channel its `DefaultChannelResponses` default) and the saved
+  `ResponseArray` applies over them by channel name. Unknown channel names are dropped.
+- A profile starts from the channel defaults, applies its `CustomResponses`, then the first
+  `EditProfiles` entry of its name. A later profile replaces an earlier one of the same name.
+  Channel names resolve through display names first, then `CollisionChannelRedirects`.
+- UE 5.8 has 64 channels; earlier versions 32.
+
+What cannot be known offline is reported, never guessed:
+
+- A profile or body value no package saves is the native class default, set in C++. Name the
+  profile each native class's constructor sets in `nativeProfiles`, or it is `native_default`.
+- A component a native constructor created (a trigger box's collision component) is
+  `native_constructor`: its owner's constructor may have set anything.
+- A static mesh component using its mesh's default collision is `mesh_default_collision`.
+- A `Custom` body that inherits a value from deeper in its archetype chain than the link that saved
+  `Custom` carries an `inherited_across_profile` note: an archetype between them may have used a
+  named profile, which Unreal re-applies from current config.
+- Plugin and Game Feature config layers are not read, so a profile only they define shows up as
+  `unknown_profile`. The owning actor's own collision switch is not part of the answer.
+
+`ue-shed assets collision <package> --engine <root> [--native-profile <class>=<profile>]` prints the
+same answers.
 
 ## License
 

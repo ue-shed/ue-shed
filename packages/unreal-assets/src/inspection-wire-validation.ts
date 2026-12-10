@@ -10,7 +10,15 @@ import {
 type InspectResultEvent = Extract<UAssetIoEvent, { readonly kind: "result" }> & {
 	readonly result:
 		| { readonly kind: "inspect"; readonly inspection: SavedAssetInspection }
-		| { readonly kind: "authoring"; readonly snapshot: AuthoringTableSnapshot };
+		| { readonly kind: "authoring"; readonly snapshot: AuthoringTableSnapshot }
+		| {
+				readonly kind: "extract_assets";
+				readonly event: {
+					readonly event: "asset_package";
+					readonly fileBytes: number;
+					readonly inspection: SavedAssetInspection;
+				};
+		  };
 };
 
 type Record_ = { readonly [key: string]: unknown };
@@ -39,18 +47,22 @@ const CONTRACT_KEYS = new Set(["name", "version"]);
 const CONTRACT_VERSION_KEYS = new Set(["major", "minor"]);
 const INSPECT_RESULT_KEYS = new Set(["kind", "inspection"]);
 const AUTHORING_RESULT_KEYS = new Set(["kind", "snapshot"]);
+const EXTRACT_ASSETS_RESULT_KEYS = new Set(["kind", "event"]);
+const ASSET_PACKAGE_KEYS = new Set(["event", "fileBytes", "inspection"]);
 
 /**
- * Single-walk strict validator for `inspect` and `authoring` `UAssetIoEvent` frames. Checks the
- * exact `onExcessProperty: "error"` rules in one pass; any frame it does not accept falls back to
- * `UAssetIoEvent` schema decoding.
+ * Single-walk strict validator for `inspect`, `authoring` and `extract_assets` package frames.
+ * Checks the exact `onExcessProperty: "error"` rules in one pass; any frame it does not accept
+ * falls back to `UAssetIoEvent` schema decoding.
  */
 export function isValidInspectOrAuthoringEvent(input: unknown): input is InspectResultEvent {
 	if (!isRecord(input) || input.kind !== "result") return false;
 	const result = input.result;
 	if (!isRecord(result)) return false;
 	const resultKind = result.kind;
-	if (resultKind !== "inspect" && resultKind !== "authoring") return false;
+	if (resultKind !== "inspect" && resultKind !== "authoring" && resultKind !== "extract_assets") {
+		return false;
+	}
 	if (
 		!hasExactKeys(input, EVENT_KEYS, 5) ||
 		!isNonEmptyTrimmed(input.requestId) ||
@@ -76,8 +88,21 @@ export function isValidInspectOrAuthoringEvent(input: unknown): input is Inspect
 			isValidSavedAssetInspection(result.inspection, true)
 		);
 	}
+	if (resultKind === "extract_assets") return isValidAssetPackageResult(result);
 	return (
 		hasExactKeys(result, AUTHORING_RESULT_KEYS, 2) &&
 		isValidAuthoringTableSnapshotV2(result.snapshot, true)
+	);
+}
+
+function isValidAssetPackageResult(result: Record_): boolean {
+	const event = result.event;
+	return (
+		hasExactKeys(result, EXTRACT_ASSETS_RESULT_KEYS, 2) &&
+		isRecord(event) &&
+		event.event === "asset_package" &&
+		hasExactKeys(event, ASSET_PACKAGE_KEYS, 3) &&
+		isNonNegInt(event.fileBytes) &&
+		isValidSavedAssetInspection(event.inspection, true)
 	);
 }

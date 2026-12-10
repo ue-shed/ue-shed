@@ -559,3 +559,246 @@ export const diffPackages = Effect.fn("UnrealAssets.diffPackages")(function* (
 	// Verified by: packages/unreal-assets/src/package-query.test.ts
 	return JSON.parse(result.stdout) as PackageDiff;
 });
+
+/** How an archetype was found for the object before it in an {@link EffectiveExport} chain. */
+export type ArchetypeVia =
+	| "outer_archetype_subobject"
+	| "construction_script_template"
+	| "inherited_component_override"
+	| "class_subobject"
+	| "super_class_template"
+	| "class_default"
+	| "super_class_default";
+
+/** One saved object an export inherits unsaved values from. */
+export interface EffectiveArchetypeLink {
+	readonly object_path: string;
+	readonly package_name: string;
+	readonly via: ArchetypeVia;
+	/** False when both classes are native, which saved packages cannot compare. */
+	readonly class_proven: boolean;
+}
+
+/** Where an archetype chain leaves saved packages. */
+export interface EffectiveChainEnd {
+	readonly kind: "native_default" | "unresolved";
+	readonly class_path?: string;
+	/** The last object is a default subobject created by a native constructor. */
+	readonly native_constructor?: boolean;
+	readonly reason?: string;
+	readonly path?: string;
+}
+
+/**
+ * Where a value comes from. `class_default` and `native_constructor` values are not in any saved
+ * package: the first is the native class default, the second may have been changed by a native
+ * constructor and cannot be known offline.
+ */
+export type EffectiveValueSource = "saved" | "class_default" | "native_constructor" | "unresolved";
+
+/** The effective value of one requested property path. */
+export interface EffectiveField {
+	readonly path: string;
+	readonly source: EffectiveValueSource;
+	readonly value?: string;
+	/** 0 for the export itself, otherwise the 1-based position in `chain`. */
+	readonly depth?: number;
+	readonly owner?: string;
+	/**
+	 * Why an `unresolved` value is unknown, such as `unsupported_version` for an object saved
+	 * before UE 4.27 whose properties cannot be read, `decode_failed` or `missing_package`.
+	 */
+	readonly reason?: string;
+	/** The object an `unresolved` value stopped at. */
+	readonly unresolved_path?: string;
+}
+
+/** One export with its archetype chain and the requested effective values. */
+export interface EffectiveExport {
+	readonly index: number;
+	readonly name: string;
+	readonly object_path: string;
+	readonly class_path: string;
+	readonly class_name: string;
+	readonly chain: ReadonlyArray<EffectiveArchetypeLink>;
+	readonly chain_end: EffectiveChainEnd;
+	readonly fields: ReadonlyArray<EffectiveField>;
+}
+
+/** Typed payload returned by `uasset effective --format json`. */
+export interface EffectivePropertiesResult {
+	readonly schema_version: number;
+	readonly path: string;
+	readonly package_name: string;
+	readonly exports: ReadonlyArray<EffectiveExport>;
+}
+
+/** Filters and project lookup for {@link readEffectiveProperties}. */
+export interface EffectivePropertiesOptions {
+	/** Dotted property paths, for example `BodyInstance.CollisionProfileName`. */
+	readonly fields: ReadonlyArray<string>;
+	readonly classPattern?: string;
+	readonly namePattern?: string;
+	readonly outerPattern?: string;
+	readonly outerClassPattern?: string;
+	/** Project root; defaults to the nearest folder above the package holding a `.uproject`. */
+	readonly project?: string;
+	/** Engine root, to follow archetypes into `/Engine` content. */
+	readonly engine?: string;
+	readonly reader?: string;
+}
+
+function appendProjectArgs(
+	args: Array<string>,
+	options: { readonly project?: string; readonly engine?: string }
+) {
+	if (options.project !== undefined)
+		args.push("--project", normalizeMsysUnrealPath(options.project));
+	if (options.engine !== undefined)
+		args.push("--engine", normalizeMsysUnrealPath(options.engine));
+}
+
+/**
+ * Resolves property values an export does not save itself by following its archetypes through
+ * Blueprint classes in other packages, via `uasset effective --format json`.
+ */
+export const readEffectiveProperties = Effect.fn("UnrealAssets.readEffectiveProperties")(function* (
+	path: string,
+	options: EffectivePropertiesOptions
+): Effect.fn.Return<EffectivePropertiesResult, AssetQueryError> {
+	const args = ["effective", normalizeMsysUnrealPath(path), "--fields", options.fields.join(",")];
+	if (options.classPattern !== undefined) args.push("--class", options.classPattern);
+	if (options.namePattern !== undefined) args.push("--name", options.namePattern);
+	if (options.outerPattern !== undefined) args.push("--outer", options.outerPattern);
+	if (options.outerClassPattern !== undefined)
+		args.push("--outer-class", options.outerClassPattern);
+	appendProjectArgs(args, options);
+	args.push("--format", "json");
+	const result = yield* runNativeAssetQueryCommand({
+		args,
+		...(options.reader === undefined ? undefined : { reader: options.reader })
+	});
+	// SAFETY: Same-build native `uasset effective --format json` serializes `EffectiveResult` (ADR 0012).
+	// Verified by: packages/unreal-assets/src/package-query.test.ts
+	return JSON.parse(result.stdout) as EffectivePropertiesResult;
+});
+
+/** Collision shape of a placed component. */
+export type VolumeKind = "box" | "sphere" | "capsule";
+
+/** Shape size before and after the component's world scale. */
+export interface VolumeExtent {
+	/** Box: half extents. Sphere: `[radius]`. Capsule: `[radius, half height]`. */
+	readonly unscaled: ReadonlyArray<number>;
+	readonly scaled: ReadonlyArray<number>;
+	readonly source: "saved" | "class_default" | "native_constructor";
+}
+
+/** One box, sphere or capsule component of a placed actor, in world space. */
+export interface PlacedVolume {
+	readonly actor: string;
+	readonly actor_class: string;
+	readonly component: string;
+	readonly component_path: string;
+	readonly component_class: string;
+	readonly kind: VolumeKind;
+	readonly location: readonly [number, number, number];
+	/** Pitch, yaw, roll in degrees. */
+	readonly rotation: readonly [number, number, number];
+	/** X, Y, Z, W. */
+	readonly quaternion: readonly [number, number, number, number];
+	readonly scale: readonly [number, number, number];
+	readonly extent: VolumeExtent;
+	readonly bounds_min: readonly [number, number, number];
+	readonly bounds_max: readonly [number, number, number];
+	readonly bounds_sphere_radius: number;
+	readonly attachment: "none" | "parent" | "assumed_root";
+	readonly attach_parent?: string;
+	/** The transform, or a parent's, used a value a native constructor may have changed. */
+	readonly depends_on_native_constructor?: boolean;
+}
+
+/** A shape component whose world transform saved packages cannot answer. */
+export interface UnresolvedVolume {
+	readonly actor: string;
+	readonly actor_class: string;
+	readonly component: string;
+	readonly component_path: string;
+	readonly component_class: string;
+	readonly kind: VolumeKind;
+	readonly issue: string;
+	readonly detail: string;
+}
+
+/** Volumes of one map. */
+export interface VolumeFileHit {
+	readonly path: string;
+	readonly package_name: string;
+	readonly volumes?: ReadonlyArray<PlacedVolume>;
+	readonly unresolved?: ReadonlyArray<UnresolvedVolume>;
+}
+
+/** Typed payload returned by `uasset volumes --format json`. */
+export interface PlacedVolumesResult {
+	readonly schema_version: number;
+	readonly files_scanned: number;
+	readonly files_matched: number;
+	readonly total_volumes: number;
+	readonly total_unresolved: number;
+	readonly hits: ReadonlyArray<VolumeFileHit>;
+	readonly errors?: ReadonlyArray<QueryFileError>;
+}
+
+/** Filters and host knowledge for {@link queryPlacedVolumes}. */
+export interface PlacedVolumesOptions {
+	/** Regex on the actor class. */
+	readonly classPattern?: string;
+	/** Regex on the actor or component name. */
+	readonly namePattern?: string;
+	readonly kinds?: ReadonlyArray<VolumeKind>;
+	/** World XY rectangle `[x0, x1, y0, y1]` the volume's bounds must touch. */
+	readonly box?: readonly [number, number, number, number];
+	/** World point the volume must contain; without Z the test is on XY only. */
+	readonly at?: readonly [number, number] | readonly [number, number, number];
+	/** Native classes of the project that are shapes, by class path. Saved packages cannot tell. */
+	readonly nativeVolumeClasses?: Readonly<Record<string, VolumeKind>>;
+	/**
+	 * Treat a native component with no saved attachment as attached to its actor's root. True for
+	 * most engine actors, but a host decision: the real attachment lives in native constructors.
+	 */
+	readonly nativeSubobjectsAttachToRoot?: boolean;
+	readonly project?: string;
+	readonly engine?: string;
+	readonly concurrency?: number;
+	readonly reader?: string;
+}
+
+/**
+ * Finds box, sphere and capsule components of actors placed in maps and composes their world
+ * transform, scaled size and bounds via `uasset volumes --format json`.
+ */
+export const queryPlacedVolumes = Effect.fn("UnrealAssets.queryPlacedVolumes")(function* (
+	paths: ReadonlyArray<string>,
+	options: PlacedVolumesOptions = {}
+): Effect.fn.Return<PlacedVolumesResult, AssetQueryError> {
+	const args = ["volumes", ...paths.map(normalizeMsysUnrealPath)];
+	if (options.classPattern !== undefined) args.push("--class", options.classPattern);
+	if (options.namePattern !== undefined) args.push("--name", options.namePattern);
+	if (options.kinds !== undefined && options.kinds.length > 0)
+		args.push("--shape", `^(${options.kinds.join("|")})$`);
+	if (options.box !== undefined) args.push("--box", options.box.join(","));
+	if (options.at !== undefined) args.push("--at", options.at.join(","));
+	for (const [classPath, kind] of Object.entries(options.nativeVolumeClasses ?? {}))
+		args.push("--shape-class", `${classPath}=${kind}`);
+	if (options.nativeSubobjectsAttachToRoot) args.push("--native-attach-root");
+	appendProjectArgs(args, options);
+	if (options.concurrency !== undefined) args.push("--concurrency", String(options.concurrency));
+	args.push("--quiet", "--format", "json");
+	const result = yield* runNativeAssetQueryCommand({
+		args,
+		...(options.reader === undefined ? undefined : { reader: options.reader })
+	});
+	// SAFETY: Same-build native `uasset volumes --format json` serializes `VolumesResult` (ADR 0012).
+	// Verified by: packages/unreal-assets/src/package-query.test.ts
+	return JSON.parse(result.stdout) as PlacedVolumesResult;
+});

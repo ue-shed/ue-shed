@@ -21,13 +21,13 @@ describe.skipIf(!executable)("game text fixture corpus", () => {
 			// animation carry none). This scan does not fold Widget Blueprints' compiled copies, so they
 			// count as extra occurrences; reconciliation merges compiled units into native pin identities
 			// without removing occurrences. Update these totals whenever a fixture package changes.
-			discoveredPackages: 120,
-			inspectedPackages: 120,
+			discoveredPackages: 153,
+			inspectedPackages: 153,
 			partialPackages: 1,
 			failedPackages: 0,
 			textUnits: 147,
-			textOccurrences: 233,
-			resolvedOccurrences: 229,
+			textOccurrences: 245,
+			resolvedOccurrences: 241,
 			unresolvedOccurrences: 4,
 			unsupportedTextProperties: 0
 		});
@@ -50,7 +50,7 @@ describe.skipIf(!executable)("game text fixture corpus", () => {
 					occurrence.location.kind === "asset_property" &&
 					occurrence.location.propertyPath.endsWith(".PinFriendlyName")
 			)
-		).toHaveLength(27);
+		).toHaveLength(31);
 		expect(
 			pinDefaults.filter((occurrence) => occurrence.identity.status === "unresolved")
 		).toEqual([

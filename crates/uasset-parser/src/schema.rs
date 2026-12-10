@@ -3,9 +3,12 @@
 use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::native::{CompiledLayout, NativeLayout};
 use crate::package::ObjectPath;
+
+mod embedded;
 
 pub const SOURCE_MODEL_SCHEMA_VERSION: u8 = 9;
 
@@ -122,7 +125,7 @@ impl SourceModel {
     reason = "the model is compiled in and every parser test loads it, so a bad model fails CI"
 )]
 static DEFAULT_SOURCE_MODEL: Lazy<SourceModel> = Lazy::new(|| {
-    serde_json::from_str(include_str!("../source-models/ue57-data-assets.json"))
+    embedded::decode(embedded::UE57_DATA_ASSETS)
         .expect("embedded UE 5.7 source model must be valid")
 });
 
@@ -130,99 +133,125 @@ static DEFAULT_SOURCE_MODEL: Lazy<SourceModel> = Lazy::new(|| {
 ///
 /// The committed model contains engine declarations only. Project and fixture models remain
 /// explicit inputs to conformance or host code and are never silently baked into the parser.
+/// `build.rs` precompiles `source-models/ue57-data-assets.json` into a compact blob, so the
+/// first call decodes it without parsing JSON; the result equals deserializing that file.
 #[must_use]
 pub fn embedded_source_model() -> &'static SourceModel {
     &DEFAULT_SOURCE_MODEL
 }
 
 // Only the immutable embedded model can retain this index. Public custom models keep scans.
+// Building it only buckets paths and names; each native layout is compiled on first use, so a
+// command that touches one or two layouts never compiles the rest.
 struct BuiltinSchemaIndex {
-    /// Schemas bucketed by path length, in model order, so a lookup compares only paths of
-    /// the same length and returns the first schema a vector scan would find.
-    classes: Vec<Vec<(&'static str, usize)>>,
-    structs: Vec<Vec<(&'static str, usize)>>,
-    longest_class: usize,
-    longest_struct: usize,
-    /// Sorted addresses of the embedded native layouts that pass [`NativeLayout`] validation,
-    /// so decoding them can skip revalidating an immutable layout on every export.
-    validated_layouts: Box<[usize]>,
-    /// Pre-validated, pre-sized native layouts bucketed by key length for direct decoding into
-    /// `PropertyValue` without `BTreeMap` lookups or `NativeValue` intermediates.
-    compiled_layouts: Vec<Vec<(&'static str, CompiledLayout)>>,
-    longest_compiled_layout: usize,
+    /// Indexes into the model's classes and structs, by path.
+    classes: LengthBuckets,
+    structs: LengthBuckets,
+    /// The embedded native layouts in key order, each compiled on its first lookup.
+    layouts: Box<[EmbeddedLayout]>,
+    /// Indexes into `layouts`, by key.
+    layout_names: LengthBuckets,
+    /// `(address, index into layouts)` sorted by address, so [`is_validated_embedded_layout`]
+    /// can recognise one of the embedded layouts by identity.
+    layout_addresses: Box<[(usize, usize)]>,
+}
+struct EmbeddedLayout {
+    layout: &'static NativeLayout,
+    /// The pre-validated, pre-sized layout for direct decoding into `PropertyValue` without
+    /// `BTreeMap` lookups or `NativeValue` intermediates; `None` if it fails validation.
+    compiled: OnceLock<Option<CompiledLayout>>,
+}
+impl EmbeddedLayout {
+    fn compiled(&self) -> Option<&CompiledLayout> {
+        self.compiled
+            .get_or_init(|| CompiledLayout::compile(self.layout).ok())
+            .as_ref()
+    }
+}
+/// Keys bucketed by length, each bucket in insertion order, so a lookup compares only keys of
+/// the same length and returns the first index a vector scan would find. The buckets share one
+/// allocation: `entries[starts[n]..starts[n + 1]]` holds the keys of length `n`.
+struct LengthBuckets {
+    entries: Box<[(&'static str, usize)]>,
+    starts: Box<[usize]>,
+}
+impl LengthBuckets {
+    fn new(keys: impl Iterator<Item = &'static str>) -> Self {
+        let mut entries: Vec<(&'static str, usize)> =
+            keys.enumerate().map(|(index, key)| (key, index)).collect();
+        // Stable, so equal-length keys keep insertion order.
+        entries.sort_by_key(|(key, _)| key.len());
+        let longest = entries.last().map_or(0, |(key, _)| key.len());
+        let mut starts = Vec::with_capacity(longest + 2);
+        let mut position = 0;
+        for length in 0..=longest + 1 {
+            while entries
+                .get(position)
+                .is_some_and(|(key, _)| key.len() < length)
+            {
+                position += 1;
+            }
+            starts.push(position);
+        }
+        Self {
+            entries: entries.into_boxed_slice(),
+            starts: starts.into_boxed_slice(),
+        }
+    }
+    fn get(&self, key: &str) -> Option<usize> {
+        let start = *self.starts.get(key.len())?;
+        let end = *self.starts.get(key.len() + 1)?;
+        self.entries
+            .get(start..end)?
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, index)| *index)
+    }
 }
 static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
     let model = &*DEFAULT_SOURCE_MODEL;
-    let mut classes: Vec<Vec<(&'static str, usize)>> = Vec::new();
-    let mut structs: Vec<Vec<(&'static str, usize)>> = Vec::new();
-    for (i, value) in model.classes.iter().enumerate() {
-        let path = value.path.as_str();
-        if classes.len() <= path.len() {
-            classes.resize_with(path.len() + 1, Vec::new);
-        }
-        classes[path.len()].push((path, i));
-    }
-    for (i, value) in model.structs.iter().enumerate() {
-        let path = value.path.as_str();
-        if structs.len() <= path.len() {
-            structs.resize_with(path.len() + 1, Vec::new);
-        }
-        structs[path.len()].push((path, i));
-    }
-    let mut validated_layouts = Vec::with_capacity(model.native_layouts.len());
-    let mut compiled_layouts: Vec<Vec<(&'static str, CompiledLayout)>> = Vec::new();
-    for (name, layout) in &model.native_layouts {
-        if let Ok(compiled) = CompiledLayout::compile(layout) {
-            validated_layouts.push(std::ptr::from_ref(layout).addr());
-            let key = name.as_str();
-            if compiled_layouts.len() <= key.len() {
-                compiled_layouts.resize_with(key.len() + 1, Vec::new);
-            }
-            compiled_layouts[key.len()].push((key, compiled));
-        }
-    }
-    validated_layouts.sort_unstable();
+    let layouts: Box<[EmbeddedLayout]> = model
+        .native_layouts
+        .values()
+        .map(|layout| EmbeddedLayout {
+            layout,
+            compiled: OnceLock::new(),
+        })
+        .collect();
+    let mut layout_addresses: Box<[(usize, usize)]> = layouts
+        .iter()
+        .enumerate()
+        .map(|(i, embedded)| (std::ptr::from_ref(embedded.layout).addr(), i))
+        .collect();
+    layout_addresses.sort_unstable();
     BuiltinSchemaIndex {
-        longest_class: classes.len().saturating_sub(1),
-        longest_struct: structs.len().saturating_sub(1),
-        classes,
-        structs,
-        validated_layouts: validated_layouts.into_boxed_slice(),
-        longest_compiled_layout: compiled_layouts.len().saturating_sub(1),
-        compiled_layouts,
+        classes: LengthBuckets::new(model.classes.iter().map(|value| value.path.as_str())),
+        structs: LengthBuckets::new(model.structs.iter().map(|value| value.path.as_str())),
+        layout_names: LengthBuckets::new(model.native_layouts.keys().map(String::as_str)),
+        layouts,
+        layout_addresses,
     }
 });
 impl BuiltinSchemaIndex {
-    fn lookup(entries: &[Vec<(&str, usize)>], path: &str) -> Option<usize> {
-        entries
-            .get(path.len())?
-            .iter()
-            .find(|(key, _)| *key == path)
-            .map(|(_, index)| *index)
-    }
     fn class(&self, path: &str) -> Option<usize> {
-        if path.len() > self.longest_class {
-            None
-        } else {
-            Self::lookup(&self.classes, path)
-        }
+        self.classes.get(path)
     }
     fn structure(&self, path: &str) -> Option<usize> {
-        if path.len() > self.longest_struct {
-            None
-        } else {
-            Self::lookup(&self.structs, path)
-        }
+        self.structs.get(path)
     }
     fn compiled_layout(&self, cpp_name: &str) -> Option<&CompiledLayout> {
-        if cpp_name.len() > self.longest_compiled_layout {
-            return None;
-        }
-        self.compiled_layouts
-            .get(cpp_name.len())?
-            .iter()
-            .find(|(key, _)| *key == cpp_name)
-            .map(|(_, compiled)| compiled)
+        self.layouts
+            .get(self.layout_names.get(cpp_name)?)?
+            .compiled()
+    }
+    fn is_validated_layout(&self, layout: &NativeLayout) -> bool {
+        let address = std::ptr::from_ref(layout).addr();
+        self.layout_addresses
+            .binary_search_by_key(&address, |(address, _)| *address)
+            .ok()
+            .and_then(|position| self.layout_addresses.get(position))
+            .and_then(|(_, index)| self.layouts.get(*index))
+            .is_some_and(|embedded| embedded.compiled().is_some())
     }
 }
 fn builtin_schema_index(model: &SourceModel) -> Option<&'static BuiltinSchemaIndex> {
@@ -238,7 +267,8 @@ pub(crate) fn is_embedded_schema_provider(schemas: &dyn SchemaProvider) -> bool 
         .is_some_and(|builtin| std::ptr::addr_eq(schemas, builtin as &dyn SchemaProvider))
 }
 
-/// Returns the pre-validated, pre-sized compiled layout for an embedded model entry.
+/// Returns the pre-validated, pre-sized compiled layout for an embedded model entry, compiling
+/// it on first use.
 #[inline]
 pub(crate) fn embedded_compiled_layout(cpp_name: &str) -> Option<&'static CompiledLayout> {
     BUILTIN_SCHEMA_INDEX.compiled_layout(cpp_name)
@@ -248,11 +278,7 @@ pub(crate) fn embedded_compiled_layout(cpp_name: &str) -> Option<&'static Compil
 /// validation [`crate::native::decode_native`] performs. The embedded model is immutable, so
 /// identity proves the layout is unchanged since it was validated.
 pub(crate) fn is_validated_embedded_layout(layout: &NativeLayout) -> bool {
-    Lazy::get(&DEFAULT_SOURCE_MODEL).is_some()
-        && BUILTIN_SCHEMA_INDEX
-            .validated_layouts
-            .binary_search(&std::ptr::from_ref(layout).addr())
-            .is_ok()
+    Lazy::get(&DEFAULT_SOURCE_MODEL).is_some() && BUILTIN_SCHEMA_INDEX.is_validated_layout(layout)
 }
 
 /// Source-derived UE 5.8 property-bag fragments whose framing differs from the baseline.
@@ -263,7 +289,7 @@ pub(crate) fn is_validated_embedded_layout(layout: &NativeLayout) -> bool {
 )]
 pub fn embedded_property_bag_ue58_model() -> &'static SourceModel {
     static MODEL: Lazy<SourceModel> = Lazy::new(|| {
-        serde_json::from_str(include_str!("../source-models/ue58-property-bags.json"))
+        embedded::decode(embedded::UE58_PROPERTY_BAGS)
             .expect("embedded UE 5.8 property-bag model must be valid")
     });
     &MODEL
@@ -592,6 +618,144 @@ mod schema_index_tests {
     }
 
     #[test]
+    fn length_buckets_return_the_first_matching_index() {
+        let keys = ["bb", "a", "bb", "", "ccc", "a", "dd"];
+        let buckets = LengthBuckets::new(keys.into_iter());
+        for key in keys {
+            assert_eq!(buckets.get(key), keys.iter().position(|k| *k == key));
+        }
+        for missing in ["b", "ab", "cccc", "x".repeat(10_000).as_str()] {
+            assert_eq!(buckets.get(missing), None);
+        }
+        let empty = LengthBuckets::new(std::iter::empty());
+        assert_eq!(empty.get(""), None);
+        assert_eq!(empty.get("a"), None);
+    }
+
+    #[test]
+    fn indexed_builtin_ancestry_matches_a_linear_scan() {
+        let model = embedded_source_model();
+        // A clone is not the embedded model, so it answers every query by scanning vectors.
+        let scanned = model.clone();
+        assert!(builtin_schema_index(&scanned).is_none());
+        let mut paths: Vec<&str> = model.classes.iter().map(|c| c.path.as_str()).collect();
+        paths.extend(model.structs.iter().map(|s| s.path.as_str()));
+        paths.extend(["", "/Script/Fixture.Unknown", "/Script/CoreUObject.Object"]);
+        for path in &paths {
+            assert_eq!(
+                model.find_class_str(path).map(|c| &c.path),
+                scanned.find_class_str(path).map(|c| &c.path)
+            );
+            for base in &paths {
+                assert_eq!(
+                    model.class_is_a_str(path, base),
+                    scanned.class_is_a_str(path, base),
+                    "{path} is-a {base}"
+                );
+                assert_eq!(
+                    model.class_is_a(&ObjectPath::new(*path), base),
+                    scanned.class_is_a(&ObjectPath::new(*path), base),
+                    "{path} is-a {base}"
+                );
+            }
+        }
+    }
+
+    fn same_compiled(left: &CompiledLayout, right: &CompiledLayout) -> bool {
+        match (left, right) {
+            (CompiledLayout::String, CompiledLayout::String)
+            | (CompiledLayout::Name, CompiledLayout::Name)
+            | (CompiledLayout::Int64, CompiledLayout::Int64)
+            | (CompiledLayout::Int32, CompiledLayout::Int32)
+            | (CompiledLayout::Float, CompiledLayout::Float)
+            | (CompiledLayout::Double, CompiledLayout::Double)
+            | (CompiledLayout::Bool, CompiledLayout::Bool)
+            | (CompiledLayout::UInt8, CompiledLayout::UInt8) => true,
+            (CompiledLayout::Padding { bytes: a }, CompiledLayout::Padding { bytes: b }) => a == b,
+            (
+                CompiledLayout::Record {
+                    fields: a,
+                    non_padding_count: a_count,
+                },
+                CompiledLayout::Record {
+                    fields: b,
+                    non_padding_count: b_count,
+                },
+            ) => {
+                a_count == b_count
+                    && a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|(a, b)| {
+                        std::ptr::eq(a.name, b.name) && same_compiled(&a.layout, &b.layout)
+                    })
+            }
+            (
+                CompiledLayout::Array {
+                    element: a,
+                    min_element_size: a_size,
+                },
+                CompiledLayout::Array {
+                    element: b,
+                    min_element_size: b_size,
+                },
+            ) => a_size == b_size && same_compiled(a, b),
+            (
+                CompiledLayout::SizedArray {
+                    stride: a_stride,
+                    element: a,
+                    min_element_size: a_size,
+                },
+                CompiledLayout::SizedArray {
+                    stride: b_stride,
+                    element: b,
+                    min_element_size: b_size,
+                },
+            ) => a_stride == b_stride && a_size == b_size && same_compiled(a, b),
+            (
+                CompiledLayout::Map {
+                    key: a_key,
+                    value: a_value,
+                    min_entry_size: a_size,
+                },
+                CompiledLayout::Map {
+                    key: b_key,
+                    value: b_value,
+                    min_entry_size: b_size,
+                },
+            ) => a_size == b_size && same_compiled(a_key, b_key) && same_compiled(a_value, b_value),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn lazily_compiled_layouts_match_eager_compilation() {
+        let model = embedded_source_model();
+        for (name, layout) in &model.native_layouts {
+            let eager = CompiledLayout::compile(layout).ok();
+            let lazy = embedded_compiled_layout(name);
+            match (&eager, lazy) {
+                (Some(eager), Some(lazy)) => assert!(same_compiled(eager, lazy), "{name}"),
+                (None, None) => {}
+                _ => panic!("{name}: lazy and eager compilation disagree"),
+            }
+            assert_eq!(
+                is_validated_embedded_layout(layout),
+                eager.is_some(),
+                "{name}"
+            );
+            // Same contents at another address are not the embedded layout.
+            assert!(!is_validated_embedded_layout(&layout.clone()), "{name}");
+            // A second lookup returns the cached compilation.
+            assert_eq!(
+                lazy.map(std::ptr::from_ref),
+                embedded_compiled_layout(name).map(std::ptr::from_ref)
+            );
+        }
+        for name in ["", "/Script/CoreUObject.Unknown", &"x".repeat(1_000_000)] {
+            assert!(embedded_compiled_layout(name).is_none());
+        }
+    }
+
+    #[test]
     fn custom_models_keep_vector_order_duplicates_and_mutation_behavior() {
         let mut model = embedded_source_model().clone();
         assert!(builtin_schema_index(&model).is_none());
@@ -621,6 +785,33 @@ mod schema_index_tests {
         assert_eq!(
             model.find_struct(&path).unwrap().cpp_name,
             "ChangedStructAfterLookup"
+        );
+    }
+}
+
+#[cfg(test)]
+mod cold_init_probe {
+    use super::*;
+
+    /// Cold-start cost of the embedded model, its first class lookup and its first compiled
+    /// layout. Run alone in a fresh process:
+    /// `cargo test --release -p uasset-parser --lib cold_init_probe -- --ignored --exact`.
+    #[test]
+    #[ignore = "timing probe; run alone in a fresh process"]
+    fn cold_init_probe() {
+        let start = std::time::Instant::now();
+        let model = embedded_source_model();
+        let model_done = start.elapsed();
+        let class = model.find_class_str("/Script/Engine.Actor");
+        let class_done = start.elapsed();
+        let layout = embedded_compiled_layout("/Script/CoreUObject.Box");
+        let layout_done = start.elapsed();
+        assert!(class.is_some() && layout.is_some());
+        println!(
+            "COLD_INIT model_us={} class_us={} layout_us={}",
+            model_done.as_nanos() / 1000,
+            class_done.as_nanos() / 1000,
+            layout_done.as_nanos() / 1000
         );
     }
 }

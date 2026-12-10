@@ -3,6 +3,7 @@ export * from "./report.js";
 export * from "./query.js";
 export * from "./texture.js";
 export * from "./cooked-texture.js";
+export * from "./cooked-texture-audit.js";
 export * from "./live.js";
 
 export * from "./investigation.js";

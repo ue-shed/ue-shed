@@ -4,6 +4,7 @@ import { observeCliOperation, readerLayer } from "../cli-operation.js";
 import type { CliCommand } from "../command-model.js";
 
 type AuditTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditTextures" }>;
+type AuditCookedTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditCookedTextures" }>;
 
 export const runAuditTextures = Effect.fn("Cli.workflow.audit_textures")(
 	(command: AuditTexturesCommand) =>
@@ -24,6 +25,24 @@ export const runAuditTextures = Effect.fn("Cli.workflow.audit_textures")(
 						Layer.provideMerge(TextureAuditLive, readerLayer(command.reader))
 					)
 				);
+				return yield* printJson(report);
+			})
+		)
+);
+
+export const runAuditCookedTextures = Effect.fn("Cli.workflow.audit_cooked_textures")(
+	(command: AuditCookedTexturesCommand) =>
+		observeCliOperation(
+			command._tag,
+			Effect.gen(function* () {
+				const { auditCookedTextures, readCookedTexturePolicy } = yield* Effect.promise(
+					() => import("@ue-shed/asset-audits")
+				);
+				const policy = yield* readCookedTexturePolicy(command.policyFile);
+				const report = yield* auditCookedTextures({
+					projectRoot: command.projectRoot,
+					policy
+				}).pipe(Effect.provide(readerLayer(command.reader)));
 				return yield* printJson(report);
 			})
 		)

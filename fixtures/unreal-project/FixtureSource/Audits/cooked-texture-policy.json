@@ -1,0 +1,31 @@
+{
+	"schemaVersion": 1,
+	"name": "Fixture cooked texture policy",
+	"exclude": ["/Game/Fixture/Audits/Sprites/"],
+	"rules": [
+		{
+			"id": "world-total-bytes",
+			"kind": "cooked_bytes_maximum",
+			"measure": "total",
+			"maximumBytes": 262144,
+			"match": { "textureGroups": ["TEXTUREGROUP_World"] },
+			"severity": "warning"
+		},
+		{
+			"id": "ui-resident-bytes",
+			"kind": "cooked_bytes_maximum",
+			"measure": "resident",
+			"maximumBytes": 1048576,
+			"match": { "textureGroups": ["TEXTUREGROUP_UI"] },
+			"severity": "error"
+		},
+		{
+			"id": "cooked-block-formats",
+			"kind": "pixel_format_allowed",
+			"pixelFormats": ["PF_DXT1", "PF_DXT5", "PF_BC4", "PF_BC5", "PF_BC6H", "PF_BC7"],
+			"match": { "pathPrefixes": ["/Game/Fixture/Audits/Cooked/"] },
+			"severity": "warning"
+		},
+		{ "id": "uncompressed-fallback", "kind": "uncompressed_fallback", "severity": "error" }
+	]
+}

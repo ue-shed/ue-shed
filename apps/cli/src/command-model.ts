@@ -219,6 +219,7 @@ export const CliCommand = Schema.TaggedUnion({
 		evidenceLimit: Schema.optionalKey(PositiveInt)
 	},
 	AuditTextures: { ...Project, ruleFile: Schema.String, ...Reader },
+	AuditCookedTextures: { ...Project, policyFile: Schema.String, ...Reader },
 	AuthoringTables: { ...Project, ...Reader },
 	AuthoringRelationships: { ...Project, ...Reader },
 	AuthoringJoin: {

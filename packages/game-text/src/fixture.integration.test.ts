@@ -21,8 +21,8 @@ describe.skipIf(!executable)("game text fixture corpus", () => {
 			// animation carry none). This scan does not fold Widget Blueprints' compiled copies, so they
 			// count as extra occurrences; reconciliation merges compiled units into native pin identities
 			// without removing occurrences. Update these totals whenever a fixture package changes.
-			discoveredPackages: 115,
-			inspectedPackages: 115,
+			discoveredPackages: 145,
+			inspectedPackages: 145,
 			partialPackages: 1,
 			failedPackages: 0,
 			textUnits: 147,

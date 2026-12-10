@@ -83,4 +83,36 @@ describe.skipIf(!executable)("cooked texture estimate against Unreal", () => {
 		},
 		60_000
 	);
+
+	it.each(["5.7", "5.8"])(
+		"streams exactly the mip bytes a Unreal %s Windows cook writes to .ubulk",
+		async (engine) => {
+			// SAFETY: the committed cook evidence lists each texture with its .ubulk size.
+			const cooked = JSON.parse(
+				await readFile(join(expected, `cooked-bulk.ue${engine}.json`), "utf8")
+			) as { textures: readonly { objectPath: string; streamedBytes: number }[] };
+			const settings = {
+				schemaVersion: 1 as const,
+				textureLodGroups: unrealBaseTextureLodGroups
+			};
+			const actual: Record<string, number> = {};
+			const wanted: Record<string, number> = {};
+			for (const texture of cooked.textures) {
+				const inspection = await runtime.runPromise(
+					readSavedAsset({ assetPath: packageFile(fixtureRoot, texture.objectPath) })
+				);
+				const estimate = estimateCookedTexture(
+					textureCookFactsFromInspection(inspection)[0]!,
+					settings
+				);
+				if (estimate.status !== "estimated") continue;
+				actual[texture.objectPath] =
+					estimate.streaming.status === "streamed" ? estimate.streaming.streamedBytes : 0;
+				wanted[texture.objectPath] = texture.streamedBytes;
+			}
+			expect(Object.keys(actual)).toHaveLength(cooked.textures.length - 1);
+			expect(actual).toEqual(wanted);
+		},
+		60_000
+	);
 });

@@ -39,6 +39,11 @@ every mip) and `paper-sprites.json` (sprite rectangles after `PostLoad`) to
 engines is in `FixtureExpected/texture-audit`. `pnpm test:uasset-engine-matrix` regenerates them on
 each engine and compares the evidence and the offline estimate.
 
+`cooked-bulk.ue<version>.json` records the `.ubulk` size of every audit texture after a real
+Windows cook (`-run=cook -targetplatform=Windows -COOKDIR=<project>/Content/Fixture/Audits`, with
+`-SkipZenStore` on 5.8 so it writes loose files): the mip bytes that stream. The matrix does not
+run this cook because it compiles shaders first; rerun it by hand when the fixture textures change.
+
 ## Localization target
 
 `FixtureGame` has native `en` and foreign `de`/`fr`. It gathers only

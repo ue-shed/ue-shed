@@ -1,6 +1,5 @@
 ---
 "@ue-shed/unreal-assets": minor
-"@ue-shed/cli": minor
 ---
 
 Two offline queries answer what a saved package does not say by itself.

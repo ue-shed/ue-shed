@@ -248,6 +248,46 @@ function sourceAlphaMinimum(source: readonly SavedProperty[]): number | undefine
 
 type SavedAsset = SavedAssetInspection["assets"][number];
 
+/**
+ * Every tagged property `textureCookFacts` reads, by name at any depth, so a reader can leave the
+ * rest out. Add a name here when the facts read a new one.
+ */
+export const TEXTURE_COOK_PROPERTIES: readonly string[] = [
+	...ADJUSTMENT_DEFAULTS.map(([name]) => name),
+	"Source",
+	"SizeX",
+	"SizeY",
+	"Format",
+	"NumSlices",
+	"NumLayers",
+	"NumMips",
+	"Blocks",
+	"bLongLatCubemap",
+	"LayerColorInfo_LockProtected",
+	"ColorMin",
+	"ColorMax",
+	"VirtualTextureStreaming",
+	"LayerFormatSettings",
+	"Downscale",
+	"CompositeTexture",
+	"NumCinematicMipLevels",
+	"CompressionSettings",
+	"CompressionNoAlpha",
+	"CompressionForceAlpha",
+	"CompressionNone",
+	"SRGB",
+	"LODGroup",
+	"LODBias",
+	"MaxTextureSize",
+	"MipGenSettings",
+	"NeverStream",
+	"PowerOfTwoMode",
+	"ResizeDuringBuildX",
+	"ResizeDuringBuildY",
+	"Availability",
+	"bChromaKeyTexture"
+];
+
 /** Reads cook facts from one decoded `Texture2D` export, or `undefined` without editor data. */
 export function textureCookFacts(asset: SavedAsset): TextureCookFacts | undefined {
 	if (asset.kind !== "UObject" || asset.class_path !== "/Script/Engine.Texture2D") {

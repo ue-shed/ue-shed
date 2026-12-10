@@ -5548,6 +5548,20 @@
 											"maxItems": 64
 										}
 									]
+								},
+								"properties": {
+									"type": "array",
+									"items": {
+										"$ref": "#/$defs/UAssetIoNonEmptyString"
+									},
+									"allOf": [
+										{
+											"minItems": 1
+										},
+										{
+											"maxItems": 256
+										}
+									]
 								}
 							},
 							"required": ["projectRoot", "kind", "classes"],

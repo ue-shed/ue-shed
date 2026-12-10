@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { AssetReader } from "@ue-shed/unreal-assets";
 import { Effect, Schema } from "effect";
 import {
+	TEXTURE_COOK_PROPERTIES,
 	TextureLodGroupSettings,
 	estimateCookedTexture,
 	multipleOfFourPadding,
@@ -327,7 +328,11 @@ export const auditCookedTextures = Effect.fn("AssetAudits.auditCookedTextures")(
 	}): Effect.fn.Return<CookedTextureAuditReport, TextureAuditScanError, AssetReader> {
 		const found: TextureCookFacts[] = [];
 		const scan = yield* foldProjectAssets(
-			{ classes: ["/Script/Engine.Texture2D"], projectRoot: options.projectRoot },
+			{
+				classes: ["/Script/Engine.Texture2D"],
+				projectRoot: options.projectRoot,
+				properties: TEXTURE_COOK_PROPERTIES
+			},
 			found,
 			(textures, inspection) => {
 				textures.push(...textureCookFactsFromInspection(inspection));

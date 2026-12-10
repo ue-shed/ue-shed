@@ -1,8 +1,25 @@
 import type { AssetReader, SavedAssetInspection, SavedProperty } from "@ue-shed/unreal-assets";
 import { Effect } from "effect";
-import { foldProjectAssets } from "./saved-assets.js";
+import { foldProjectAssets, packageFiles } from "./saved-assets.js";
 import type { ScanDiagnostic } from "./schema.js";
 import type { TextureAuditScanError } from "./texture.js";
+
+const PAPER_SPRITE_CLASS = "/Script/Paper2D.PaperSprite";
+const TEXTURE2D_CLASS = "/Script/Engine.Texture2D";
+/** The tagged properties `paperSpriteFacts` reads; its vectors are native structs. */
+export const PAPER_SPRITE_PROPERTIES: readonly string[] = [
+	"SourceTexture",
+	"SourceTextureDimension",
+	"SourceUV",
+	"SourceDimension"
+];
+/** The tagged properties `textureImportedSize` reads, by name at any depth. */
+export const TEXTURE_IMPORTED_SIZE_PROPERTIES: readonly string[] = [
+	"Source",
+	"Blocks",
+	"SizeX",
+	"SizeY"
+];
 
 // Paper2D's load-time sprite rescale (PaperSprite.cpp PostLoad, NeedRescaleSpriteData and
 // RescaleSpriteData; identical in Unreal 5.7 and 5.8) predicted from saved packages.
@@ -65,7 +82,7 @@ type SavedAsset = SavedAssetInspection["assets"][number];
 
 /** Reads the rectangle facts of one decoded `PaperSprite` export. */
 export function paperSpriteFacts(asset: SavedAsset): PaperSpriteFacts | undefined {
-	if (asset.kind !== "UObject" || asset.class_path !== "/Script/Paper2D.PaperSprite") {
+	if (asset.kind !== "UObject" || asset.class_path !== PAPER_SPRITE_CLASS) {
 		return undefined;
 	}
 	const texture = find(asset.properties, "SourceTexture");
@@ -84,7 +101,7 @@ export function paperSpriteFacts(asset: SavedAsset): PaperSpriteFacts | undefine
  * source's logical size (Texture2D.cpp). UDIM sources are left out.
  */
 export function textureImportedSize(asset: SavedAsset): Vector2 | undefined {
-	if (asset.kind !== "UObject" || asset.class_path !== "/Script/Engine.Texture2D") {
+	if (asset.kind !== "UObject" || asset.class_path !== TEXTURE2D_CLASS) {
 		return undefined;
 	}
 	const source = find(asset.properties, "Source");
@@ -161,10 +178,18 @@ export interface PaperSpriteAuditReport {
 	readonly diagnostics: readonly ScanDiagnostic[];
 }
 
-/** What the sprite audit keeps while packages stream: texture sizes by lower-cased path. */
-interface SpriteScan {
-	readonly textures: Map<string, Vector2>;
-	readonly sprites: PaperSpriteFacts[];
+/** `/Game/A/T_Rock` from an object path such as `/Game/A/T_Rock.T_Rock`. */
+const packageName = (objectPath: string) => objectPath.split(".", 1)[0]!;
+
+/** Diagnostics of both passes, each package's once. */
+function mergeDiagnostics(
+	first: readonly ScanDiagnostic[],
+	second: readonly ScanDiagnostic[]
+): readonly ScanDiagnostic[] {
+	const key = (diagnostic: ScanDiagnostic) =>
+		`${diagnostic.filePath}\0${diagnostic.code}\0${diagnostic.message}`;
+	const seen = new Set(first.map(key));
+	return [...first, ...second.filter((diagnostic) => !seen.has(key(diagnostic)))];
 }
 
 /** Checks every saved Paper2D sprite against the current size of its source texture. */
@@ -172,26 +197,52 @@ export const auditPaperSprites = Effect.fn("AssetAudits.auditPaperSprites")(func
 	readonly projectRoot: string;
 	readonly resizeSpriteData: boolean;
 }): Effect.fn.Return<PaperSpriteAuditReport, TextureAuditScanError, AssetReader> {
-	// Sprites wait for every texture size; only their facts and the sizes are kept. Unreal names
-	// ignore case, so a sprite may reference `/Game/A/t_rock` saved as `T_Rock`.
-	const found: SpriteScan = { textures: new Map(), sprites: [] };
-	const scan = yield* foldProjectAssets(
+	// Sprites first, then only the textures they name: a project holds far more textures than
+	// its sprites use. Only the sprites' facts and the texture sizes are kept.
+	const spriteScan = yield* foldProjectAssets(
 		{
-			classes: ["/Script/Paper2D.PaperSprite", "/Script/Engine.Texture2D"],
-			projectRoot: options.projectRoot
+			classes: [PAPER_SPRITE_CLASS],
+			projectRoot: options.projectRoot,
+			properties: PAPER_SPRITE_PROPERTIES
 		},
-		found,
-		(state, inspection) => {
+		new Array<PaperSpriteFacts>(),
+		(sprites, inspection) => {
 			for (const asset of inspection.assets) {
-				const size = textureImportedSize(asset);
-				if (size && asset.kind === "UObject")
-					state.textures.set(asset.object_path.toLowerCase(), size);
 				const facts = paperSpriteFacts(asset);
-				if (facts) state.sprites.push(facts);
+				if (facts) sprites.push(facts);
 			}
 		}
 	);
-	const { textures, sprites } = scan.state;
+	const sprites = spriteScan.state;
+	const files = yield* packageFiles(
+		options.projectRoot,
+		sprites.flatMap((sprite) =>
+			sprite.sourceTexture ? [packageName(sprite.sourceTexture)] : []
+		)
+	);
+	// Texture sizes by lower-cased object path: Unreal names ignore case, so a sprite may
+	// reference `/Game/A/t_rock` saved as `T_Rock`.
+	const textureScan =
+		files.length === 0
+			? { state: new Map<string, Vector2>(), diagnostics: [] }
+			: yield* foldProjectAssets(
+					{
+						classes: [TEXTURE2D_CLASS],
+						projectRoot: options.projectRoot,
+						paths: files,
+						properties: TEXTURE_IMPORTED_SIZE_PROPERTIES
+					},
+					new Map<string, Vector2>(),
+					(textures, inspection) => {
+						for (const asset of inspection.assets) {
+							const size = textureImportedSize(asset);
+							if (size && asset.kind === "UObject")
+								textures.set(asset.object_path.toLowerCase(), size);
+						}
+					}
+				);
+	const textures = textureScan.state;
+	const diagnostics = mergeDiagnostics(spriteScan.diagnostics, textureScan.diagnostics);
 	const checks = sprites
 		.map((sprite) =>
 			checkPaperSprite(
@@ -204,10 +255,10 @@ export const auditPaperSprites = Effect.fn("AssetAudits.auditPaperSprites")(func
 		.sort((left, right) => left.objectPath.localeCompare(right.objectPath));
 	return {
 		schemaVersion: 1,
-		status: scan.diagnostics.length > 0 ? "partial" : "complete",
+		status: diagnostics.length > 0 ? "partial" : "complete",
 		resizeSpriteData: options.resizeSpriteData,
-		coverage: { sprites: sprites.length, failedPackages: scan.diagnostics.length },
+		coverage: { sprites: sprites.length, failedPackages: diagnostics.length },
 		sprites: checks,
-		diagnostics: scan.diagnostics
+		diagnostics
 	};
 });

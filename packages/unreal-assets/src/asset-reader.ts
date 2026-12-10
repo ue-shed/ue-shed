@@ -388,6 +388,11 @@ export interface SavedAssetExtractionOptions {
 export interface SavedAssetClassExtractionOptions extends SavedAssetExtractionOptions {
 	/** Full class paths such as `/Script/Engine.Texture2D`, or bare class names; 1 to 64. */
 	readonly classes: readonly string[];
+	/**
+	 * The tagged properties to keep, 1 to 256 names matched at any depth: list a struct and the
+	 * fields read in it. Every property is kept when absent.
+	 */
+	readonly properties?: readonly string[];
 }
 
 /**
@@ -867,6 +872,9 @@ function makeAssetReader(
 					extraction: options,
 					projection: "assets",
 					classes: options.classes,
+					...(options.properties === undefined
+						? undefined
+						: { properties: options.properties }),
 					scanStore,
 					decode: (result) =>
 						result.kind === "extract_assets" ? result.event : undefined

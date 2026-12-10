@@ -12,8 +12,8 @@ use uasset_inspection::blueprint_text::reconcile_blueprint_text;
 use uasset_inspection::gather_coverage::{DecodedTextKeys, GatherCoverage, gather_table};
 use uasset_inspection::package_header::LeadingHeader;
 use uasset_inspection::projection::{
-    TextAssetProjection, TextureRecord, project_text_asset, project_texture_asset,
-    text_feature_version_gap,
+    NamedPropertyFilter, TextAssetProjection, TextureRecord, project_text_asset,
+    project_texture_asset, text_feature_version_gap,
 };
 use uasset_inspection::saved_world::{
     SavedWorldPackageFragment, SavedWorldTransform, project_saved_world_package,
@@ -595,6 +595,16 @@ fn default_projection_workers() -> usize {
     std::thread::available_parallelism().map_or(4, |cores| cores.get().clamp(4, 12))
 }
 
+/// Workers for `kind`. Selected-export reads hold at most a header and a few exports each, and
+/// wait on opening and reading files far more than they decode, so they run more workers than
+/// cores: 24 measured 20% faster than 12 over 37,000 texture packages on 32 cores.
+fn projection_workers(kind: ProjectionKind) -> usize {
+    if !kind.reads_selected_exports() {
+        return default_projection_workers();
+    }
+    std::thread::available_parallelism().map_or(12, |cores| (cores.get() * 2).clamp(12, 24))
+}
+
 #[derive(Clone, Copy)]
 enum ProjectionKind {
     Text,
@@ -797,7 +807,23 @@ fn projection(
     let worker_count = request
         .limits
         .concurrency
-        .map_or_else(default_projection_workers, |count| count.max(1) as usize);
+        .map_or_else(|| projection_workers(kind), |count| count.max(1) as usize);
+    let property_filter = match &request.operation {
+        Operation::ExtractAssets {
+            properties: Some(properties),
+            ..
+        } => Some(NamedPropertyFilter::new(properties.iter().cloned())),
+        _ => None,
+    };
+    let filters = match &request.operation {
+        Operation::ExtractAssets { classes, .. } => ScanFilters {
+            class_name_suffixes: None,
+            class_prefixes: None,
+            classes: Some(classes.clone()),
+            names: None,
+        },
+        _ => projection_filters(kind, selection.paths.is_none()),
+    };
     let (roots, paths) = if from_plan_file
         && let Some(planned_paths) = &selection.paths
         && planned_paths.iter().all(|rel| {
@@ -817,6 +843,19 @@ fn projection(
         )?;
         let roots = resolved.clone();
         (roots, resolved)
+    } else if selection.paths.is_none()
+        && staging.is_none()
+        && let Some(paths) = super::indexed_selection::indexed_candidates(
+            &selection.project_root,
+            &filters,
+            cancellation,
+        )?
+    {
+        // A Project Index already in the cache names the packages a header scan would find.
+        (
+            vec![Path::new(&selection.project_root).join("Content")],
+            paths,
+        )
     } else {
         let roots = if emit.is_some() {
             resolve_roots_with_concurrency(selection, cancellation, worker_count)?
@@ -832,15 +871,6 @@ fn projection(
     let mut stager = staging.map(PackageTextStager::new).transpose()?;
     checkpoint(cancellation, "discovery")?;
     enforce_maximum_assets(request, paths.len())?;
-    let filters = match &request.operation {
-        Operation::ExtractAssets { classes, .. } => ScanFilters {
-            class_name_suffixes: None,
-            class_prefixes: None,
-            classes: Some(classes.clone()),
-            names: None,
-        },
-        _ => projection_filters(kind, selection.paths.is_none()),
-    };
     memory_probe.configure(&paths, || {
         let path_storage = |paths: &[PathBuf]| paths.iter().map(|p| p.capacity()).sum::<usize>();
         [
@@ -887,7 +917,13 @@ fn projection(
             if let Some(groups) = &staging_groups {
                 groups.verify(&paths[index])?;
             }
-            let result = project_one_path(&paths[index], kind, &filters, cancellation)?;
+            let result = project_one_path(
+                &paths[index],
+                kind,
+                &filters,
+                property_filter.as_ref(),
+                cancellation,
+            )?;
             if let Some(groups) = &staging_groups {
                 groups.verify(&paths[index])?;
             }
@@ -1881,10 +1917,11 @@ fn project_one_path(
     path: &Path,
     kind: ProjectionKind,
     filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
     cancellation: &CancellationToken,
 ) -> Result<ProjectionWorkResult, Failure> {
     if kind.reads_selected_exports() {
-        return project_selected_exports(path, kind, filters, cancellation);
+        return project_selected_exports(path, kind, filters, property_filter, cancellation);
     }
     let mut measured_package = game_text_index::scan_timings::PackageTimer::new();
     let _span = game_text_index::scan_timings::Span::new("extract.package");
@@ -2011,6 +2048,7 @@ fn project_selected_exports(
     path: &Path,
     kind: ProjectionKind,
     filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
     cancellation: &CancellationToken,
 ) -> Result<ProjectionWorkResult, Failure> {
     let _span = game_text_index::scan_timings::Span::new("extract.package");
@@ -2079,6 +2117,7 @@ fn project_selected_exports(
                     file_len as u64,
                     &package,
                     filters,
+                    property_filter,
                     cancellation,
                 ),
                 _ => project_parsed_package(
@@ -2363,6 +2402,7 @@ fn project_package_assets(
     file_bytes: u64,
     package: &Package,
     filters: &ScanFilters,
+    property_filter: Option<&NamedPropertyFilter>,
     cancellation: &CancellationToken,
 ) -> Result<ProjectionWorkResult, Failure> {
     let select = |export: &Export| selected_export(ProjectionKind::Assets, filters, export);
@@ -2381,6 +2421,7 @@ fn project_package_assets(
                 })
             },
             &select,
+            property_filter.map(|filter| filter as &dyn uasset_parser::asset::PropertyDecodeFilter),
         )
         .map_err(|error| Failure::new(error.code, error.message, error.retry_safe))?;
     Ok(ProjectionWorkResult {

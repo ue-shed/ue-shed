@@ -2331,6 +2331,8 @@ interface ProjectionRequestOptions {
 	readonly projection: "text" | "text_packages" | "texture" | "assets";
 	/** The classes an `assets` projection decodes (uasset-io v1.28). */
 	readonly classes?: readonly string[];
+	/** The tagged properties an `assets` projection keeps, by name; all when absent. */
+	readonly properties?: readonly string[];
 	readonly staging?: ProjectionStaging;
 }
 
@@ -2363,7 +2365,14 @@ function makeProjectionRequest(
 						: { directory: staging.directory, groups: [...staging.groups] }
 				}
 			: operation === "extract_assets"
-				? { kind: operation, ...selection, classes: [...(options.classes ?? [])] }
+				? {
+						kind: operation,
+						...selection,
+						classes: [...(options.classes ?? [])],
+						...(options.properties === undefined
+							? undefined
+							: { properties: [...options.properties] })
+					}
 				: operation === "extract_text"
 					? { kind: operation, ...selection }
 					: operation === "extract_texture"

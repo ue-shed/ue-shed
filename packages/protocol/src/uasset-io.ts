@@ -701,7 +701,11 @@ const PackageHeaderOperation = Schema.Struct({
 const ExtractAssetsOperation = Schema.Struct({
 	...UAssetIoProjectSelection.fields,
 	kind: Schema.Literal("extract_assets"),
-	classes: Schema.Array(NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(64))
+	classes: Schema.Array(NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+	/** Tagged properties to keep, by name at any depth; every property when absent. */
+	properties: Schema.optionalKey(
+		Schema.Array(NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(256))
+	)
 });
 const GameTextIndexOperation = Schema.Struct({
 	kind: Schema.Literal("game_text_index"),

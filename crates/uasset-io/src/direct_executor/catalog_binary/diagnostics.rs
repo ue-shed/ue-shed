@@ -6,6 +6,7 @@
 //! - `shortest_dependency_paths`: BFS shortest (or `--all --slack N`) paths for `why`
 //! - `packages_under_prefixes`: offline cook-root package selection
 //! - `class_suffix_packages`: Blueprint / class-suffix package enumeration for `subclasses`
+//! - `exact_class_candidates`: packages a class-filtered extraction reads, instead of a scan
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -1290,6 +1291,74 @@ impl BinaryCatalog {
             snapshot.load_chunks(row_ids.iter().copied())?;
             for row_id in row_ids {
                 paths.insert(snapshot.path(row_id)?.to_owned());
+            }
+        }
+        self.release_rows();
+        Ok(paths.into_iter().collect())
+    }
+
+    /// The committed packages a header scan filtered to exactly `classes` would read, in path
+    /// order: those with an export of one of them, and those whose classes the index cannot rule
+    /// out, because their header failed or was not read, or their class list reached
+    /// [`PROJECT_INDEX_MAX_CLASSES`] and may have been cut short.
+    pub(crate) fn exact_class_candidates(
+        &self,
+        classes: &[String],
+    ) -> Result<Vec<String>, CatalogError> {
+        self.load()?;
+        let cached = self.committed.borrow();
+        let committed = cached
+            .as_ref()
+            .ok_or_else(|| corrupt("binary Catalog snapshot is not loaded"))?;
+        let hidden = committed.hidden();
+        let mut paths = BTreeSet::new();
+        for segment in [Segment::Base, Segment::Delta] {
+            if segment == Segment::Delta && committed.delta.is_none() {
+                continue;
+            }
+            let snapshot = committed.rows(segment)?;
+            let strings = &snapshot.strings()?.table;
+            let postings = snapshot.postings()?;
+            let mut class_postings = postings
+                .iter()
+                .enumerate()
+                .filter(|(_, posting)| posting.kind == CLASS_POSTINGS)
+                .map(|(index, _)| index)
+                .collect::<Vec<_>>();
+            class_postings.sort_unstable_by_key(|index| (postings[*index].offset, *index));
+            let mut class_counts = vec![0_u32; snapshot.row_count];
+            let mut row_ids = Vec::new();
+            let mut last = LastBlock::default();
+            for index in class_postings {
+                let class = strings.get(postings[index].value as usize);
+                let wanted = classes.iter().any(|value| value == class);
+                for row_id in snapshot.posting_ids_reusing(&mut last, index)? {
+                    class_counts[row_id] += 1;
+                    if wanted {
+                        row_ids.push(row_id);
+                    }
+                }
+            }
+            snapshot.load_all_chunks()?;
+            for (row_id, count) in class_counts.into_iter().enumerate() {
+                let entry = snapshot.entry(row_id)?;
+                if entry.kind == EntryKind::Package
+                    && (entry.failure
+                        || entry.profile.is_none()
+                        || count as usize >= PROJECT_INDEX_MAX_CLASSES)
+                {
+                    row_ids.push(row_id);
+                }
+            }
+            row_ids.sort_unstable();
+            row_ids.dedup();
+            for row_id in row_ids {
+                if segment == Segment::Base && hidden.hides(row_id) {
+                    continue;
+                }
+                if snapshot.entry(row_id)?.kind == EntryKind::Package {
+                    paths.insert(snapshot.path(row_id)?.to_owned());
+                }
             }
         }
         self.release_rows();

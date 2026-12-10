@@ -326,8 +326,12 @@ export yields one `asset_package` result carrying `fileBytes` and an `inspection
 after their header. The worker reads each package's header and then only up to the end of the last
 selected export, so bulk data saved after the exports (texture pixels, for example) is never read.
 Results stream one package at a time in path order, followed by `asset_summary` (`depth: "assets"`).
-Packages that cannot be read or parsed are summary diagnostics. The worker rejects the operation
-below minor 28, and an empty or oversized `classes`, before `accepted`.
+Packages that cannot be read or parsed are summary diagnostics. The optional `properties`, 1 to
+256 names, keeps only the tagged properties with those names, at any depth: a struct's fields are
+matched by their own names, so a caller lists a struct and the fields it reads in it. Other tagged
+properties are read and validated but left out of `assets`. Without it every property is kept.
+The worker rejects the operation below minor 28, and an empty or oversized `classes` or
+`properties`, before `accepted`.
 
 ### Active package input budget
 

@@ -11,8 +11,8 @@ use uasset_parser::Package;
 use uasset_parser::archive::NameRef;
 use uasset_parser::asset::{
     ANIM_SEQUENCE_CLASS, AssetDecodeContext, AssetDecodeSession, AssetErrorKind, DATA_ASSET_CLASS,
-    DecodedAsset, EnumCppForm, PRIMARY_DATA_ASSET_CLASS, SKELETON_CLASS, USERDEFINEDENUM_CLASS,
-    USERDEFINEDSTRUCT_CLASS,
+    DecodedAsset, EnumCppForm, PRIMARY_DATA_ASSET_CLASS, PropertyDecodeFilter, SKELETON_CLASS,
+    USERDEFINEDENUM_CLASS, USERDEFINEDSTRUCT_CLASS,
 };
 use uasset_parser::package::{Export, ObjectPath, PackageErrorKind, PackageIndex};
 use uasset_parser::property::{
@@ -46,20 +46,30 @@ pub fn inspect_package_with_checkpoint(
     checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
     cache: Option<&DecodedExports>,
 ) -> Result<(SavedAssetInspection, bool), InspectionError> {
-    inspect_selected_exports(path, bytes, package, checkpoint, cache, None)
+    inspect_selected_exports(path, bytes, package, checkpoint, cache, None, None)
 }
 
 /// Inspects only the exports `select` accepts, leaving out package metadata, so `bytes` needs to
 /// hold only the header and those exports' serialized ranges. Undecodable selected exports are
-/// reported in `decode_errors` as a full inspection reports them.
+/// reported in `decode_errors` as a full inspection reports them. `property_filter`, when given,
+/// chooses the tagged properties materialized (see [`PropertyDecodeFilter`]).
 pub fn inspect_package_exports_with_checkpoint(
     path: &str,
     bytes: &[u8],
     package: &Package,
     checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
     select: &dyn Fn(&Export) -> bool,
+    property_filter: Option<&dyn PropertyDecodeFilter>,
 ) -> Result<(SavedAssetInspection, bool), InspectionError> {
-    inspect_selected_exports(path, bytes, package, checkpoint, None, Some(select))
+    inspect_selected_exports(
+        path,
+        bytes,
+        package,
+        checkpoint,
+        None,
+        Some(select),
+        property_filter,
+    )
 }
 
 fn inspect_selected_exports(
@@ -69,6 +79,7 @@ fn inspect_selected_exports(
     checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
     cache: Option<&DecodedExports>,
     select: Option<&dyn Fn(&Export) -> bool>,
+    property_filter: Option<&dyn PropertyDecodeFilter>,
 ) -> Result<(SavedAssetInspection, bool), InspectionError> {
     checkpoint("parsing")?;
 
@@ -83,7 +94,7 @@ fn inspect_selected_exports(
     let mut assets = Vec::with_capacity(package.exports.len());
     let mut decode_errors = Vec::new();
     let context = AssetDecodeContext {
-        property_filter: None,
+        property_filter,
         source: bytes,
         package,
         schemas: embedded_source_model(),

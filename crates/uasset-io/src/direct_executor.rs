@@ -22,6 +22,7 @@ mod catalog_memory;
 pub(crate) mod diff;
 mod disk_changes;
 pub(crate) mod index_diagnostics;
+mod indexed_selection;
 mod inspection;
 mod inventory_digest;
 mod project_index;

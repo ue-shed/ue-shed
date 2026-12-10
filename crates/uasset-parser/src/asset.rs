@@ -72,6 +72,16 @@ pub trait PropertyDecodeFilter: Sync {
         true
     }
 
+    /// Whether the filter also judges the records of streams nested in a property: the members
+    /// of a tagged struct, and the elements of arrays, sets and maps.
+    ///
+    /// The default, `true`, applies it at every tagged stream. A filter that returns `false`
+    /// chooses top-level properties only: every property it accepts is decoded whole, so asking
+    /// for `BodyInstance` keeps all of its members without naming each one.
+    fn applies_to_nested_streams(&self) -> bool {
+        true
+    }
+
     /// Whether the caller reads only the `FText` fields of Blueprint graph pins
     /// ([`EdGraphPin::friendly_name`] and [`EdGraphPin::default_text_value`]).
     ///
@@ -269,12 +279,20 @@ pub fn is_blueprint_graph_node_export(context: &AssetDecodeContext<'_>, export: 
     if !is_blueprint_owned_export(package, outer) {
         return false;
     }
-    let memo = &package.decode_memo.graph_nodes;
-    if !memo.borrow().contains_key(&index) {
+    let slots = package.decode_memo.graph_nodes.get_or_init(|| {
+        (0..package.exports.len())
+            .map(|_| once_cell::sync::OnceCell::new())
+            .collect()
+    });
+    let Some(slot) = slots.get(index as usize) else {
+        return false;
+    };
+    if slot.get().is_none() {
+        // Decoded outside `get_or_init`: the outer's own decode may consult the memo.
         let nodes = graph_node_paths(context, outer);
-        memo.borrow_mut().insert(index, nodes);
+        let _ = slot.set(nodes);
     }
-    memo.borrow().get(&index).is_some_and(|nodes| {
+    slot.get().is_some_and(|nodes| {
         nodes
             .as_ref()
             .is_some_and(|nodes| nodes.contains(export.object_path.as_str()))

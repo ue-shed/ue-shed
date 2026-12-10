@@ -8,6 +8,8 @@ import {
 	queryPackageDataTable,
 	queryPackageExports,
 	queryPackages,
+	queryPlacedVolumes,
+	readEffectiveProperties,
 	readPackageInfo,
 	readPackageNames
 } from "./package-query.js";
@@ -20,6 +22,7 @@ const fixtureRoot = resolve(
 const dtScalars = resolve(fixtureRoot, "Authoring/DT_Scalars.uasset");
 const daNative = resolve(fixtureRoot, "ParserNative/DA_Native.uasset");
 const cameraMap = resolve(fixtureRoot, "Cameras/L_CameraLoad.umap");
+const composedMap = resolve(fixtureRoot, "Composed/L_ComposedState.umap");
 
 describe("normalizeMsysUnrealPath", () => {
 	it("restores Unreal virtual paths rewritten by Windows Git Bash / MSYS", () => {
@@ -112,6 +115,49 @@ describe.skipIf(!executable)("native package query primitives", () => {
 			expect(
 				(distinct.properties ?? []).every((entry) => entry.path.startsWith("row:"))
 			).toBe(true);
+		})
+	);
+
+	effectIt.effect("follows archetypes into Blueprint packages and composes placed volumes", () =>
+		Effect.gen(function* () {
+			const effective = yield* readEffectiveProperties(composedMap, {
+				outerPattern: "^ComposedDerived$",
+				namePattern: "^ComposedBox$",
+				fields: ["BoxExtent", "BodyInstance.CollisionProfileName"],
+				reader: executable!
+			});
+			const box = effective.exports[0];
+			expect(box?.chain.map((link) => link.via)).toEqual([
+				"inherited_component_override",
+				"super_class_template"
+			]);
+			expect(box?.chain_end.kind).toBe("native_default");
+			expect(box?.fields).toEqual([
+				expect.objectContaining({ path: "BoxExtent", value: "10,20,30", depth: 1 }),
+				expect.objectContaining({
+					path: "BodyInstance.CollisionProfileName",
+					source: "saved",
+					value: "Trigger",
+					depth: 2
+				})
+			]);
+
+			const volumes = yield* queryPlacedVolumes([composedMap], {
+				classPattern: "^BP_ComposedChild_C$",
+				kinds: ["sphere"],
+				reader: executable!
+			});
+			expect(volumes.errors ?? []).toEqual([]);
+			expect(volumes.total_unresolved).toBe(0);
+			const spheres = volumes.hits[0]?.volumes ?? [];
+			expect(spheres.map((volume) => volume.component).toSorted()).toEqual([
+				"ChildSphere",
+				"ComposedSphere"
+			]);
+			// Radius 99 saved on the placed instance, under actor scale 2 and component scale 2.
+			const overridden = spheres.find((volume) => volume.component === "ComposedSphere");
+			expect(overridden?.extent).toEqual({ unscaled: [99], scaled: [396], source: "saved" });
+			expect(overridden?.attachment).toBe("parent");
 		})
 	);
 });

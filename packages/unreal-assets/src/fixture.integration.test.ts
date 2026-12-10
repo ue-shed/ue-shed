@@ -58,15 +58,14 @@ describe.skipIf(!executable)("batched project scan", () => {
 
 	it("inspects every fixture package in one reader process", async () => {
 		const scan = await runReader(scanSavedProject({ projectRoot: fixture.root }));
-		// 145 = 81 `.uasset` packages (World Partition actors, Blueprints, animations, Level
-		// Sequences, Enhanced Input, native coverage, Game Text) + 3 maps + 10 Game Text problem +
-		// 21 identity packages + 30 cooked-texture and Paper2D audit packages. Levels use the
-		// same classic package container, so enumeration selects them too.
-		expect(scan.summary.scannedAssets).toBe(145);
-		expect(scan.summary.emittedAssets).toBe(145);
+		// 148 = 81 `.uasset` packages + 3 maps + 10 Game Text problem + 21 identity packages + 30
+		// cooked-texture and Paper2D audit packages + the composed-state map and its two Blueprints.
+		// Levels use the same classic package container, so enumeration selects them too.
+		expect(scan.summary.scannedAssets).toBe(148);
+		expect(scan.summary.emittedAssets).toBe(148);
 		expect(scan.summary.skippedAssets).toBe(0);
 		expect(scan.failures).toEqual([]);
-		expect(scan.assets).toHaveLength(145);
+		expect(scan.assets).toHaveLength(148);
 		expect(scan.assets.every((entry) => entry.fileBytes > 0)).toBe(true);
 	}, 15_000);
 
@@ -152,12 +151,12 @@ describe.skipIf(!executable)("batched project scan", () => {
 		const scan = await runReader(
 			scanSavedProject({ classes: ["Texture2D"], projectRoot: fixture.root })
 		);
-		expect(scan.summary.scannedAssets).toBe(145);
+		expect(scan.summary.scannedAssets).toBe(148);
 		// 17 audit textures, 25 cooked-texture cases and two sprite sheets.
 		expect(scan.summary.emittedAssets).toBe(44);
 		// The levels, Level Sequences, saved World Partition actor packages, and every Enhanced Input
 		// asset and sprite carry no Texture2D export, so they are ruled out before any decode.
-		expect(scan.summary.skippedAssets).toBe(101);
+		expect(scan.summary.skippedAssets).toBe(104);
 		expect(
 			scan.assets
 				.filter(isFullScanEntry)
@@ -179,11 +178,11 @@ describe.skipIf(!executable)("batched project scan", () => {
 				projectRoot: fixture.root
 			})
 		);
-		// TextProperty holders: every InputAction and InputMappingContext (description), the
-		// LevelSequence and Blueprint fixtures (native graph/channel values), the user-defined
-		// enum (display names), all ten Game Text problem and twelve identity packages, and eight
-		// of slice 2's nine (its World Partition map's text is in the external actor).
-		expect(scan.summary.emittedAssets).toBe(65);
+		// TextProperty holders: every InputAction and InputMappingContext, the LevelSequence and
+		// Blueprint fixtures incl. the two composed-state Blueprints, the user-defined enum, all ten
+		// Game Text problem and twelve identity packages, and eight of slice 2's nine (its World
+		// Partition map's text is in the external actor).
+		expect(scan.summary.emittedAssets).toBe(67);
 		expect(
 			scan.assets
 				.filter(isFullScanEntry)
@@ -284,7 +283,7 @@ describe.skipIf(!executable)("batched project scan", () => {
 			})
 		);
 		expect(scan.summary.depth).toBe("header");
-		expect(scan.summary.scannedAssets).toBe(145);
+		expect(scan.summary.scannedAssets).toBe(148);
 		// The twelve authoring tables, the localization table, the two Game Text problem tables and
 		// the three Game Text identity tables, each exporting exactly one table.
 		expect(scan.summary.emittedAssets).toBe(18);

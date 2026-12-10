@@ -2334,6 +2334,321 @@
 			]
 		},
 		{
+			"path": "/Script/Engine.HierarchicalInstancedStaticMeshComponent",
+			"cpp_name": "UHierarchicalInstancedStaticMeshComponent",
+			"super_path": "/Script/Engine.InstancedStaticMeshComponent",
+			"fields": [
+				{
+					"name": "bUseTranslatedInstanceSpace",
+					"type": {
+						"kind": "uint32"
+					}
+				},
+				{
+					"name": "TranslatedInstanceSpaceOrigin",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/CoreUObject.Vector"
+					}
+				},
+				{
+					"name": "SortedInstances",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "int32"
+						}
+					}
+				},
+				{
+					"name": "NumBuiltInstances",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "BuiltInstanceBounds",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.Box"
+					}
+				},
+				{
+					"name": "UnbuiltInstanceBounds",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.Box"
+					}
+				},
+				{
+					"name": "UnbuiltInstanceBoundsList",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.Box"
+						}
+					}
+				},
+				{
+					"name": "bEnableDensityScaling",
+					"type": {
+						"kind": "uint32"
+					}
+				},
+				{
+					"name": "OcclusionLayerNumNodes",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "CacheMeshExtendedBounds",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.BoxSphereBounds"
+					}
+				},
+				{
+					"name": "InstanceCountToRender",
+					"type": {
+						"kind": "int32"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
+			"path": "/Script/Engine.InstancedStaticMeshComponent",
+			"cpp_name": "UInstancedStaticMeshComponent",
+			"super_path": "/Script/Engine.StaticMeshComponent",
+			"fields": [
+				{
+					"name": "PerInstanceSMData",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.InstancedStaticMeshInstanceData"
+						}
+					}
+				},
+				{
+					"name": "PerInstancePrevTransform",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.Matrix"
+						}
+					}
+				},
+				{
+					"name": "PreviousComponentTransform",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/CoreUObject.Transform"
+					}
+				},
+				{
+					"name": "NumCustomDataFloats",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "InstancingRandomSeed",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "PerInstanceSMCustomData",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "float"
+						}
+					}
+				},
+				{
+					"name": "AdditionalRandomSeeds",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.InstancedStaticMeshRandomSeed"
+						}
+					}
+				},
+				{
+					"name": "InstanceLODDistanceScale",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "InstanceMinDrawDistance",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "InstanceStartCullDistance",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "InstanceEndCullDistance",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "bUseGpuLodSelection",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bInheritPerInstanceData",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisableCollision",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "InstanceReorderTable",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "int32"
+						}
+					}
+				},
+				{
+					"name": "NumPendingLightmaps",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "CachedMappings",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.InstancedStaticMeshMappingInfo"
+						}
+					}
+				},
+				{
+					"name": "Count",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "mutableFBoundsCacheElementCachedBounds[(int)EBoundsCacheType::"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
+			"path": "/Script/Engine.MeshComponent",
+			"cpp_name": "UMeshComponent",
+			"super_path": "/Script/Engine.PrimitiveComponent",
+			"fields": [
+				{
+					"name": "OverrideMaterials",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.MaterialInterface"
+						}
+					}
+				},
+				{
+					"name": "OverlayMaterial",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.MaterialInterface"
+					}
+				},
+				{
+					"name": "OverlayMaterialMaxDrawDistance",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "MaterialSlotsOverlayMaterial",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.MaterialInterface"
+						}
+					}
+				},
+				{
+					"name": "bEnableMaterialParameterCaching",
+					"type": {
+						"kind": "bool"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
+			"path": "/Script/Engine.MorphTarget",
+			"cpp_name": "UMorphTarget",
+			"super_path": "/Script/CoreUObject.Object",
+			"fields": [
+				{
+					"name": "BaseSkelMesh",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.SkeletalMesh"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
 			"path": "/Script/Engine.MovementComponent",
 			"cpp_name": "UMovementComponent",
 			"super_path": "/Script/Engine.ActorComponent",
@@ -2595,6 +2910,765 @@
 					"type": {
 						"kind": "struct",
 						"path": "/Script/Engine.AssetBundleData"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
+				}
+			]
+		},
+		{
+			"path": "/Script/Engine.PrimitiveComponent",
+			"cpp_name": "UPrimitiveComponent",
+			"super_path": "/Script/Engine.SceneComponent",
+			"fields": [
+				{
+					"name": "MinDrawDistance",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "LDMaxDrawDistance",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "CachedMaxDrawDistance",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "DepthPriorityGroup",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.SceneDepthPriorityGroup"
+					}
+				},
+				{
+					"name": "ViewOwnerDepthPriorityGroup",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.SceneDepthPriorityGroup"
+					}
+				},
+				{
+					"name": "IndirectLightingCacheQuality",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.IndirectLightingCacheQuality"
+					}
+				},
+				{
+					"name": "LightmapType",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "ELightmapType"
+					}
+				},
+				{
+					"name": "HLODBatchingPolicy",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "EHLODBatchingPolicy"
+					}
+				},
+				{
+					"name": "ShadowCacheInvalidationBehavior",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "EShadowCacheInvalidationBehavior"
+					}
+				},
+				{
+					"name": "bEnableAutoLODGeneration",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIsActorTextureStreamingBuiltData",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIsValidTextureStreamingBuiltData",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bNeverDistanceCull",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bAlwaysCreatePhysicsState",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bGenerateOverlapEvents",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bMultiBodyOverlap",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bTraceComplexOnMove",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bReturnMaterialOnMove",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bUseViewOwnerDepthPriorityGroup",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bAllowCullDistanceVolume",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bVisibleInReflectionCaptures",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bVisibleInRealTimeSkyCaptures",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bVisibleInRayTracing",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRenderInMainPass",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRenderInDepthPass",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bReceivesDecals",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bHoldout",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOwnerNoSee",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOnlyOwnerSee",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bTreatAsBackgroundForOcclusion",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bUseAsOccluder",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bSelectable",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bWantsEditorEffects",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bConsiderForActorPlacementWhenHidden",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bForceMipStreaming",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bHasPerInstanceHitProxies",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "CastShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bEmissiveLightSource",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bAffectDynamicIndirectLighting",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bAffectIndirectLightingWhileHidden",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bAffectDistanceFieldLighting",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastDynamicShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastStaticShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastVolumetricTranslucentShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastContactShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bSelfShadowOnly",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastFarShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastInsetShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastCinematicShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastHiddenShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastShadowAsTwoSided",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bLightAsIfStatic_DEPRECATED",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bLightAttachmentsAsGroup",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bExcludeFromLightAttachmentGroup",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bReceiveMobileCSMShadows",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bSingleSampleShadowFromStationaryLights",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIgnoreRadialImpulse",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIgnoreRadialForce",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bApplyImpulseOnDamage",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bReplicatePhysicsToAutonomousProxy",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bFillCollisionUnderneathForNavmesh",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRasterizeAsFilledConvexVolume",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "AlwaysLoadOnClient",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "AlwaysLoadOnServer",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bUseEditorCompositing",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIsBeingMovedByEditor",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRenderCustomDepth",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bVisibleInSceneCaptureOnly",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bHiddenInSceneCapture",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRayTracingFarField",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bLumenHeightfield",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "FirstPersonPrimitiveType",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "EFirstPersonPrimitiveType"
+					}
+				},
+				{
+					"name": "bHasNoStreamableTextures",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bStaticWhenNotMoveable",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bHasCustomNavigableGeometry",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.HasCustomNavigableGeometry::Type"
+					}
+				},
+				{
+					"name": "HitProxyPriority",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.HitProxyPriority"
+					}
+				},
+				{
+					"name": "ExcludeForSpecificHLODLevels_DEPRECATED",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "int32"
+						}
+					}
+				},
+				{
+					"name": "CanBeCharacterBase_DEPRECATED",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.CanBeCharacterBase"
+					}
+				},
+				{
+					"name": "bUseMaxLODAsImposter_DEPRECATED",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bBatchImpostersAsInstances_DEPRECATED",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "CanCharacterStepUpOn",
+					"type": {
+						"kind": "enum",
+						"path": "/Script/Engine.CanBeCharacterBase"
+					}
+				},
+				{
+					"name": "LightingChannels",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.LightingChannels"
+					}
+				},
+				{
+					"name": "RayTracingGroupCullingPriority",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "ERayTracingGroupCullingPriority"
+					}
+				},
+				{
+					"name": "CustomDepthStencilWriteMask",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "ERendererStencilMask"
+					}
+				},
+				{
+					"name": "ExcludeFromHLODLevels",
+					"type": {
+						"kind": "uint8"
+					}
+				},
+				{
+					"name": "RayTracingGroupId",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "VisibilityId",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "CustomDepthStencilValue",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "CustomPrimitiveData",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.CustomPrimitiveData"
+					}
+				},
+				{
+					"name": "CustomPrimitiveDataInternal",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.CustomPrimitiveData"
+					}
+				},
+				{
+					"name": "TranslucencySortPriority",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "TranslucencySortDistanceOffset",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "RuntimeVirtualTextures",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.RuntimeVirtualTexture"
+						}
+					}
+				},
+				{
+					"name": "VirtualTextureLodBias",
+					"type": {
+						"kind": "int8"
+					}
+				},
+				{
+					"name": "VirtualTextureCullMips",
+					"type": {
+						"kind": "int8"
+					}
+				},
+				{
+					"name": "VirtualTextureMinCoverage",
+					"type": {
+						"kind": "int8"
+					}
+				},
+				{
+					"name": "VirtualTextureRenderPassType",
+					"type": {
+						"kind": "unknown",
+						"cpp_type": "ERuntimeVirtualTextureMainPassType"
+					}
+				},
+				{
+					"name": "BoundsScale",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "MoveIgnoreActors",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.Actor"
+						}
+					}
+				},
+				{
+					"name": "MoveIgnoreComponents",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.PrimitiveComponent"
+						}
+					}
+				},
+				{
+					"name": "BodyInstance",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.BodyInstance"
+					}
+				},
+				{
+					"name": "OnComponentHit",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentHitSignature"
+					}
+				},
+				{
+					"name": "OnComponentBeginOverlap",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentBeginOverlapSignature"
+					}
+				},
+				{
+					"name": "OnComponentEndOverlap",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentEndOverlapSignature"
+					}
+				},
+				{
+					"name": "OnComponentWake",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentWakeSignature"
+					}
+				},
+				{
+					"name": "OnComponentSleep",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentSleepSignature"
+					}
+				},
+				{
+					"name": "OnComponentPhysicsStateChanged",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentPhysicsStateChanged"
+					}
+				},
+				{
+					"name": "OnBeginCursorOver",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentBeginCursorOverSignature"
+					}
+				},
+				{
+					"name": "OnEndCursorOver",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentEndCursorOverSignature"
+					}
+				},
+				{
+					"name": "OnClicked",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentOnClickedSignature"
+					}
+				},
+				{
+					"name": "OnReleased",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentOnReleasedSignature"
+					}
+				},
+				{
+					"name": "OnInputTouchBegin",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentOnInputTouchBeginSignature"
+					}
+				},
+				{
+					"name": "OnInputTouchEnd",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentOnInputTouchEndSignature"
+					}
+				},
+				{
+					"name": "OnInputTouchEnter",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentBeginTouchOverSignature"
+					}
+				},
+				{
+					"name": "OnInputTouchLeave",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.ComponentEndTouchOverSignature"
+					}
+				},
+				{
+					"name": "LODParentPrimitive",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.PrimitiveComponent"
 					}
 				}
 			],
@@ -3198,6 +4272,389 @@
 				},
 				{
 					"kind": "skeleton_reference_bones"
+				}
+			]
+		},
+		{
+			"path": "/Script/Engine.StaticMeshComponent",
+			"cpp_name": "UStaticMeshComponent",
+			"super_path": "/Script/Engine.MeshComponent",
+			"fields": [
+				{
+					"name": "ForcedLodModel",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "MinLOD",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "SubDivisionStepSize",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "WireframeColorOverride",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.Color"
+					}
+				},
+				{
+					"name": "StaticMesh",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.StaticMesh"
+					}
+				},
+				{
+					"name": "WorldPositionOffsetDisableDistance",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "bForceNaniteForMasked",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisallowNanite",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bForceDisableNanite",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bEvaluateWorldPositionOffset",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bWorldPositionOffsetWritesVelocity",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bEvaluateWorldPositionOffsetInRayTracing",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "SelectedEditorSection",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "SelectedEditorMaterial",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "SectionIndexPreview",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "MaterialIndexPreview",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "StaticMeshImportVersion",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "bOverrideWireframeColor",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideMinLOD",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideNavigationExport",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bForceNavigationObstacle",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisallowMeshPaintPerInstance_DEPRECATED",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bIgnoreInstanceForTextureStreaming",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideLightMapRes",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCastDistanceFieldIndirectShadow",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideDistanceFieldSelfShadowBias",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bUseSubDivisions",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bUseDefaultCollision",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bCustomOverrideVertexColorPerLOD",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisplayVertexColors",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisplayPhysicalMaterialMasks",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bDisplayNaniteFallbackMesh",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bRegistering",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bSortTriangles",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bReverseCulling",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bEnableVertexColorMeshPainting",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bEnableTextureColorMeshPainting",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideMeshPaintTextureCoordinateIndex",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "bOverrideMeshPaintTextureResolution",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "OverriddenMeshPaintTextureCoordinateIndex",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "OverriddenMeshPaintTextureResolution",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "OverriddenLightMapRes",
+					"type": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "MeshPaintTexture",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.Texture"
+					}
+				},
+				{
+					"name": "MeshPaintTextureCooked",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.Texture"
+					}
+				},
+				{
+					"name": "MeshPaintTextureOverride",
+					"type": {
+						"kind": "object",
+						"class_path": "/Script/Engine.Texture"
+					}
+				},
+				{
+					"name": "MaterialCacheTileCount",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/CoreUObject.IntPoint"
+					}
+				},
+				{
+					"name": "MaterialCacheTextures",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "object",
+							"class_path": "/Script/Engine.MaterialCacheVirtualTexture"
+						}
+					}
+				},
+				{
+					"name": "DistanceFieldIndirectShadowMinVisibility",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "DistanceFieldSelfShadowBias",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "StreamingDistanceMultiplier",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "NanitePixelProgrammableDistance",
+					"type": {
+						"kind": "float"
+					}
+				},
+				{
+					"name": "IrrelevantLights_DEPRECATED",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/CoreUObject.Guid"
+						}
+					}
+				},
+				{
+					"name": "LODData",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.StaticMeshComponentLODInfo"
+						}
+					}
+				},
+				{
+					"name": "StreamingTextureData",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "struct",
+							"path": "/Script/Engine.StreamingTextureBuildInfo"
+						}
+					}
+				},
+				{
+					"name": "StaticMeshDerivedDataKey",
+					"type": {
+						"kind": "string"
+					}
+				},
+				{
+					"name": "MaterialStreamingRelativeBoxes",
+					"type": {
+						"kind": "array",
+						"inner": {
+							"kind": "uint32"
+						}
+					}
+				},
+				{
+					"name": "LightmassSettings",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Engine.LightmassPrimitiveSettings"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
 				}
 			]
 		},
@@ -3836,6 +5293,54 @@
 				},
 				{
 					"kind": "enum_data"
+				}
+			]
+		},
+		{
+			"path": "/Script/Foliage.FoliageInstancedStaticMeshComponent",
+			"cpp_name": "UFoliageInstancedStaticMeshComponent",
+			"super_path": "/Script/Engine.HierarchicalInstancedStaticMeshComponent",
+			"fields": [
+				{
+					"name": "OnInstanceTakePointDamage",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Foliage.InstancePointDamageSignature"
+					}
+				},
+				{
+					"name": "OnInstanceTakeRadialDamage",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/Foliage.InstanceRadialDamageSignature"
+					}
+				},
+				{
+					"name": "bEnableDiscardOnLoad",
+					"type": {
+						"kind": "bool"
+					}
+				},
+				{
+					"name": "FoliageHiddenEditorViews",
+					"type": {
+						"kind": "uint64"
+					}
+				},
+				{
+					"name": "GenerationGuid",
+					"type": {
+						"kind": "struct",
+						"path": "/Script/CoreUObject.Guid"
+					}
+				}
+			],
+			"serialization": [
+				{
+					"kind": "tagged_properties"
+				},
+				{
+					"kind": "object_guid"
 				}
 			]
 		},
@@ -4983,6 +6488,79 @@
 		"AActor.CookedLabel": {
 			"kind": "bool"
 		},
+		"FColorVertexBuffer": {
+			"kind": "record",
+			"fields": [
+				{
+					"name": "StripFlags",
+					"layout": {
+						"kind": "record",
+						"fields": [
+							{
+								"name": "GlobalStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							},
+							{
+								"name": "ClassStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							}
+						]
+					}
+				},
+				{
+					"name": "Stride",
+					"layout": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "NumVertices",
+					"layout": {
+						"kind": "int32"
+					}
+				},
+				{
+					"name": "VertexData",
+					"layout": {
+						"kind": "sized_array",
+						"stride": 4,
+						"element": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "B",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "G",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "R",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "A",
+									"layout": {
+										"kind": "u_int8"
+									}
+								}
+							]
+						}
+					}
+				}
+			]
+		},
 		"FEdGraphPinTypePrefix": {
 			"kind": "record",
 			"fields": [
@@ -5700,6 +7278,161 @@
 				}
 			]
 		},
+		"FStaticMeshComponentLODInfo.PaintedVertices": {
+			"kind": "array",
+			"element": {
+				"kind": "record",
+				"fields": [
+					{
+						"name": "Position",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "double"
+									}
+								}
+							]
+						}
+					},
+					{
+						"name": "Normal",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "W",
+									"layout": {
+										"kind": "double"
+									}
+								}
+							]
+						}
+					},
+					{
+						"name": "Color",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "B",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "G",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "R",
+									"layout": {
+										"kind": "u_int8"
+									}
+								},
+								{
+									"name": "A",
+									"layout": {
+										"kind": "u_int8"
+									}
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"FStaticMeshComponentLODInfo.Prefix": {
+			"kind": "record",
+			"fields": [
+				{
+					"name": "StripFlags",
+					"layout": {
+						"kind": "record",
+						"fields": [
+							{
+								"name": "GlobalStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							},
+							{
+								"name": "ClassStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							}
+						]
+					}
+				},
+				{
+					"name": "OriginalMapBuildDataId",
+					"layout": {
+						"kind": "record",
+						"fields": [
+							{
+								"name": "A",
+								"layout": {
+									"kind": "int32"
+								}
+							},
+							{
+								"name": "B",
+								"layout": {
+									"kind": "int32"
+								}
+							},
+							{
+								"name": "C",
+								"layout": {
+									"kind": "int32"
+								}
+							},
+							{
+								"name": "D",
+								"layout": {
+									"kind": "int32"
+								}
+							}
+						]
+					}
+				}
+			]
+		},
 		"FStringTable": {
 			"kind": "record",
 			"fields": [
@@ -5927,7 +7660,414 @@
 				}
 			]
 		},
+		"UHierarchicalInstancedStaticMeshComponent.ClusterTree": {
+			"kind": "sized_array",
+			"stride": 64,
+			"element": {
+				"kind": "record",
+				"fields": [
+					{
+						"name": "BoundMin",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "float"
+									}
+								}
+							]
+						}
+					},
+					{
+						"name": "FirstChild",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "BoundMax",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "float"
+									}
+								}
+							]
+						}
+					},
+					{
+						"name": "LastChild",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "FirstInstance",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "LastInstance",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "MinInstanceScale",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "float"
+									}
+								}
+							]
+						}
+					},
+					{
+						"name": "MaxInstanceScale",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "X",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Y",
+									"layout": {
+										"kind": "float"
+									}
+								},
+								{
+									"name": "Z",
+									"layout": {
+										"kind": "float"
+									}
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"UInstancedStaticMeshComponent.Cooked": {
+			"kind": "bool"
+		},
+		"UInstancedStaticMeshComponent.HasSkipSerializationPropertiesData": {
+			"kind": "bool"
+		},
+		"UInstancedStaticMeshComponent.PerInstanceSMCustomData": {
+			"kind": "sized_array",
+			"stride": 4,
+			"element": {
+				"kind": "float"
+			}
+		},
+		"UInstancedStaticMeshComponent.PerInstanceSMData": {
+			"kind": "sized_array",
+			"stride": 128,
+			"element": {
+				"kind": "record",
+				"fields": [
+					{
+						"name": "Transform",
+						"layout": {
+							"kind": "record",
+							"fields": [
+								{
+									"name": "M00",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M01",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M02",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M03",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M10",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M11",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M12",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M13",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M20",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M21",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M22",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M23",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M30",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M31",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M32",
+									"layout": {
+										"kind": "double"
+									}
+								},
+								{
+									"name": "M33",
+									"layout": {
+										"kind": "double"
+									}
+								}
+							]
+						}
+					}
+				]
+			}
+		},
+		"UMorphTarget.MorphLODModels": {
+			"kind": "array",
+			"element": {
+				"kind": "record",
+				"fields": [
+					{
+						"name": "VerticesStrippedForCookedBuilds",
+						"layout": {
+							"kind": "bool"
+						}
+					},
+					{
+						"name": "Vertices",
+						"layout": {
+							"kind": "array",
+							"element": {
+								"kind": "record",
+								"fields": [
+									{
+										"name": "PositionDelta",
+										"layout": {
+											"kind": "record",
+											"fields": [
+												{
+													"name": "X",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Y",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Z",
+													"layout": {
+														"kind": "float"
+													}
+												}
+											]
+										}
+									},
+									{
+										"name": "TangentZDelta",
+										"layout": {
+											"kind": "record",
+											"fields": [
+												{
+													"name": "X",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Y",
+													"layout": {
+														"kind": "float"
+													}
+												},
+												{
+													"name": "Z",
+													"layout": {
+														"kind": "float"
+													}
+												}
+											]
+										}
+									},
+									{
+										"name": "SourceIdx",
+										"layout": {
+											"kind": "int32"
+										}
+									}
+								]
+							}
+						}
+					},
+					{
+						"name": "NumBaseMeshVerts",
+						"layout": {
+							"kind": "int32"
+						}
+					},
+					{
+						"name": "SectionIndices",
+						"layout": {
+							"kind": "array",
+							"element": {
+								"kind": "int32"
+							}
+						}
+					},
+					{
+						"name": "GeneratedByEngine",
+						"layout": {
+							"kind": "bool"
+						}
+					},
+					{
+						"name": "SourceFilename",
+						"layout": {
+							"kind": "string"
+						}
+					}
+				]
+			}
+		},
+		"UMorphTarget.Prefix": {
+			"kind": "record",
+			"fields": [
+				{
+					"name": "StripFlags",
+					"layout": {
+						"kind": "record",
+						"fields": [
+							{
+								"name": "GlobalStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							},
+							{
+								"name": "ClassStripFlags",
+								"layout": {
+									"kind": "u_int8"
+								}
+							}
+						]
+					}
+				},
+				{
+					"name": "Cooked",
+					"layout": {
+						"kind": "bool"
+					}
+				}
+			]
+		},
 		"USceneComponent.StaticBoundsCooked": {
+			"kind": "bool"
+		},
+		"UStaticMeshComponent.MeshPaintTextureCooked": {
 			"kind": "bool"
 		}
 	}

@@ -28,6 +28,10 @@
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "UEShedCoverageBatchFixture.h"
+#include "UEShedMeshComponentFixture.h"
+#include "UEShedMorphTargetFixture.h"
+#include "UEShedBodySetupFixture.h"
+#include "UEShedCurveEvalFixture.h"
 
 namespace
 {
@@ -300,7 +304,9 @@ bool GenerateNativeParserFixtures()
 		TransformChannels[Index]->SetDefault(Index + 0.25);
 	}
 	TransformSection->SetMask(EMovieSceneTransformChannel::Translation | EMovieSceneTransformChannel::Rotation);
-	return Save(Sequence) && GenerateDiscreteSequenceFixture() && GenerateSavedSequenceFixture();
+	return Save(Sequence) && GenerateDiscreteSequenceFixture() && GenerateSavedSequenceFixture()
+		&& GenerateMeshComponentFixture() && GenerateMorphTargetFixture() && GenerateBodySetupFixtures()
+		&& GenerateCurveEvalFixture();
 }
 
 bool WriteNativeParserEvidence(const FString& OutputDirectory)
@@ -419,6 +425,8 @@ bool WriteNativeParserEvidence(const FString& OutputDirectory)
 	}
 	Result->SetArrayField(TEXT("sequence_channels"), SequenceChannels);
 	Result->SetArrayField(TEXT("transform_channels"), TransformChannels);
+	if (!WriteMeshComponentEvidence(OutputDirectory) || !WriteMorphTargetEvidence(OutputDirectory)
+		|| !WriteBodySetupEvidence(OutputDirectory) || !WriteCurveEvalEvidence(OutputDirectory)) return false;
 	FString Json;
 	const auto Writer = TJsonWriterFactory<>::Create(&Json);
 	if (!FJsonSerializer::Serialize(Result, Writer)) return false;

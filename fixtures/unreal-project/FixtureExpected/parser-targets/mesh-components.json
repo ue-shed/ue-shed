@@ -1,0 +1,123 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 loaded component APIs",
+	"cube_lod0_vertices": 54,
+	"components": [
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:Instances_GEN_VARIABLE",
+			"class": "/Script/Engine.InstancedStaticMeshComponent",
+			"lods": [],
+			"instances": 3,
+			"custom_data_floats": 2,
+			"custom_data": [0.5, 0, 1.5, -2, 2.5, -4],
+			"translations": [
+				[0, 0, 0],
+				[100, -50, 3],
+				[200, -100, 6]
+			]
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:Hierarchy_GEN_VARIABLE",
+			"class": "/Script/Engine.HierarchicalInstancedStaticMeshComponent",
+			"lods": [],
+			"instances": 5,
+			"custom_data_floats": 0,
+			"custom_data": [],
+			"translations": [
+				[0, 0, 0],
+				[250, -125, 3],
+				[500, -250, 6],
+				[750, -375, 9],
+				[1000, -500, 12]
+			],
+			"cluster_nodes": 0
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:Foliage_GEN_VARIABLE",
+			"class": "/Script/Foliage.FoliageInstancedStaticMeshComponent",
+			"lods": [],
+			"instances": 4,
+			"custom_data_floats": 0,
+			"custom_data": [],
+			"translations": [
+				[0, 0, 0],
+				[40, -20, 3],
+				[80, -40, 6],
+				[120, -60, 9]
+			],
+			"cluster_nodes": 0
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:NoInstances_GEN_VARIABLE",
+			"class": "/Script/Engine.InstancedStaticMeshComponent",
+			"lods": [],
+			"instances": 0,
+			"custom_data_floats": 0,
+			"custom_data": [],
+			"translations": []
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:Plain_GEN_VARIABLE",
+			"class": "/Script/Engine.StaticMeshComponent",
+			"lods": []
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:Painted_GEN_VARIABLE",
+			"class": "/Script/Engine.StaticMeshComponent",
+			"lods": [
+				{
+					"map_build_data_id": "10000000-0000000b-00002008-00003008",
+					"painted_vertices": 8,
+					"stride": 4,
+					"colors": [
+						3356229376, 3375033863, 3393838350, 3412642837, 3431447324, 3450251811,
+						3469056298, 3487860785
+					]
+				}
+			]
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:StalePaint_GEN_VARIABLE",
+			"class": "/Script/Engine.StaticMeshComponent",
+			"lods": [
+				{
+					"map_build_data_id": "10000000-00000017-00002006-00003004",
+					"painted_vertices": 4,
+					"stride": 4,
+					"colors": [
+						3357015808, 3375820295, 3394624782, 3413429269, 3432233756, 3451038243
+					]
+				},
+				{
+					"map_build_data_id": "10000001-00000025-00002003-00003000",
+					"painted_vertices": 0,
+					"stride": 4,
+					"colors": [3357933312, 3376737799, 3395542286]
+				},
+				{
+					"map_build_data_id": "10000002-00000029-00002000-00003000",
+					"painted_vertices": 0,
+					"colors": null
+				}
+			]
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BP_MeshComponents.BP_MeshComponents_C:PaintedInstances_GEN_VARIABLE",
+			"class": "/Script/Engine.InstancedStaticMeshComponent",
+			"lods": [
+				{
+					"map_build_data_id": "10000000-00000035-00002005-00003000",
+					"painted_vertices": 0,
+					"stride": 4,
+					"colors": [3358981888, 3377786375, 3396590862, 3415395349, 3434199836]
+				}
+			],
+			"instances": 2,
+			"custom_data_floats": 0,
+			"custom_data": [],
+			"translations": [
+				[0, 0, 0],
+				[10, -5, 3]
+			]
+		}
+	]
+}

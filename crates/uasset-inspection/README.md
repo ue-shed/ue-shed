@@ -30,6 +30,31 @@ root-motion settings retain saved provenance. Missing properties and unsupported
 explicit coverage gaps; no CDO defaults, poses, external packages, or compressed tracks are evaluated.
 `animation::project_animations` accepts an already decoded package for library callers.
 
+`mesh_components::inspect_mesh_components_bytes` summarizes saved static mesh components from the
+native records `UStaticMeshComponent`, `UInstancedStaticMeshComponent` and
+`UHierarchicalInstancedStaticMeshComponent` serialize: instance, custom data and cluster node
+counts, and per-LOD override colour and painted vertex counts. Findings follow the engine's rules:
+colours that don't match the host-supplied mesh LOD vertex count (the map check's warning, and the
+renderer ignores them), colours for a LOD the mesh lacks, painted vertices cached for a different
+colour count, and a single painted vertex the editor discards on save.
+
+`morph_targets::inspect_morph_targets_bytes` reads `UMorphTarget`'s saved LOD models and applies
+the quantization of `UE::MorphTargetVertexCodec::Encode`: positions in 28-bit cells of
+`ComputePositionPrecision(tolerance)`, tangents in 16-bit cells of 1/2048, clamped outside the
+range, and deltas dropped when both quantize to zero. The tolerance comes from the base skeletal
+mesh's LOD info when it is in the package, otherwise from the caller.
+
+`body_setups::inspect_body_setups_bytes` summarizes stock `UBodySetup` collision from tagged
+properties: `AggGeom` shapes, `CollisionTraceFlag`, `bDoubleSidedGeometry` and `DefaultInstance`.
+Unsaved properties report the class defaults the engine constructors set. Project settings (the
+default shape complexity and named collision profiles) stay host input.
+
+`rich_curve` ports UE 5.7/5.8 `FRichCurve::Eval` in single precision: cubic, weighted cubic,
+linear and constant keys, and cycle, cycle-with-offset, oscillate, linear and constant
+extrapolation. `inspect_curves_bytes` evaluates every saved `FRichCurve` property in a package.
+The shipped editor is built with `/fp:fast`, so unweighted cubic samples can differ from it by a
+few float steps; everything else in the fixture matches bit for bit.
+
 `authoring::inspect_authoring_bytes` returns the saved-file authoring contract 2.1 snapshot
 for exactly one DataTable or Composite DataTable. `authoring::project_authoring_table` accepts
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,

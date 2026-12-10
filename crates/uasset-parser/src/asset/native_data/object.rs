@@ -11,6 +11,15 @@ const SPECIAL_PROJECT: [u32; 4] = [0x59DA5D52, 0x12324948, 0xB8785978, 0x70B8E98
 const NIAGARA_GUID: [u32; 4] = [0xFCF57AFA, 0x50764283, 0xB9A9E658, 0xFFA02D32];
 const NIAGARA_SYSTEM_CLASS: &str = "/Script/Niagara.NiagaraSystem";
 const STATIC_MESH_COMPONENT_CLASS: &str = "/Script/Engine.StaticMeshComponent";
+const INSTANCED_MESH_COMPONENT_CLASS: &str = "/Script/Engine.InstancedStaticMeshComponent";
+const HIERARCHICAL_MESH_COMPONENT_CLASS: &str =
+    "/Script/Engine.HierarchicalInstancedStaticMeshComponent";
+const RENDERING_GUID: [u32; 4] = [0x12F88B9F, 0x88754AFC, 0xA67CD90C, 0x383ABD29];
+const EDITOR_GUID: [u32; 4] = [0xE4B068ED, 0xF49442E9, 0xA231DA0B, 0x2E46BB41];
+const FORTNITE_MAIN: [u32; 4] = [0x601D1886, 0xAC644F84, 0xAA16D3DE, 0x0DEAC7D6];
+const MOBILE_GUID: [u32; 4] = [0xB02B49B5, 0xBB2044E9, 0xA30432B7, 0x52E40360];
+const RELEASE_GUID: [u32; 4] = [0x9C54D522, 0xA8264FBE, 0x94210746, 0x61B482D0];
+const MORPH_TARGET_CLASS: &str = "/Script/Engine.MorphTarget";
 
 /// The package versions an object tail reads, settled once by a decode session.
 #[derive(Clone, Copy)]
@@ -20,6 +29,44 @@ pub(crate) struct TailSummary {
     component_ucs_modified: bool,
     scene_static_bounds: bool,
     niagara_v51: bool,
+    mesh: MeshTailVersions,
+    morph: super::morph::MorphTailVersions,
+}
+
+/// Version gates for the static-mesh component records; the source generator checks each value.
+#[derive(Clone, Copy)]
+pub(super) struct MeshTailVersions {
+    /// UE5 large-world coordinates and RenderingObjectVersion::IncreaseNormalPrecision (26),
+    /// which also implies MapBuildDataSeparatePackage (9): the LOD record layout decoded here.
+    pub(super) lods: bool,
+    /// FortniteMainBranchObjectVersion::MeshPaintTextureUsesEditorOnly (166).
+    pub(super) paint_texture_flag: bool,
+    /// FortniteMain SerializeInstancedStaticMeshRenderData (11) or the Editor version's (24).
+    pub(super) instance_cooked_flag: bool,
+    /// FortniteMain ISMComponentEditableWhenInheritedSkipSerialization (115).
+    pub(super) instance_data_flag: bool,
+    /// MobileObjectVersion::InstancedStaticMeshLightmapSerialization (1); older is deprecated.
+    pub(super) instance_data: bool,
+    /// RenderingObjectVersion::PerInstanceCustomData (40).
+    pub(super) instance_custom_data: bool,
+    /// ReleaseObjectVersion::HISMCClusterTreeMigration (14); older trees are deprecated.
+    pub(super) cluster_tree: bool,
+}
+
+impl MeshTailVersions {
+    fn of(package: &Package) -> Self {
+        let rendering = custom_version(package, RENDERING_GUID);
+        let main = custom_version(package, FORTNITE_MAIN);
+        Self {
+            lods: package.summary.versions.is_at_least_ue5(1004) && rendering >= 26,
+            paint_texture_flag: main >= 166,
+            instance_cooked_flag: main >= 11 || custom_version(package, EDITOR_GUID) >= 24,
+            instance_data_flag: main >= 115,
+            instance_data: custom_version(package, MOBILE_GUID) >= 1,
+            instance_custom_data: rendering >= 40,
+            cluster_tree: custom_version(package, RELEASE_GUID) >= 14,
+        }
+    }
 }
 
 impl TailSummary {
@@ -31,6 +78,8 @@ impl TailSummary {
             scene_static_bounds: custom_version(package, SPECIAL_PROJECT) >= 2,
             niagara_v51: package.summary.versions.ue5 == 0
                 && custom_version(package, NIAGARA_GUID) >= 51,
+            mesh: MeshTailVersions::of(package),
+            morph: morph_versions(package),
         }
     }
 }
@@ -46,6 +95,39 @@ pub(crate) struct ObjectTailFacts {
     component: bool,
     scene_component: bool,
     ue427_static_mesh_component: bool,
+    mesh_class: MeshClass,
+    morph_target: bool,
+}
+
+/// Which stock static-mesh serializer levels an export's class inherits.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+pub(crate) enum MeshClass {
+    #[default]
+    None,
+    StaticMesh,
+    Instanced,
+    Hierarchical,
+}
+
+fn morph_versions(package: &Package) -> super::morph::MorphTailVersions {
+    let main = custom_version(package, FORTNITE_MAIN);
+    super::morph::MorphTailVersions {
+        section_indices: custom_version(package, EDITOR_GUID) >= 23,
+        generated_flag_source_and_cooked_flag: main >= 211,
+        stripped_vertices_flag: custom_version(package, SPECIAL_PROJECT) >= 8,
+    }
+}
+
+fn mesh_class(context: &AssetDecodeContext<'_>, export: &Export) -> MeshClass {
+    if class_is_a(context, export, HIERARCHICAL_MESH_COMPONENT_CLASS) {
+        MeshClass::Hierarchical
+    } else if class_is_a(context, export, INSTANCED_MESH_COMPONENT_CLASS) {
+        MeshClass::Instanced
+    } else if class_is_a(context, export, STATIC_MESH_COMPONENT_CLASS) {
+        MeshClass::StaticMesh
+    } else {
+        MeshClass::None
+    }
 }
 
 impl ObjectTailFacts {
@@ -62,6 +144,8 @@ impl ObjectTailFacts {
             component: is_component(context, export),
             scene_component: class_is_a(context, export, "/Script/Engine.SceneComponent"),
             ue427_static_mesh_component: is_ue427_static_mesh_component(context, export),
+            mesh_class: mesh_class(context, export),
+            morph_target: class_is_a(context, export, MORPH_TARGET_CLASS),
         }
     }
 }
@@ -341,6 +425,28 @@ pub(crate) fn decode(
             ));
         }
     }
+    let morph_target = facts.map_or_else(
+        || class_is_a(context, export, MORPH_TARGET_CLASS),
+        |facts| facts.morph_target,
+    );
+    if morph_target {
+        let versions = facts.map_or_else(|| morph_versions(package), |facts| facts.summary.morph);
+        // UMorphTarget::Serialize calls UObject first. Probe transactionally: a layout this
+        // decoder cannot prove keeps every byte opaque.
+        let mut probe = reader.clone();
+        if let Ok(guid) = object_guid(&mut probe, &export.object_path)
+            && let Ok(fields) =
+                super::morph::decode(&mut probe, context, &export.object_path, versions)
+            && probe.remaining() == 0
+        {
+            *reader = probe;
+            return Ok((
+                guid,
+                Some(Box::new(PropertyValue::NativeStruct { fields })),
+                Span::new(reader.tell(), 0)?,
+            ));
+        }
+    }
     let actor = facts.map_or_else(
         || class_is_a(context, export, "/Script/Engine.Actor"),
         |facts| facts.actor,
@@ -356,20 +462,7 @@ pub(crate) fn decode(
         return Ok((guid, None, tail));
     }
     // These source-proven serializers all call UObject before adding native data.
-    let object_guid =
-        match reader.read_i32(&format_args!("{}.ObjectGuid.Present", export.object_path))? {
-            0 => None,
-            1 => Some(reader.read_guid(&format_args!("{}.ObjectGuid", export.object_path))?),
-            marker => {
-                return Err(AssetError::new(
-                    AssetErrorKind::MalformedData,
-                    format!(
-                        "{}: invalid object GUID marker {marker}",
-                        export.object_path
-                    ),
-                ));
-            }
-        };
+    let object_guid = object_guid(reader, &export.object_path)?;
     let read_actor_cooked_label = actor
         && facts.map_or_else(
             || custom_version(package, SPECIAL_PROJECT) >= 4,
@@ -455,9 +548,42 @@ pub(crate) fn decode(
             *reader = probe;
         }
     }
+    let class = facts.map_or_else(|| mesh_class(context, export), |facts| facts.mesh_class);
+    if class != MeshClass::None {
+        let versions =
+            facts.map_or_else(|| MeshTailVersions::of(package), |facts| facts.summary.mesh);
+        // Probe transactionally: a record this decoder cannot prove keeps every byte opaque.
+        let mut probe = reader.clone();
+        let mut mesh_fields = Vec::new();
+        if super::mesh::decode(
+            &mut probe,
+            context,
+            &export.object_path,
+            class,
+            versions,
+            &mut mesh_fields,
+        )
+        .is_ok()
+        {
+            *reader = probe;
+            fields.extend(mesh_fields);
+        }
+    }
     let tail = Span::new(reader.tell(), reader.remaining())?;
     let data = (!fields.is_empty()).then(|| Box::new(PropertyValue::NativeStruct { fields }));
     Ok((object_guid, data, tail))
+}
+
+/// UObject::Serialize's optional object GUID: an int32 marker, then the GUID when it is 1.
+fn object_guid(reader: &mut Reader<'_>, path: &ObjectPath) -> Result<Option<Guid>, AssetError> {
+    match reader.read_i32(&format_args!("{path}.ObjectGuid.Present"))? {
+        0 => Ok(None),
+        1 => Ok(Some(reader.read_guid(&format_args!("{path}.ObjectGuid"))?)),
+        marker => Err(AssetError::new(
+            AssetErrorKind::MalformedData,
+            format!("{path}: invalid object GUID marker {marker}"),
+        )),
+    }
 }
 
 fn niagara_system(

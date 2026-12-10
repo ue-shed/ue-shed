@@ -442,7 +442,11 @@ for (const engine of engines) {
 			for (const filename of [
 				"native-coverage.json",
 				"blueprint-review.json",
-				"composed-state.json"
+				"composed-state.json",
+				"mesh-components.json",
+				"morph-targets.json",
+				"body-setups.json",
+				"curve-samples.json"
 			])
 				cpSync(
 					join(evidence, filename),
@@ -467,7 +471,22 @@ for (const engine of engines) {
 		run(
 			join(root, "native-parity.log"),
 			"cargo",
-			["test", "--locked", "-p", "uasset-inspection", "--test", "native_coverage"],
+			[
+				"test",
+				"--locked",
+				"-p",
+				"uasset-inspection",
+				"--test",
+				"native_coverage",
+				"--test",
+				"mesh_components",
+				"--test",
+				"morph_targets",
+				"--test",
+				"body_setups",
+				"--test",
+				"rich_curve"
+			],
 			environment
 		);
 		run(

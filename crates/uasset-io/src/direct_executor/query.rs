@@ -30,7 +30,15 @@ use crate::cancellation::CancellationToken;
 
 thread_local! {
     static QUERY_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    /// Each audit worker's package buffer. Audits read matching packages through their
+    /// selected exports (often most of a multi-MB mesh), so the buffer keeps up to
+    /// [`AUDIT_SCRATCH_RETAIN_BYTES`] between files: freeing and zero-filling fresh pages for
+    /// every package serializes the workers on the OS's page faults.
+    static AUDIT_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
+
+/// The most an audit worker's buffer keeps between files.
+const AUDIT_SCRATCH_RETAIN_BYTES: usize = 64 * 1024 * 1024;
 
 /// Reverses Windows Git Bash / MSYS path rewriting on Unreal virtual paths
 /// (e.g. `C:/Program Files/Git/Game/Maps/Foo` -> `/Game/Maps/Foo`).
@@ -724,6 +732,125 @@ fn run_datatable_query_on_bytes(
         where_clauses: &clauses,
     };
     query_package_datatables(package, bytes, &options)
+}
+
+/// Reads a package's header and then, only when `select` names any export, the bytes of the
+/// selected exports: the bulk-data tail and every unselected export past the header are never
+/// read. Selected exports that cover most of the range from the header to the last of them are
+/// read in one contiguous read; sparse ones (a level's mesh components, a mesh's body setup after
+/// its large render data) are read span by span. Returns the package, the selected export
+/// indices and the length of `scratch` the decode may use; only the header and the selected
+/// spans in it hold this package's bytes.
+pub(crate) fn read_selected_exports(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    select: &(dyn Fn(&uasset_parser::Package) -> Vec<usize> + Sync),
+    cancellation: &CancellationToken,
+) -> Result<(uasset_parser::Package, Vec<usize>, usize), Failure> {
+    read_exports(path, scratch, select, cancellation, false)
+}
+
+/// [`read_selected_exports`], optionally always reading span by span.
+pub(crate) fn read_exports(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    select: &(dyn Fn(&uasset_parser::Package) -> Vec<usize> + Sync),
+    cancellation: &CancellationToken,
+    always_sparse: bool,
+) -> Result<(uasset_parser::Package, Vec<usize>, usize), Failure> {
+    let (package, mut file, bytes_read, file_len) =
+        scanner::open_and_parse_header(path, scratch, cancellation)?;
+    let selected = select(&package);
+    let spans = export_spans(&package, &selected, bytes_read, file_len);
+    let Some(&(_, end)) = spans.last() else {
+        return Ok((package, selected, bytes_read));
+    };
+    let wanted: usize = spans.iter().map(|(start, end)| end - start).sum();
+    if !always_sparse && wanted.saturating_mul(2) >= end - bytes_read {
+        scanner::read_remaining_package_bytes(&mut file, scratch, bytes_read, end)?;
+    } else {
+        scanner::read_package_spans(&mut file, scratch, bytes_read, &spans, end)?;
+    }
+    Ok((package, selected, end))
+}
+
+/// The selected exports' byte ranges past the header, clamped to the file, sorted and merged.
+fn export_spans(
+    package: &uasset_parser::Package,
+    selected: &[usize],
+    header_len: usize,
+    file_len: usize,
+) -> Vec<(usize, usize)> {
+    let offset = |value: u64| usize::try_from(value).unwrap_or(file_len).min(file_len);
+    let mut spans: Vec<(usize, usize)> = selected
+        .iter()
+        .filter_map(|&index| package.exports.get(index))
+        .map(|export| {
+            let start = export.serial_offset.get();
+            let end = start.saturating_add(export.serial_size);
+            (offset(start).max(header_len), offset(end))
+        })
+        .filter(|(start, end)| start < end)
+        .collect();
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
+/// What a multi-package audit scan found: how many files it listed, and for each file whose
+/// header selected an export (in path order), its output or why it couldn't be read.
+pub(crate) struct SelectedExportScan<T> {
+    pub(crate) files_scanned: usize,
+    pub(crate) outcomes: Vec<(String, Result<T, Failure>)>,
+}
+
+/// Runs a header-first audit across files and directories, as [`query_packages`] does: each file
+/// is opened on the worker pool, `select` picks the exports to decode from its header, files it
+/// selects nothing in are dropped without reading past the header, and the rest are read through
+/// their last selected export and handed to `inspect` with their slash-separated path. Outcomes
+/// keep the sorted file order whatever thread produced them.
+pub(crate) fn scan_selected_exports<T: Send>(
+    roots: &[PathBuf],
+    extensions: &[String],
+    concurrency: Option<usize>,
+    select: &(dyn Fn(&uasset_parser::Package) -> Vec<usize> + Sync),
+    inspect: &(dyn Fn(&str, &uasset_parser::Package, &[u8]) -> T + Sync),
+    cancellation: &CancellationToken,
+) -> Result<SelectedExportScan<T>, Failure> {
+    let files = collect_query_files(roots, extensions, concurrency)?;
+    let outcomes: Vec<Option<(String, Result<T, Failure>)>> = run_in_pool(concurrency, || {
+        files
+            .par_iter()
+            .map(|path| {
+                AUDIT_SCRATCH.with(|cell| {
+                    let mut scratch = cell.borrow_mut();
+                    let display = slash_path(path);
+                    let outcome =
+                        match read_selected_exports(path, &mut scratch, select, cancellation) {
+                            Ok((_, selected, _)) if selected.is_empty() => None,
+                            Ok((package, _, source_len)) => {
+                                Some(Ok(inspect(&display, &package, &scratch[..source_len])))
+                            }
+                            Err(error) => Some(Err(error)),
+                        };
+                    if scratch.len() > AUDIT_SCRATCH_RETAIN_BYTES {
+                        *scratch = Vec::new();
+                    }
+                    outcome.map(|outcome| (display, outcome))
+                })
+            })
+            .collect()
+    })?;
+    Ok(SelectedExportScan {
+        files_scanned: files.len(),
+        outcomes: outcomes.into_iter().flatten().collect(),
+    })
 }
 
 pub(crate) fn run_in_pool<R: Send>(

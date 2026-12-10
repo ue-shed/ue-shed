@@ -21,6 +21,7 @@ public class UEShedFixtureEditor : ModuleRules
 				"PhysicsCore",
 				"GameplayTags",
 				"EnhancedInput",
+				"Foliage",
 				"InputCore",
 				"Json",
 				"LevelSequence",

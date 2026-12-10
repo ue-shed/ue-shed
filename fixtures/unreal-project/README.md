@@ -23,6 +23,22 @@ a separate invocation with `-VerifyOnly -SavedReviewEvidence=<directory>` reload
 independent evidence. Use an isolated fixture project for regeneration. `pnpm test:uasset-engine-matrix`
 automates generation/reload plus native/WASM/public-reader comparisons on both UE 5.7 and UE 5.8.
 
+## Cooked texture audit
+
+[`FixtureSource/Audits/cooked-textures.json`](FixtureSource/Audits/cooked-textures.json) lists 25
+textures under `/Game/Fixture/Audits/Cooked`, one per cook rule: alpha detection, compression
+settings, sRGB greyscale, HDR, LOD bias, MaxTextureSize, sizes that are not a multiple of 4 or not a
+power of two, padding, NeverStream, uncompressed texture groups and a colour adjustment the model
+declines. `/Game/Fixture/Audits/Sprites` holds two Paper2D sheets and three sprites; one sheet is
+re-saved at twice its size after its sprites were made, so Unreal rescales them on load.
+
+`-run=UEShedBuildFixture -TextureAuditOnly` generates them; add `-VerifyOnly` to reload only. Both
+write `texture-cook.json` (`BeginCacheForCookedPlatformData` for Windows: format, pixel format and
+every mip) and `paper-sprites.json` (sprite rectangles after `PostLoad`) to
+`-TextureAuditEvidence=<directory>`. The committed packages come from UE 5.7; evidence from both
+engines is in `FixtureExpected/texture-audit`. `pnpm test:uasset-engine-matrix` regenerates them on
+each engine and compares the evidence and the offline estimate.
+
 ## Localization target
 
 `FixtureGame` has native `en` and foreign `de`/`fr`. It gathers only

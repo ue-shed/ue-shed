@@ -28,6 +28,7 @@ public class UEShedFixtureEditor : ModuleRules
 				"MovieScene",
 				"MovieSceneTracks",
 				"Niagara",
+				"Paper2D",
 				"UniversalObjectLocator",
 				"UEShedFixture",
 				"UMG",

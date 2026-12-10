@@ -17,6 +17,7 @@ import {
 	SavedAssetTextExtractionEvent,
 	SavedAssetPackageTextEvent,
 	SavedAssetTextureExtractionEvent,
+	SavedAssetExtractionEvent,
 	SavedTableCatalog,
 	SavedTableCatalogProgress,
 	SavedTableDescriptor,
@@ -138,6 +139,7 @@ export {
 	SavedAssetTextOccurrence,
 	SavedAssetTextureExtractionEvent,
 	SavedAssetTextureRecord,
+	SavedAssetExtractionEvent,
 	SavedTableCatalog,
 	SavedTableCatalogProgress,
 	SavedTableDescriptor,
@@ -177,6 +179,7 @@ export class AssetReaderError extends Schema.TaggedError<
 		"extract_text",
 		"extract_text_packages",
 		"extract_texture",
+		"extract_assets",
 		"inspect",
 		"package_header",
 		"discovery",
@@ -381,6 +384,12 @@ export interface SavedAssetExtractionOptions {
 	readonly projectRoot: string;
 }
 
+/** Asset extraction (uasset-io v1.28): the exports of `classes` in the selected packages. */
+export interface SavedAssetClassExtractionOptions extends SavedAssetExtractionOptions {
+	/** Full class paths such as `/Script/Engine.Texture2D`, or bare class names; 1 to 64. */
+	readonly classes: readonly string[];
+}
+
 /**
  * Package-text extraction to staging files, off the event stream (uasset-io v1.19): each package's
  * `SavedAssetPackageTextEvent` becomes a JSON line in `<directory>/<group>.ndjson`, where
@@ -484,6 +493,13 @@ export interface AssetReaderApi {
 	readonly extractProjectTextures: (
 		options: SavedAssetExtractionOptions
 	) => Stream.Stream<SavedAssetTextureExtractionEvent, AssetReaderError>;
+	/**
+	 * Requires uasset-io v1.28: streams each selected package's exports of the requested classes
+	 * as an inspection, one package at a time, reading only the header and those exports.
+	 */
+	readonly extractProjectAssets?: (
+		options: SavedAssetClassExtractionOptions
+	) => Stream.Stream<SavedAssetExtractionEvent, AssetReaderError>;
 	readonly readAsset: (
 		assetPath: string
 	) => Effect.Effect<SavedAssetInspection, AssetReaderError>;
@@ -843,6 +859,18 @@ function makeAssetReader(
 					decode: (result) =>
 						result.kind === "extract_texture" ? result.event : undefined
 				});
+	const extractProjectAssets = (options: SavedAssetClassExtractionOptions) =>
+		options.paths?.length === 0
+			? Stream.empty
+			: protocolProjectionStream({
+					configuration,
+					extraction: options,
+					projection: "assets",
+					classes: options.classes,
+					scanStore,
+					decode: (result) =>
+						result.kind === "extract_assets" ? result.event : undefined
+				});
 	const discoverAssets = Effect.fn("AssetReader.discoverAssets")(function* (projectRoot: string) {
 		return yield* discoverSavedAssetsWith(configuration, projectRoot);
 	});
@@ -1078,6 +1106,7 @@ function makeAssetReader(
 		extractProjectTextPackages,
 		stageProjectTextPackages,
 		extractProjectTextures,
+		extractProjectAssets,
 		readAsset,
 		readBlueprint,
 		compareBlueprints,
@@ -1372,6 +1401,35 @@ export function extractProjectTextures(
 ): Stream.Stream<SavedAssetTextureExtractionEvent, AssetReaderError, AssetReader> {
 	return Stream.unwrap(
 		Effect.map(AssetReader, (reader) => reader.extractProjectTextures(options))
+	);
+}
+
+/**
+ * Streams each selected package's exports of `classes` as an inspection without package metadata,
+ * one package at a time, then the closing summary. Packages without such an export are skipped.
+ */
+export function extractProjectAssets(
+	options: SavedAssetClassExtractionOptions
+): Stream.Stream<SavedAssetExtractionEvent, AssetReaderError, AssetReader> {
+	return Stream.unwrap(
+		Effect.map(
+			AssetReader,
+			(reader) =>
+				reader.extractProjectAssets?.(options) ??
+				Stream.fail(
+					new AssetReaderError({
+						kind: "contract",
+						code: "unsupported_capability",
+						operation: "extract_assets",
+						message: "This AssetReader does not provide asset extraction.",
+						path: options.projectRoot,
+						retrySafe: false,
+						recovery:
+							"Use an asset reader with uasset-io asset extraction (v1.28 or later).",
+						nextStep: "fix_input"
+					})
+				)
+		)
 	);
 }
 

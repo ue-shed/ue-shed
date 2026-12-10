@@ -725,6 +725,48 @@ pub(crate) fn read_remaining_package_bytes(
     Ok(())
 }
 
+/// [`open_and_parse_header`] that first reads the header as a [`HeaderIndex`] and parses it in
+/// full only when `wanted` accepts it, so skipped packages build no object paths. `Ok(None)` is
+/// a header `wanted` declined; malformed headers fail as [`open_and_parse_header`] fails them.
+pub(crate) fn open_and_parse_header_if(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+    wanted: impl FnOnce(&HeaderIndex<'_>) -> bool,
+) -> Result<Option<(Package, File, usize, usize)>, Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, header_len, bytes_read) =
+        read_header_into(&mut file, file_len, scratch, cancellation)?;
+    checkpoint(cancellation, "inspection")?;
+    let header = &scratch[..header_len];
+    let index = HeaderIndex::parse_with_summary(header, file_len, summary.clone())
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    if !wanted(&index) {
+        return Ok(None);
+    }
+    drop(index);
+    let package = Package::parse_header_with_summary(header, file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok(Some((package, file, bytes_read, file_len)))
+}
+
+/// Continues an [`open_and_parse_header`] read up to byte `to`, so `scratch[..to]` holds the
+/// package's leading bytes without reading the rest of the file.
+pub(crate) fn read_package_prefix(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    bytes_read: usize,
+    to: usize,
+) -> Result<(), Failure> {
+    if bytes_read < to {
+        read_span(file, scratch, bytes_read, to)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn trim_header_scratch(scratch: &mut Vec<u8>) {
     release_large_scratch(scratch);
 }

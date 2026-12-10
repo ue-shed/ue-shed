@@ -473,6 +473,24 @@ function observeProtocolResult(result: UAssetIoResult, telemetry: ProtocolTeleme
 				);
 			}
 			return;
+		case "extract_assets":
+			if (result.event.event === "asset_package") {
+				telemetry.inspectedFiles += 1;
+				telemetry.readBytes += result.event.fileBytes;
+				if (result.event.inspection.status === "partial") telemetry.partialFailures += 1;
+			}
+			if (result.event.event === "asset_summary") {
+				observeCacheSummary(telemetry, result.event.scannedAssets, result.event.cacheHits);
+				telemetry.inspectedFiles = Math.max(
+					telemetry.inspectedFiles,
+					result.event.scannedAssets
+				);
+				telemetry.partialFailures = Math.max(
+					telemetry.partialFailures,
+					result.event.partialAssets + result.event.failedAssets
+				);
+			}
+			return;
 	}
 }
 
@@ -675,6 +693,7 @@ export function makeProtocolRequest(
 	}
 	if (operation.kind === "compare_blueprints") return { ...fields, operation };
 	if (operation.kind === "package_header") return { ...fields, operation };
+	if (operation.kind === "extract_assets") return { ...fields, operation };
 	// v1.23 Project Index shapes (plugin scope, change reports) are supersets of the older ones;
 	// a v1.25 refresh or rebuild also sets its change report limit, and a v1.26 refresh names the
 	// paths that changed.
@@ -2241,6 +2260,8 @@ function projectionBatches(
 /** The package path a projection record belongs to; summaries have none. */
 function projectionRecordPath(result: UAssetIoResult): string | undefined {
 	if (result.kind === "staged_text_package") return result.path;
+	if (result.kind === "extract_assets")
+		return result.event.event === "asset_package" ? result.event.inspection.path : undefined;
 	if (
 		result.kind === "extract_text" ||
 		result.kind === "extract_text_packages" ||
@@ -2252,14 +2273,23 @@ function projectionRecordPath(result: UAssetIoResult): string | undefined {
 
 type ProjectionSummary = Extract<
 	UAssetIoResult,
-	{ readonly kind: "extract_text" | "extract_text_packages" | "extract_texture" }
->["event"] & { readonly event: "text_summary" | "texture_summary" };
+	{
+		readonly kind:
+			| "extract_text"
+			| "extract_text_packages"
+			| "extract_texture"
+			| "extract_assets";
+	}
+>["event"] & { readonly event: "text_summary" | "texture_summary" | "asset_summary" };
 
 function projectionSummary(result: UAssetIoResult): ProjectionSummary | undefined {
 	return (result.kind === "extract_text" ||
 		result.kind === "extract_text_packages" ||
-		result.kind === "extract_texture") &&
-		(result.event.event === "text_summary" || result.event.event === "texture_summary")
+		result.kind === "extract_texture" ||
+		result.kind === "extract_assets") &&
+		(result.event.event === "text_summary" ||
+			result.event.event === "texture_summary" ||
+			result.event.event === "asset_summary")
 		? result.event
 		: undefined;
 }
@@ -2279,18 +2309,28 @@ function withSummaryCounts(result: UAssetIoResult, counts: ScanSummaryCounts): U
 			return result.event.event === "texture_summary"
 				? { ...result, event: { ...result.event, ...counts } }
 				: result;
+		case "extract_assets":
+			return result.event.event === "asset_summary"
+				? { ...result, event: { ...result.event, ...counts } }
+				: result;
 		default:
 			return result;
 	}
 }
 
-type ProjectionOperation = "extract_text" | "extract_text_packages" | "extract_texture";
+type ProjectionOperation =
+	| "extract_text"
+	| "extract_text_packages"
+	| "extract_texture"
+	| "extract_assets";
 
 /** What a projection request is built from. */
 interface ProjectionRequestOptions {
 	readonly configuration: AssetReaderConfiguration;
 	readonly extraction: SavedAssetExtractionOptions;
-	readonly projection: "text" | "text_packages" | "texture";
+	readonly projection: "text" | "text_packages" | "texture" | "assets";
+	/** The classes an `assets` projection decodes (uasset-io v1.28). */
+	readonly classes?: readonly string[];
 	readonly staging?: ProjectionStaging;
 }
 
@@ -2322,11 +2362,13 @@ function makeProjectionRequest(
 							}
 						: { directory: staging.directory, groups: [...staging.groups] }
 				}
-			: operation === "extract_text"
-				? { kind: operation, ...selection }
-				: operation === "extract_texture"
+			: operation === "extract_assets"
+				? { kind: operation, ...selection, classes: [...(options.classes ?? [])] }
+				: operation === "extract_text"
 					? { kind: operation, ...selection }
-					: { kind: operation, ...selection },
+					: operation === "extract_texture"
+						? { kind: operation, ...selection }
+						: { kind: operation, ...selection },
 		{
 			...(options.extraction.concurrency === undefined
 				? undefined
@@ -2343,9 +2385,11 @@ function makeProjectionRequest(
 					? staging.snapshots
 						? 20
 						: 19
-					: options.projection === "text_packages" || options.projection === "text"
-						? 18
-						: 0
+					: options.projection === "assets"
+						? 28
+						: options.projection === "text_packages" || options.projection === "text"
+							? 18
+							: 0
 		}
 	);
 }
@@ -2369,7 +2413,9 @@ export function protocolProjectionStream<A>(
 			? "extract_text"
 			: options.projection === "text_packages"
 				? "extract_text_packages"
-				: "extract_texture";
+				: options.projection === "assets"
+					? "extract_assets"
+					: "extract_texture";
 	const projectRoot = options.extraction.projectRoot;
 	const maximumAssets = options.extraction.maximumAssets;
 	const batches = projectionBatches(

@@ -1,6 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { relative } from "node:path";
-import { isFullScanEntry, scanSavedProject, type AssetReader } from "@ue-shed/unreal-assets";
+import type { AssetReader } from "@ue-shed/unreal-assets";
 import { Effect, Schema } from "effect";
 import {
 	TextureLodGroupSettings,
@@ -12,6 +11,7 @@ import {
 	type TextureCookFacts,
 	type TextureCookSettings
 } from "./cooked-texture.js";
+import { foldProjectAssets } from "./saved-assets.js";
 import { AuditRuleId, type ScanDiagnostic } from "./schema.js";
 import { TextureAuditScanError } from "./texture.js";
 
@@ -325,47 +325,29 @@ export const auditCookedTextures = Effect.fn("AssetAudits.auditCookedTextures")(
 		readonly projectRoot: string;
 		readonly policy: CookedTexturePolicy;
 	}): Effect.fn.Return<CookedTextureAuditReport, TextureAuditScanError, AssetReader> {
-		const scan = yield* scanSavedProject({
-			classes: ["/Script/Engine.Texture2D"],
-			projectRoot: options.projectRoot
-		}).pipe(
-			Effect.mapError(
-				(error) =>
-					new TextureAuditScanError({
-						cause: error,
-						code: error.kind === "discovery" ? "invalid_project" : "scan_failed",
-						message: error.message,
-						recovery:
-							error.kind === "discovery"
-								? "Choose an Unreal project directory containing a Content folder."
-								: "Retry the scan, then verify the saved-asset reader is installed.",
-						retrySafe: error.retrySafe,
-						nextStep: error.kind === "discovery" ? "fix_input" : error.nextStep
-					})
-			)
+		const found: TextureCookFacts[] = [];
+		const scan = yield* foldProjectAssets(
+			{ classes: ["/Script/Engine.Texture2D"], projectRoot: options.projectRoot },
+			found,
+			(textures, inspection) => {
+				textures.push(...textureCookFactsFromInspection(inspection));
+			}
 		);
-		const entries = scan.assets.filter(isFullScanEntry);
-		const textures = entries.flatMap((entry) =>
-			textureCookFactsFromInspection(entry.inspection)
-		);
+		const textures = scan.state;
 		const evaluated = evaluateCookedTexturePolicy(textures, options.policy);
 		const { excluded, unavailable, ...report } = evaluated;
 		return {
 			...report,
-			status: scan.failures.length > 0 ? "partial" : "complete",
+			status: scan.diagnostics.length > 0 ? "partial" : "complete",
 			coverage: {
-				texturePackages: entries.length,
+				texturePackages: scan.packages,
 				textures: textures.length,
 				excluded,
 				estimated: evaluated.textures.length - unavailable,
 				unavailable,
-				failedPackages: scan.failures.length
+				failedPackages: scan.diagnostics.length
 			},
-			diagnostics: scan.failures.map((failure) => ({
-				code: failure.code,
-				message: failure.message,
-				filePath: relative(options.projectRoot, failure.path)
-			}))
+			diagnostics: scan.diagnostics
 		};
 	}
 );

@@ -28,7 +28,8 @@ import {
 	SavedAssetScanSummary,
 	SavedAssetTextExtractionEvent,
 	SavedAssetPackageTextEvent,
-	SavedAssetTextureExtractionEvent
+	SavedAssetTextureExtractionEvent,
+	SavedAssetExtractionEvent
 } from "./uasset-inspection.js";
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -692,6 +693,16 @@ const PackageHeaderOperation = Schema.Struct({
 	fileBytes: PositiveInt,
 	packagePath: Schema.optionalKey(NonEmptyString)
 });
+/**
+ * v1.28: every export of `classes` in the selected packages, decoded as an inspection asset and
+ * streamed one package at a time. `classes` match as scan `classes` filters do: a full class path,
+ * or a bare class name. The reader reads only each package's header and those exports.
+ */
+const ExtractAssetsOperation = Schema.Struct({
+	...UAssetIoProjectSelection.fields,
+	kind: Schema.Literal("extract_assets"),
+	classes: Schema.Array(NonEmptyString).check(Schema.isMinLength(1), Schema.isMaxLength(64))
+});
 const GameTextIndexOperation = Schema.Struct({
 	kind: Schema.Literal("game_text_index"),
 	request: GameTextIndexBuildRequest
@@ -794,6 +805,7 @@ export const UAssetIoOperation = Schema.Union([
 	ProjectIndexProjectedQueryOperation,
 	CompareBlueprintsOperation,
 	PackageHeaderOperation,
+	ExtractAssetsOperation,
 	StagedPackageTextOperation,
 	SnapshotPackageTextOperation,
 	PackageTextOperation
@@ -939,6 +951,18 @@ export const UAssetIoRequest = Schema.Union([
 			Schema.fieldsAssign({
 				version: Schema.Struct({
 					major: Schema.Literal(1),
+					minor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(28))
+				})
+			})
+		).annotate({ identifier: "UAssetIoExtractAssetsContract" }),
+		operation: ExtractAssetsOperation
+	}),
+	Schema.Struct({
+		...RequestFields,
+		contract: UAssetIoContract.pipe(
+			Schema.fieldsAssign({
+				version: Schema.Struct({
+					major: Schema.Literal(1),
 					minor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(20))
 				})
 			})
@@ -984,6 +1008,7 @@ const UAssetIoOperationKind = Schema.Literals([
 	"extract_text",
 	"extract_text_packages",
 	"extract_texture",
+	"extract_assets",
 	"saved_world",
 	"project_index_status",
 	"project_index_refresh",
@@ -1045,6 +1070,11 @@ export const UAssetIoResult = Schema.Union([
 	Schema.Struct({
 		event: SavedAssetTextureExtractionEvent,
 		kind: Schema.Literal("extract_texture")
+	}),
+	/** v1.28: one package's exports of the requested classes, or the closing summary. */
+	Schema.Struct({
+		event: SavedAssetExtractionEvent,
+		kind: Schema.Literal("extract_assets")
 	}),
 	Schema.Struct({ kind: Schema.Literal("saved_world"), world: SavedWorld }),
 	Schema.Struct({

@@ -200,6 +200,32 @@ bytecode reconstruction, and package mutation are outside this boundary. A non-e
 `coverage_gaps` array means the topology remains useful but a reference,
 native property payload, or node-subclass tail was not fully projected.
 
+## Reading the exports of chosen classes
+
+`extractProjectAssets({ projectRoot, classes })` streams each package's exports of `classes` as a
+`SavedAssetInspection`, one package at a time, then an `asset_summary`. Classes match as scan
+`classes` filters do. Each inspection holds only those exports and no package metadata, and the
+reader reads only the package's header and those exports, never bulk data saved after them. Use it
+instead of a full-depth `scanSavedProject` when a project-wide pass needs a few classes, such as
+every `Texture2D`: the full scan decodes every export of each matching package and returns them all
+at once. It needs native protocol minor 1.28.
+
+```ts
+import { Effect, Stream } from "effect";
+import { extractProjectAssets } from "@ue-shed/unreal-assets";
+
+const textureCount = extractProjectAssets({
+	projectRoot: "C:/Projects/Example",
+	classes: ["/Script/Engine.Texture2D"]
+}).pipe(
+	Stream.runFold(
+		() => 0,
+		(count, event) =>
+			event.event === "asset_package" ? count + event.inspection.assets.length : count
+	)
+);
+```
+
 ## Reading a header from a package's leading bytes
 
 `readSavedPackageHeader` reads one package's header from a file that holds only the package's

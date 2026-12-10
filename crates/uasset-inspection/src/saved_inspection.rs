@@ -14,7 +14,7 @@ use uasset_parser::asset::{
     DecodedAsset, EnumCppForm, PRIMARY_DATA_ASSET_CLASS, SKELETON_CLASS, USERDEFINEDENUM_CLASS,
     USERDEFINEDSTRUCT_CLASS,
 };
-use uasset_parser::package::{ObjectPath, PackageErrorKind, PackageIndex};
+use uasset_parser::package::{Export, ObjectPath, PackageErrorKind, PackageIndex};
 use uasset_parser::property::{
     PropertyRecord, PropertyStream, PropertyValue, TextHistory as ParserTextHistory,
 };
@@ -46,6 +46,30 @@ pub fn inspect_package_with_checkpoint(
     checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
     cache: Option<&DecodedExports>,
 ) -> Result<(SavedAssetInspection, bool), InspectionError> {
+    inspect_selected_exports(path, bytes, package, checkpoint, cache, None)
+}
+
+/// Inspects only the exports `select` accepts, leaving out package metadata, so `bytes` needs to
+/// hold only the header and those exports' serialized ranges. Undecodable selected exports are
+/// reported in `decode_errors` as a full inspection reports them.
+pub fn inspect_package_exports_with_checkpoint(
+    path: &str,
+    bytes: &[u8],
+    package: &Package,
+    checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
+    select: &dyn Fn(&Export) -> bool,
+) -> Result<(SavedAssetInspection, bool), InspectionError> {
+    inspect_selected_exports(path, bytes, package, checkpoint, None, Some(select))
+}
+
+fn inspect_selected_exports(
+    path: &str,
+    bytes: &[u8],
+    package: &Package,
+    checkpoint: &impl Fn(&'static str) -> Result<(), InspectionError>,
+    cache: Option<&DecodedExports>,
+    select: Option<&dyn Fn(&Export) -> bool>,
+) -> Result<(SavedAssetInspection, bool), InspectionError> {
     checkpoint("parsing")?;
 
     let version = &package.summary.versions;
@@ -66,6 +90,9 @@ pub fn inspect_package_with_checkpoint(
     };
     let mut decoder = AssetDecodeSession::new(&context);
     for (index, export) in package.exports.iter().enumerate() {
+        if select.is_some_and(|select| !select(export)) {
+            continue;
+        }
         let decoded = DecodedExports::decode_with_session(cache, index, export, &mut decoder);
         if let Err(error) = &*decoded {
             decode_errors.push(SavedAssetDecodeError {
@@ -82,7 +109,7 @@ pub fn inspect_package_with_checkpoint(
     }
     checkpoint("inspection")?;
 
-    let metadata = match package.read_metadata(bytes) {
+    let metadata = match select.map_or_else(|| package.read_metadata(bytes), |_| Ok(None)) {
         Ok(metadata) => metadata.filter(|data| !data.root.is_empty() || !data.objects.is_empty()),
         Err(error) => {
             decode_errors.push(SavedAssetDecodeError {

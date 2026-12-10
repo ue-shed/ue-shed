@@ -1,14 +1,8 @@
-import { relative } from "node:path";
-import {
-	isFullScanEntry,
-	scanSavedProject,
-	type AssetReader,
-	type SavedAssetInspection,
-	type SavedProperty
-} from "@ue-shed/unreal-assets";
+import type { AssetReader, SavedAssetInspection, SavedProperty } from "@ue-shed/unreal-assets";
 import { Effect } from "effect";
+import { foldProjectAssets } from "./saved-assets.js";
 import type { ScanDiagnostic } from "./schema.js";
-import { TextureAuditScanError } from "./texture.js";
+import type { TextureAuditScanError } from "./texture.js";
 
 // Paper2D's load-time sprite rescale (PaperSprite.cpp PostLoad, NeedRescaleSpriteData and
 // RescaleSpriteData; identical in Unreal 5.7 and 5.8) predicted from saved packages.
@@ -167,45 +161,42 @@ export interface PaperSpriteAuditReport {
 	readonly diagnostics: readonly ScanDiagnostic[];
 }
 
+/** What the sprite audit keeps while packages stream: texture sizes by lower-cased path. */
+interface SpriteScan {
+	readonly textures: Map<string, Vector2>;
+	readonly sprites: PaperSpriteFacts[];
+}
+
 /** Checks every saved Paper2D sprite against the current size of its source texture. */
 export const auditPaperSprites = Effect.fn("AssetAudits.auditPaperSprites")(function* (options: {
 	readonly projectRoot: string;
 	readonly resizeSpriteData: boolean;
 }): Effect.fn.Return<PaperSpriteAuditReport, TextureAuditScanError, AssetReader> {
-	const scan = yield* scanSavedProject({
-		classes: ["/Script/Paper2D.PaperSprite", "/Script/Engine.Texture2D"],
-		projectRoot: options.projectRoot
-	}).pipe(
-		Effect.mapError(
-			(error) =>
-				new TextureAuditScanError({
-					cause: error,
-					code: error.kind === "discovery" ? "invalid_project" : "scan_failed",
-					message: error.message,
-					recovery:
-						error.kind === "discovery"
-							? "Choose an Unreal project directory containing a Content folder."
-							: "Retry the scan, then verify the saved-asset reader is installed.",
-					retrySafe: error.retrySafe,
-					nextStep: error.kind === "discovery" ? "fix_input" : error.nextStep
-				})
-		)
+	// Sprites wait for every texture size; only their facts and the sizes are kept. Unreal names
+	// ignore case, so a sprite may reference `/Game/A/t_rock` saved as `T_Rock`.
+	const found: SpriteScan = { textures: new Map(), sprites: [] };
+	const scan = yield* foldProjectAssets(
+		{
+			classes: ["/Script/Paper2D.PaperSprite", "/Script/Engine.Texture2D"],
+			projectRoot: options.projectRoot
+		},
+		found,
+		(state, inspection) => {
+			for (const asset of inspection.assets) {
+				const size = textureImportedSize(asset);
+				if (size && asset.kind === "UObject")
+					state.textures.set(asset.object_path.toLowerCase(), size);
+				const facts = paperSpriteFacts(asset);
+				if (facts) state.sprites.push(facts);
+			}
+		}
 	);
-	const assets = scan.assets.filter(isFullScanEntry).flatMap((entry) => entry.inspection.assets);
-	const textures = new Map<string, Vector2>();
-	for (const asset of assets) {
-		const size = textureImportedSize(asset);
-		if (size && asset.kind === "UObject") textures.set(asset.object_path, size);
-	}
-	const sprites = assets.flatMap((asset) => {
-		const facts = paperSpriteFacts(asset);
-		return facts ? [facts] : [];
-	});
+	const { textures, sprites } = scan.state;
 	const checks = sprites
 		.map((sprite) =>
 			checkPaperSprite(
 				sprite,
-				sprite.sourceTexture ? textures.get(sprite.sourceTexture) : undefined,
+				sprite.sourceTexture ? textures.get(sprite.sourceTexture.toLowerCase()) : undefined,
 				options.resizeSpriteData
 			)
 		)
@@ -213,14 +204,10 @@ export const auditPaperSprites = Effect.fn("AssetAudits.auditPaperSprites")(func
 		.sort((left, right) => left.objectPath.localeCompare(right.objectPath));
 	return {
 		schemaVersion: 1,
-		status: scan.failures.length > 0 ? "partial" : "complete",
+		status: scan.diagnostics.length > 0 ? "partial" : "complete",
 		resizeSpriteData: options.resizeSpriteData,
-		coverage: { sprites: sprites.length, failedPackages: scan.failures.length },
+		coverage: { sprites: sprites.length, failedPackages: scan.diagnostics.length },
 		sprites: checks,
-		diagnostics: scan.failures.map((failure) => ({
-			code: failure.code,
-			message: failure.message,
-			filePath: relative(options.projectRoot, failure.path)
-		}))
+		diagnostics: scan.diagnostics
 	};
 });

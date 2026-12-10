@@ -157,4 +157,33 @@ describe("inspection-wire-validation", () => {
 		expect(isValidInspectOrAuthoringEvent(nanFloat)).toBe(false);
 		expect(() => decodeStrictEvent(nanFloat)).toThrow();
 	});
+
+	it("accepts extract_assets package frames and rejects malformed ones", () => {
+		const assetEvent = () => {
+			const { result, ...event } = baseInspectEvent();
+			return {
+				...event,
+				result: {
+					kind: "extract_assets" as const,
+					event: {
+						event: "asset_package" as const,
+						fileBytes: 68_932,
+						inspection: result.inspection
+					}
+				}
+			};
+		};
+		expect(isValidInspectOrAuthoringEvent(assetEvent())).toBe(true);
+		expect(decodeStrictEvent(assetEvent())).toEqual(assetEvent());
+
+		const negativeBytes = assetEvent();
+		Object.assign(negativeBytes.result.event, { fileBytes: -1 });
+		expect(isValidInspectOrAuthoringEvent(negativeBytes)).toBe(false);
+		expect(() => decodeStrictEvent(negativeBytes)).toThrow();
+
+		const extraKey = assetEvent();
+		Object.assign(extraKey.result.event, { extra: true });
+		expect(isValidInspectOrAuthoringEvent(extraKey)).toBe(false);
+		expect(() => decodeStrictEvent(extraKey)).toThrow();
+	});
 });

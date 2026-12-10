@@ -318,10 +318,22 @@ carries every field, as before. The worker rejects `union` and `fields` below mi
 `accepted`. A host whose worker predates 1.27 can send the same header query without `fields` and
 drop what it did not ask for; a union has no such fallback.
 
+Minor version 1.28 adds `extract_assets`, a projection of the exports of chosen classes. Its
+selection matches `extract_text`, plus `classes`: 1 to 64 class filters that match as scan
+`classes` filters do (a full class path, or a bare class name). Each selected package with such an
+export yields one `asset_package` result carrying `fileBytes` and an `inspection` whose `assets` and
+`decode_errors` cover only those exports and which has no `metadata`; other packages are skipped
+after their header. The worker reads each package's header and then only up to the end of the last
+selected export, so bulk data saved after the exports (texture pixels, for example) is never read.
+Results stream one package at a time in path order, followed by `asset_summary` (`depth: "assets"`).
+Packages that cannot be read or parsed are summary diagnostics. The worker rejects the operation
+below minor 28, and an empty or oversized `classes`, before `accepted`.
+
 ### Active package input budget
 
 `limits.maximumInFlightPackageBytes` is an optional positive integer byte limit for text and
-texture projection. Omission uses 268,435,456 bytes (256 MiB), independently of
+texture projection. Texture and asset projections read only a package's header and selected
+exports, so they charge each package 1 MiB rather than its file size. Omission uses 268,435,456 bytes (256 MiB), independently of
 `limits.concurrency`. Workers admit the first fitting package in the bounded delivery window;
 smaller inputs may pass a waiting larger one. An input larger than the whole limit starts only
 when no other package is active and runs alone, including against zero-byte inputs. Credits are

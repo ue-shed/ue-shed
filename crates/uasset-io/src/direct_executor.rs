@@ -57,9 +57,8 @@ pub(crate) use project_io::package_header_with_cancellation;
 pub(crate) use project_io::package_text_events;
 pub(crate) use project_io::{ProjectionStreamEvent, SavedWorldReadOptions, SkippedPropertyDetail};
 pub(crate) use project_io::{
-    extract_text, extract_text_streaming, extract_texture, extract_texture_with_cancellation,
-    saved_world_with_cancellation_and_progress, saved_world_with_options, scan,
-    scan_with_cancellation,
+    extract_streaming, extract_text, extract_texture, saved_world_with_cancellation_and_progress,
+    saved_world_with_options, scan, scan_with_cancellation,
 };
 
 #[derive(Debug, Default)]

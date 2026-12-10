@@ -1,9 +1,8 @@
 //! Schema-provider seam for reflected class and struct shapes.
 
-use once_cell::sync::Lazy;
+use once_cell::sync::{Lazy, OnceCell};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use crate::native::{CompiledLayout, NativeLayout};
 use crate::package::ObjectPath;
@@ -159,7 +158,7 @@ struct EmbeddedLayout {
     layout: &'static NativeLayout,
     /// The pre-validated, pre-sized layout for direct decoding into `PropertyValue` without
     /// `BTreeMap` lookups or `NativeValue` intermediates; `None` if it fails validation.
-    compiled: OnceLock<Option<CompiledLayout>>,
+    compiled: OnceCell<Option<CompiledLayout>>,
 }
 impl EmbeddedLayout {
     fn compiled(&self) -> Option<&CompiledLayout> {
@@ -215,7 +214,7 @@ static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
         .values()
         .map(|layout| EmbeddedLayout {
             layout,
-            compiled: OnceLock::new(),
+            compiled: OnceCell::new(),
         })
         .collect();
     let mut layout_addresses: Box<[(usize, usize)]> = layouts

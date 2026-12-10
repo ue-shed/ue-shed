@@ -2,7 +2,8 @@
 // editor wrote the same arrays as it merged them; both must give the same collision settings.
 // The engine matrix runs this per engine with its own fixture evidence.
 
-import { readFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { it } from "@effect/vitest";
 import { ConfigExplorerNodeLive } from "@ue-shed/config-explorer";
@@ -47,7 +48,7 @@ describe.skipIf(engineRoot === undefined)("collision settings from Config Explor
 				readFileSync(join(evidenceDirectory, "composed-state.json"), "utf8")
 			) as Evidence;
 			const read = yield* readProjectCollisionSettings({
-				projectRoot: fixtureRoot,
+				projectDescriptor: join(fixtureRoot, "UEShedFixture.uproject"),
 				engineRoot: engineRoot!,
 				platform: "Windows"
 			});
@@ -88,6 +89,42 @@ describe.skipIf(engineRoot === undefined)("collision settings from Config Explor
 				read.settings.channels.length
 			);
 			expect(withoutOrigins(read.settings)).toEqual(withoutOrigins(fromEditor));
+		}).pipe(
+			Effect.provide(Layer.mergeAll(ConfigExplorerNodeLive, EngineInstallationDiscoveryLive))
+		)
+	);
+
+	it.effect("read a project folder with two .uproject files through the one named", () =>
+		Effect.gen(function* () {
+			// A project root beside a second descriptor, as a game and its tools project can be.
+			const root = mkdtempSync(join(tmpdir(), "ue-shed-collision-two-descriptors-"));
+			try {
+				cpSync(join(fixtureRoot, "Config"), join(root, "Config"), { recursive: true });
+				cpSync(
+					join(fixtureRoot, "UEShedFixture.uproject"),
+					join(root, "UEShedFixture.uproject")
+				);
+				cpSync(
+					join(fixtureRoot, "UEShedFixture.uproject"),
+					join(root, "UEShedTools.uproject")
+				);
+				const fromCopy = yield* readProjectCollisionSettings({
+					projectDescriptor: join(root, "UEShedFixture.uproject"),
+					engineRoot: engineRoot!,
+					platform: "Windows"
+				});
+				const fromFixture = yield* readProjectCollisionSettings({
+					projectDescriptor: join(fixtureRoot, "UEShedFixture.uproject"),
+					engineRoot: engineRoot!,
+					platform: "Windows"
+				});
+				expect(withoutOrigins(fromCopy.settings)).toEqual(
+					withoutOrigins(fromFixture.settings)
+				);
+				expect(fromCopy.settings.profiles.length).toBeGreaterThan(0);
+			} finally {
+				rmSync(root, { recursive: true, force: true });
+			}
 		}).pipe(
 			Effect.provide(Layer.mergeAll(ConfigExplorerNodeLive, EngineInstallationDiscoveryLive))
 		)

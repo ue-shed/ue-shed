@@ -366,6 +366,30 @@ describe("component collision", () => {
 		expect(result.collisionEnabled).toMatchObject({ reason: "mesh_default_collision" });
 	});
 
+	it("never takes a default past an archetype that could not be read", () => {
+		// The placed box saved its profile; the template below it was saved before UE 4.27, so
+		// what it saved of the body instance is unknown, though the chain ends at a native class.
+		const result = resolveComponentCollision(
+			component([
+				saved("BodyInstance.CollisionProfileName", "Custom", 0),
+				{
+					path: "BodyInstance",
+					source: "unresolved",
+					reason: "unsupported_version",
+					unresolved_path: "/Game/BP_Test.BP_Test_C.Box_GEN_VARIABLE0"
+				}
+			]),
+			settings,
+			{ nativeProfiles: { "/Script/Engine.BoxComponent": "OverlapAllDynamic" } }
+		);
+		expect(result.status).not.toBe("complete");
+		expect(result.collisionEnabled).toMatchObject({ known: false, reason: "unresolved" });
+		expect(result.objectType).toMatchObject({ known: false, reason: "unresolved" });
+		expect(result.responses).toMatchObject({ known: false, reason: "unresolved" });
+		if (!result.objectType.known)
+			expect(result.objectType.detail).toContain("unsupported_version");
+	});
+
 	it("reports a broken archetype chain", () => {
 		const result = resolveComponentCollision(
 			component([{ path: "BodyInstance", source: "unresolved" }], {

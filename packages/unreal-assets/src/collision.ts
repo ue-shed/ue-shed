@@ -626,7 +626,10 @@ export type CollisionUnknownReason =
 	| "native_constructor"
 	/** At the native class default, which only engine or project code knows. */
 	| "native_default"
-	/** The archetype chain broke (missing package or export). */
+	/**
+	 * The archetype chain broke (missing package or export), or an object on it could not be read
+	 * (saved before UE 4.27) and may have saved the value.
+	 */
 	| "unresolved"
 	/** A static mesh component using its mesh's default collision. */
 	| "mesh_default_collision";
@@ -718,8 +721,26 @@ type Member<T> =
 			readonly detail: string;
 	  };
 
+/** Whether an `unresolved` field at `fieldPath` covers `path`: the same path or a parent of it. */
+function covers(fieldPath: string, path: string): boolean {
+	return (
+		fieldPath === path || path.startsWith(`${fieldPath}.`) || path.startsWith(`${fieldPath}[`)
+	);
+}
+
 /** A member no link saved: the native class default, or why it cannot be known. */
-function unsavedMember<T>(component: EffectiveExport): Member<T> {
+function unsavedMember<T>(component: EffectiveExport, path: string): Member<T> {
+	// An object the search stopped at may have saved it: it could not be read.
+	const unreadable = component.fields.find(
+		(field) => field.source === "unresolved" && covers(field.path, path)
+	);
+	if (unreadable !== undefined) {
+		return {
+			kind: "unknown",
+			reason: "unresolved",
+			detail: `${unreadable.unresolved_path ?? "An archetype"} could not be read (${unreadable.reason ?? "unresolved"}) and may have saved it.`
+		};
+	}
 	const end = component.chain_end;
 	if (end.kind === "unresolved") {
 		return {
@@ -747,7 +768,7 @@ function scalarMember(component: EffectiveExport, path: string): Member<string> 
 	const field = savedField(component, path);
 	return field?.value !== undefined
 		? { kind: "saved", value: field.value, owner: field.owner ?? "", depth: field.depth ?? 0 }
-		: unsavedMember(component);
+		: unsavedMember(component, path);
 }
 
 interface SavedResponse {
@@ -762,7 +783,7 @@ function responseArrayMember(component: EffectiveExport): Member<ReadonlyArray<S
 			field.source === "saved" &&
 			(field.path === RESPONSE_ARRAY_PATH || field.path.startsWith(`${RESPONSE_ARRAY_PATH}[`))
 	);
-	if (fields.length === 0) return unsavedMember(component);
+	if (fields.length === 0) return unsavedMember(component, RESPONSE_ARRAY_PATH);
 	const items = new Map<number, { channel?: string; response?: CollisionResponse }>();
 	for (const field of fields) {
 		const match = /^\[(\d+)\]\.(Channel|Response)$/u.exec(

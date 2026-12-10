@@ -24,6 +24,8 @@ import {
 	type ComponentCollision
 } from "@ue-shed/unreal-assets";
 import { Effect, Layer } from "effect";
+import { readdir, stat } from "node:fs/promises";
+import { dirname, extname, join, resolve } from "node:path";
 import { observeCliOperation } from "../cli-observe.js";
 import { CliCommandError, CliRuntime, printJson } from "../cli-runtime.js";
 import type { CliCommand } from "../command-model.js";
@@ -57,24 +59,94 @@ function guided(error: {
 	return commandError(error.message, error.recovery, error, error.nextStep);
 }
 
+/** The project a collision read is for: its root and the `.uproject` that names it. */
+export interface CollisionProject {
+	readonly projectRoot: string;
+	readonly projectDescriptor: string;
+}
+
+const MULTIPLE_DESCRIPTORS_RECOVERY =
+	"Pass --project with the project's .uproject file, which names one project in a folder that holds several.";
+
+function isDescriptor(path: string): boolean {
+	return extname(path).toLowerCase() === ".uproject";
+}
+
+/**
+ * Finds the project of a collision read. `--project` may be the project's `.uproject` or its
+ * folder; without it, the folders above the asset are searched. A folder must hold exactly one
+ * `.uproject`, so a project root with several descriptors is read through `--project <file>`.
+ */
+export const resolveCollisionProject = Effect.fn("Cli.collision.project")(function* (input: {
+	readonly path: string;
+	readonly project?: string;
+}): Effect.fn.Return<CollisionProject, CliCommandError> {
+	if (input.project !== undefined && isDescriptor(input.project)) {
+		const projectDescriptor = resolve(input.project);
+		const isFile = yield* Effect.promise(() =>
+			stat(projectDescriptor).then(
+				(details) => details.isFile(),
+				() => false
+			)
+		);
+		if (!isFile) {
+			return yield* Effect.fail(
+				commandError(
+					`--project ${projectDescriptor} is not a readable .uproject file.`,
+					"Pass the project's .uproject file, or the folder that holds it."
+				)
+			);
+		}
+		return { projectRoot: dirname(projectDescriptor), projectDescriptor };
+	}
+	const target = yield* resolveScanTarget(input.project ?? input.path).pipe(
+		Effect.mapError((error) =>
+			commandError(error.message, MULTIPLE_DESCRIPTORS_RECOVERY, error)
+		)
+	);
+	const descriptors = yield* Effect.promise(() =>
+		readdir(target.projectRoot, { withFileTypes: true }).then(
+			(entries) =>
+				entries
+					.filter((entry) => entry.isFile() && isDescriptor(entry.name))
+					.map((entry) => entry.name),
+			() => []
+		)
+	);
+	const [descriptor, ...others] = descriptors;
+	if (descriptor === undefined || others.length > 0) {
+		return yield* Effect.fail(
+			commandError(
+				`${target.projectRoot} holds ${descriptors.length} .uproject files, not one.`,
+				MULTIPLE_DESCRIPTORS_RECOVERY
+			)
+		);
+	}
+	return {
+		projectRoot: target.projectRoot,
+		projectDescriptor: join(target.projectRoot, descriptor)
+	};
+});
+
 /**
  * The project's collision channels and profiles: the merged `[/Script/Engine.CollisionProfile]`
  * arrays of the engine's Base config and the project's Default config, read by Config Explorer
  * for one platform, sized to the engine's channel count.
  */
 export const readProjectCollisionSettings = Effect.fn("Cli.collision.settings")(function* (input: {
-	readonly projectRoot: string;
+	/** The project's `.uproject`, which names the project even beside other descriptors. */
+	readonly projectDescriptor: string;
 	readonly engineRoot: string;
 	readonly platform: string;
 }) {
 	const engine = yield* (yield* EngineInstallationDiscovery)
-		.resolve({ projectDescriptor: input.projectRoot, explicitRoot: input.engineRoot })
+		.resolve({ projectDescriptor: input.projectDescriptor, explicitRoot: input.engineRoot })
 		.pipe(Effect.mapError(guided));
 	const explorer = yield* ConfigExplorer;
 	const explain = (key: CollisionConfigKey) =>
 		explorer
 			.explain({
-				project: input.projectRoot,
+				project: input.projectDescriptor,
 				engineRoot: engine.root,
 				platform: ConfigPlatform.make(input.platform),
 				family: ConfigFamily.make("Engine"),
@@ -123,9 +195,16 @@ function nativeProfiles(entries: ReadonlyArray<string>) {
 	return Effect.succeed(profiles);
 }
 
-/** Whether saved packages say anything about this export's body instance. */
-function hasBodyInstance(collision: ComponentCollision, savedBody: boolean): boolean {
-	return savedBody || collision.profile.known;
+/**
+ * Whether saved packages say anything about this export's body instance, or an object it
+ * inherits from could not be read, which is never hidden.
+ */
+function hasBodyInstance(
+	collision: ComponentCollision,
+	savedBody: boolean,
+	unreadableBody: boolean
+): boolean {
+	return savedBody || unreadableBody || collision.profile.known;
 }
 
 function sourceText(source: CollisionAnswerSource): string {
@@ -201,17 +280,14 @@ export const runAssetsCollision = Effect.fn("Cli.workflow.assets_collision")(
 			Effect.gen(function* () {
 				const runtime = yield* CliRuntime;
 				const profiles = yield* nativeProfiles(command.nativeProfiles ?? []);
-				const target = yield* resolveScanTarget(command.projectRoot ?? command.path).pipe(
-					Effect.mapError((error) =>
-						commandError(
-							error.message,
-							"Pass --project with the folder that holds the .uproject.",
-							error
-						)
-					)
-				);
+				const target = yield* resolveCollisionProject({
+					path: command.path,
+					...(command.projectRoot === undefined
+						? undefined
+						: { project: command.projectRoot })
+				});
 				const { engine, settings, notRead } = yield* readProjectCollisionSettings({
-					projectRoot: target.projectRoot,
+					projectDescriptor: target.projectDescriptor,
 					engineRoot: command.engineRoot,
 					platform: command.platform ?? DEFAULT_PLATFORM
 				});
@@ -234,11 +310,15 @@ export const runAssetsCollision = Effect.fn("Cli.workflow.assets_collision")(
 					const savedBody = entry.fields.some(
 						(field) => field.source === "saved" && field.path.startsWith("BodyInstance")
 					);
+					const unreadableBody = entry.fields.some(
+						(field) =>
+							field.source === "unresolved" && field.path.startsWith("BodyInstance")
+					);
 					// Without --class, a component that saves nothing of a body instance may not have
 					// one: saved packages do not record the native class hierarchy.
 					if (
 						command.classPattern === undefined &&
-						!hasBodyInstance(collision, savedBody)
+						!hasBodyInstance(collision, savedBody, unreadableBody)
 					) {
 						skipped++;
 						continue;

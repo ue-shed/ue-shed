@@ -48,6 +48,10 @@ const runAssetsVolumes = lazyWorkflow(
 	() => import("../workflows/asset-query.js"),
 	(module) => module.runAssetsVolumes
 );
+const runAssetsCollision = lazyWorkflow(
+	() => import("../workflows/asset-collision.js"),
+	(module) => module.runAssetsCollision
+);
 const runTextReview = lazyWorkflow(
 	() => import("../asset-workflows.js"),
 	(module) => module.runTextReview
@@ -538,6 +542,54 @@ const assetsVolumesCommand = Command.make(
 	)
 );
 
+const assetsCollisionCommand = Command.make(
+	"collision",
+	{
+		path: Argument.String("asset-path"),
+		engineRoot: Flag.String("engine"),
+		projectRoot: optionalFlag("project"),
+		platform: optionalFlag("platform"),
+		classPattern: optionalFlag("class"),
+		namePattern: optionalFlag("name"),
+		nativeProfiles: repeatedStringFlag("native-profile"),
+		format: infoFormatFlag,
+		reader: readerFlag
+	},
+	({
+		path,
+		engineRoot,
+		projectRoot,
+		platform,
+		classPattern,
+		namePattern,
+		nativeProfiles,
+		format,
+		reader
+	}) => {
+		const projectValue = optionalValue(projectRoot);
+		const platformValue = optionalValue(platform);
+		const classValue = optionalValue(classPattern);
+		const nameValue = optionalValue(namePattern);
+		const formatValue = optionalValue(format);
+		return runAssetsCollision({
+			_tag: "AssetsCollision",
+			path,
+			engineRoot,
+			...(projectValue === undefined ? undefined : { projectRoot: projectValue }),
+			...(platformValue === undefined ? undefined : { platform: platformValue }),
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(nameValue === undefined ? undefined : { namePattern: nameValue }),
+			...(nativeProfiles.length === 0 ? undefined : { nativeProfiles }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Effective collision of saved primitive components: the saved body instance with the project's collision profiles."
+	)
+);
+
 export const assetsCommand = Command.make("assets").pipe(
 	Command.withDescription("Inspect saved Unreal assets."),
 	Command.withSubcommands([
@@ -549,6 +601,7 @@ export const assetsCommand = Command.make("assets").pipe(
 		assetsDiffCommand,
 		assetsEffectiveCommand,
 		assetsVolumesCommand,
+		assetsCollisionCommand,
 		assetsScanCommand,
 		...(["blueprint", "sequence"] as const).map((name) =>
 			Command.make(

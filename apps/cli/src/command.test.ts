@@ -282,6 +282,7 @@ it.effect("lists general-purpose asset query subcommands in assets --help", () =
 		expect(text).toContain("diff");
 		expect(text).toContain("effective");
 		expect(text).toContain("volumes");
+		expect(text).toContain("collision");
 		expect(yield* Ref.get(errors)).toBe("");
 		expect(yield* Ref.get(exitCode)).toBe(0);
 	})

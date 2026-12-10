@@ -21,6 +21,7 @@ pub mod package_diff;
 pub mod package_header;
 pub mod projection;
 pub mod query;
+pub mod rich_curve;
 pub mod saved_inspection;
 pub mod saved_world;
 pub mod saved_world_wire;

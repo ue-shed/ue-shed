@@ -49,6 +49,12 @@ properties: `AggGeom` shapes, `CollisionTraceFlag`, `bDoubleSidedGeometry` and `
 Unsaved properties report the class defaults the engine constructors set. Project settings (the
 default shape complexity and named collision profiles) stay host input.
 
+`rich_curve` ports UE 5.7/5.8 `FRichCurve::Eval` in single precision: cubic, weighted cubic,
+linear and constant keys, and cycle, cycle-with-offset, oscillate, linear and constant
+extrapolation. `inspect_curves_bytes` evaluates every saved `FRichCurve` property in a package.
+The shipped editor is built with `/fp:fast`, so unweighted cubic samples can differ from it by a
+few float steps; everything else in the fixture matches bit for bit.
+
 `authoring::inspect_authoring_bytes` returns the saved-file authoring contract 2.1 snapshot
 for exactly one DataTable or Composite DataTable. `authoring::project_authoring_table` accepts
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,

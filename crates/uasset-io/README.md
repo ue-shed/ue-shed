@@ -66,6 +66,13 @@ the default body's profile, collision and object type. Unsaved settings report t
 `CTF_UseDefault` resolves only when the project's `DefaultShapeComplexity` is passed, and a named
 profile's collision comes from the project's profile table when the body loads.
 
+`uasset curves <package> [--at <time>[,<time>...]]` emits schema-1 samples for each saved
+`FRichCurve` property (float, vector and colour curves among them): its key count, default value,
+extrapolation and `[time, value]` pairs from a port of UE 5.7/5.8 `FRichCurve::Eval`, at the given
+times or at each curve's key times. Weighted, linear, constant and extrapolated samples match the
+editor bit for bit; unweighted cubic segments can differ in the last bits, as the 5.7 and 5.8
+editors do from each other.
+
 DataTable authoring and typed inspection now delegate to `uasset-inspection::authoring` and
 `uasset-inspection::saved_inspection`. `protocol_result` re-exports their existing wire models.
 IO owns file reads, cancellation tokens and failure mapping; portable projection calls receive

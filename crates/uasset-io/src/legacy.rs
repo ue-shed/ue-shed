@@ -916,7 +916,7 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|diff|index|inspect|authoring|animation|mesh-components|morph-targets|body-setups|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|diff|index|inspect|authoring|animation|mesh-components|morph-targets|body-setups|curves|scan|saved-world> <path> [options]";
 
 const HELP: &str = concat!(
     "uasset — Unreal asset inspection and project IO\n\n",
@@ -934,6 +934,7 @@ const HELP: &str = concat!(
     "  mesh-components  Count saved mesh instances and audit painted vertex colours (JSON).\n",
     "  morph-targets    List saved morph deltas the engine's delta codec clamps or drops (JSON).\n",
     "  body-setups      Summarize saved body setup collision shapes and settings (JSON).\n",
+    "  curves           Evaluate saved rich curves with the engine's FRichCurve::Eval (JSON).\n",
     "  scan        Scan selected project packages, optionally at header depth.\n",
     "  saved-world Read one saved map and resolve actor transforms.\n",
     "              --skipped-properties package|export (default package): one\n",

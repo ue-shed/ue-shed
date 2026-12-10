@@ -25,10 +25,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use uasset_parser::Package;
 use uasset_parser::archive::NameRef;
-use uasset_parser::asset::{AssetDecodeContext, PropertyDecodeFilter, decode_export};
+use uasset_parser::asset::{
+    AssetDecodeContext, AssetErrorKind, PropertyDecodeFilter, decode_export,
+};
 use uasset_parser::package::{Export, PackageIndex};
 use uasset_parser::property::{PropertyRecord, PropertyStream, PropertyValue};
 use uasset_parser::schema::embedded_source_model;
@@ -75,19 +78,19 @@ pub struct LoadedPackage {
 /// Finds packages by long package name. `None` means the package is missing or unreadable; the
 /// resolver reports the chain as unresolved at that point.
 pub trait PackageProvider {
-    fn load(&self, package_name: &str) -> Option<Rc<LoadedPackage>>;
+    fn load(&self, package_name: &str) -> Option<Arc<LoadedPackage>>;
 }
 
 /// One export of one loaded package.
 #[derive(Clone, Debug)]
 pub struct ObjectHandle {
-    pub package: Rc<LoadedPackage>,
+    pub package: Arc<LoadedPackage>,
     pub export: usize,
 }
 
 impl ObjectHandle {
     #[must_use]
-    pub fn new(package: Rc<LoadedPackage>, export: usize) -> Self {
+    pub fn new(package: Arc<LoadedPackage>, export: usize) -> Self {
         Self { package, export }
     }
 
@@ -109,7 +112,7 @@ impl ObjectHandle {
     }
 
     fn key(&self) -> (usize, usize) {
-        (Rc::as_ptr(&self.package) as usize, self.export)
+        (Arc::as_ptr(&self.package) as usize, self.export)
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -152,6 +155,11 @@ pub enum UnresolvedReason {
     Malformed,
     /// The hierarchy is deeper than the resolver follows.
     DepthLimit,
+    /// The object's saved properties need a newer package version than it was saved with
+    /// (tagged properties before UE 4.27), so what it saved is unknown.
+    UnsupportedVersion,
+    /// The object's saved properties do not decode, so what it saved is unknown.
+    DecodeFailed,
 }
 
 /// A reference the resolver could not follow, by object path.
@@ -301,6 +309,11 @@ impl PropertyDecodeFilter for NameFilter {
             .resolve_name_str(name)
             .is_none_or(|name| self.names.contains(&name.to_ascii_lowercase()))
     }
+
+    /// Names choose top-level properties; a chosen struct keeps every member.
+    fn applies_to_nested_streams(&self) -> bool {
+        false
+    }
 }
 
 /// A construction script node: the variable name instances use and the template they copy.
@@ -324,6 +337,10 @@ struct ClassStructure {
     overrides: Option<Vec<OverrideRecord>>,
 }
 
+/// An export's own saved properties: `Ok(None)` when it does not decode to a property object,
+/// `Err` when its properties could not be read, so what it saved is unknown.
+type Decoded = Result<Option<Rc<PropertyStream>>, UnresolvedReason>;
+
 /// Resolves archetypes and inherited property values across packages.
 ///
 /// A resolver is cheap to create and memoizes everything it decodes; use one per unit of work
@@ -331,9 +348,12 @@ struct ClassStructure {
 pub struct ArchetypeResolver<'a> {
     provider: &'a dyn PackageProvider,
     filter: Option<NameFilter>,
-    properties: HashMap<(usize, usize), Option<Rc<PropertyStream>>>,
+    properties: HashMap<(usize, usize), Decoded>,
     archetypes: HashMap<(usize, usize), Archetype>,
-    structures: HashMap<(usize, usize), Rc<ClassStructure>>,
+    structures: HashMap<(usize, usize), Result<Rc<ClassStructure>, Unresolved>>,
+    /// Every package an entry above is keyed by, kept alive so its address is never reused by
+    /// another package while this resolver remembers it.
+    pinned: HashMap<usize, Arc<LoadedPackage>>,
 }
 
 impl<'a> ArchetypeResolver<'a> {
@@ -346,11 +366,13 @@ impl<'a> ArchetypeResolver<'a> {
             properties: HashMap::new(),
             archetypes: HashMap::new(),
             structures: HashMap::new(),
+            pinned: HashMap::new(),
         }
     }
 
     /// A resolver that decodes only the named top-level properties, plus the ones it reads
-    /// itself. Lookups of any other property report it as not saved.
+    /// itself. A named struct, array or map is decoded whole. Lookups of any other property
+    /// report it as not saved.
     #[must_use]
     pub fn with_properties(provider: &'a dyn PackageProvider, names: &[&str]) -> Self {
         let names = names
@@ -365,11 +387,29 @@ impl<'a> ArchetypeResolver<'a> {
     }
 
     /// The object's own saved properties, or `None` when its export does not decode to a
-    /// property object.
+    /// property object or its properties could not be read. See [`Self::decoded`].
     pub fn properties(&mut self, object: &ObjectHandle) -> Option<Rc<PropertyStream>> {
+        self.decoded(object).ok().flatten()
+    }
+
+    /// The object's own saved properties: `Ok(None)` when its export does not decode to a
+    /// property object, and an [`Unresolved`] naming the object when its properties could not
+    /// be read, such as tagged properties saved before UE 4.27.
+    pub fn decoded(
+        &mut self,
+        object: &ObjectHandle,
+    ) -> Result<Option<Rc<PropertyStream>>, Unresolved> {
+        self.decode_cached(object).map_err(|reason| Unresolved {
+            path: object.object_path().to_owned(),
+            reason,
+        })
+    }
+
+    fn decode_cached(&mut self, object: &ObjectHandle) -> Decoded {
         if let Some(cached) = self.properties.get(&object.key()) {
             return cached.clone();
         }
+        self.pin(object);
         let loaded = &object.package;
         let context = AssetDecodeContext {
             source: &loaded.bytes,
@@ -380,13 +420,25 @@ impl<'a> ArchetypeResolver<'a> {
                 .as_ref()
                 .map(|filter| filter as &dyn PropertyDecodeFilter),
         };
-        let stream = decode_export(object.export(), &context)
-            .ok()
-            .flatten()
-            .and_then(|decoded| asset_property_stream(&decoded).cloned())
-            .map(Rc::new);
+        let stream = match decode_export(object.export(), &context) {
+            Ok(decoded) => Ok(decoded
+                .as_ref()
+                .and_then(asset_property_stream)
+                .cloned()
+                .map(Rc::new)),
+            Err(error) if error.kind() == AssetErrorKind::UnsupportedVersion => {
+                Err(UnresolvedReason::UnsupportedVersion)
+            }
+            Err(_) => Err(UnresolvedReason::DecodeFailed),
+        };
         self.properties.insert(object.key(), stream.clone());
         stream
+    }
+
+    fn pin(&mut self, object: &ObjectHandle) {
+        self.pinned
+            .entry(object.key().0)
+            .or_insert_with(|| Arc::clone(&object.package));
     }
 
     /// The class of an export.
@@ -430,7 +482,7 @@ impl<'a> ArchetypeResolver<'a> {
             PackageIndex::Export(export) => {
                 let export = usize::try_from(export).ok()?;
                 (export < from.package.package.exports.len())
-                    .then(|| ObjectHandle::new(Rc::clone(&from.package), export))
+                    .then(|| ObjectHandle::new(Arc::clone(&from.package), export))
             }
             PackageIndex::Import(_) => match self.class_ref(&from.package, index) {
                 ClassRef::Blueprint(handle) => Some(handle),
@@ -475,24 +527,35 @@ impl<'a> ArchetypeResolver<'a> {
     /// Unreal saves a tagged struct member by member against the archetype's struct, so each
     /// member is looked up on its own: a link that saved the struct without this member does not
     /// stop the search. Members of containers are not deltas and are not reachable here.
+    ///
+    /// An object on the way whose properties could not be read stops the search: it may have
+    /// saved the value, so the result is [`Resolved::Unresolved`] naming it, never a default.
     pub fn resolve_path(&mut self, object: &ObjectHandle, path: &[&str]) -> Resolved {
-        if let Some(value) = self.saved_path(object, path) {
-            return Resolved::Saved(Box::new(ResolvedValue {
-                owner: object.clone(),
-                depth: 0,
-                via: None,
-                value,
-            }));
+        match self.saved_path(object, path) {
+            Ok(Some(value)) => {
+                return Resolved::Saved(Box::new(ResolvedValue {
+                    owner: object.clone(),
+                    depth: 0,
+                    via: None,
+                    value,
+                }));
+            }
+            Ok(None) => {}
+            Err(unresolved) => return Resolved::Unresolved(unresolved),
         }
         let chain = self.chain(object);
         for (index, link) in chain.links.iter().enumerate() {
-            if let Some(value) = self.saved_path(&link.object, path) {
-                return Resolved::Saved(Box::new(ResolvedValue {
-                    owner: link.object.clone(),
-                    depth: index + 1,
-                    via: Some(link.via),
-                    value,
-                }));
+            match self.saved_path(&link.object, path) {
+                Ok(Some(value)) => {
+                    return Resolved::Saved(Box::new(ResolvedValue {
+                        owner: link.object.clone(),
+                        depth: index + 1,
+                        via: Some(link.via),
+                        value,
+                    }));
+                }
+                Ok(None) => {}
+                Err(unresolved) => return Resolved::Unresolved(unresolved),
             }
         }
         match chain.end {
@@ -532,9 +595,17 @@ impl<'a> ArchetypeResolver<'a> {
         let objects = std::iter::once(object).chain(chain.links.iter().map(|link| &link.object));
         let mut nearest = None;
         let mut members: Vec<String> = Vec::new();
+        // The first object whose properties could not be read. Nothing past it is searched:
+        // it may have saved the value, or members of a struct no nearer object saved.
+        let mut unreadable = None;
         for (index, candidate) in objects.enumerate() {
-            let Some(value) = self.saved_path(candidate, &names) else {
-                continue;
+            let value = match self.saved_path(candidate, &names) {
+                Ok(Some(value)) => value,
+                Ok(None) => continue,
+                Err(unresolved) => {
+                    unreadable = Some(unresolved);
+                    break;
+                }
             };
             if let PropertyValue::Struct(stream) = &value {
                 let package = &candidate.package.package;
@@ -558,6 +629,18 @@ impl<'a> ArchetypeResolver<'a> {
                     child.push(member);
                     self.collect_leaves(object, chain, &child, depth + 1, leaves);
                 }
+                // Members only an unreadable object, or an archetype past where the chain
+                // broke, saved are unknown.
+                let unknown = unreadable.or_else(|| match &chain.end {
+                    ChainEnd::Unresolved(unresolved) => Some(unresolved.clone()),
+                    ChainEnd::NativeDefault { .. } => None,
+                });
+                if let Some(unresolved) = unknown {
+                    leaves.push(ResolvedLeaf {
+                        path: joined,
+                        resolved: Resolved::Unresolved(unresolved),
+                    });
+                }
             }
             Some((index, owner, value)) => leaves.push(ResolvedLeaf {
                 path: joined,
@@ -570,35 +653,50 @@ impl<'a> ArchetypeResolver<'a> {
             }),
             None => leaves.push(ResolvedLeaf {
                 path: joined,
-                resolved: match &chain.end {
-                    ChainEnd::NativeDefault {
-                        class_path,
-                        constructed,
-                    } => Resolved::NativeDefault {
+                resolved: match (unreadable, &chain.end) {
+                    (Some(unresolved), _) => Resolved::Unresolved(unresolved),
+                    (
+                        None,
+                        ChainEnd::NativeDefault {
+                            class_path,
+                            constructed,
+                        },
+                    ) => Resolved::NativeDefault {
                         class_path: class_path.clone(),
                         constructed: *constructed,
                     },
-                    ChainEnd::Unresolved(unresolved) => Resolved::Unresolved(unresolved.clone()),
+                    (None, ChainEnd::Unresolved(unresolved)) => {
+                        Resolved::Unresolved(unresolved.clone())
+                    }
                 },
             }),
         }
     }
 
-    fn saved_path(&mut self, object: &ObjectHandle, path: &[&str]) -> Option<PropertyValue> {
-        let stream = self.properties(object)?;
+    /// The value the object itself saved at `path`; `Err` when its properties could not be read.
+    fn saved_path(
+        &mut self,
+        object: &ObjectHandle,
+        path: &[&str],
+    ) -> Result<Option<PropertyValue>, Unresolved> {
+        let Some(stream) = self.decoded(object)? else {
+            return Ok(None);
+        };
         let package = &object.package.package;
         let mut stream: &PropertyStream = &stream;
-        let (last, parents) = path.split_last()?;
+        let Some((last, parents)) = path.split_last() else {
+            return Ok(None);
+        };
         for name in parents {
-            match &find_record(package, stream, name)?.value {
-                PropertyValue::Struct(inner) => stream = inner,
-                _ => return None,
+            match find_record(package, stream, name).map(|record| &record.value) {
+                Some(PropertyValue::Struct(inner)) => stream = inner,
+                _ => return Ok(None),
             }
         }
-        find_record(package, stream, last).map(|record| record.value.clone())
+        Ok(find_record(package, stream, last).map(|record| record.value.clone()))
     }
 
-    fn class_ref(&self, package: &Rc<LoadedPackage>, index: PackageIndex) -> ClassRef {
+    fn class_ref(&self, package: &Arc<LoadedPackage>, index: PackageIndex) -> ClassRef {
         match index {
             PackageIndex::Null => ClassRef::Unresolved(Unresolved {
                 path: package.name.clone(),
@@ -606,7 +704,7 @@ impl<'a> ArchetypeResolver<'a> {
             }),
             PackageIndex::Export(export) => match usize::try_from(export) {
                 Ok(export) if export < package.package.exports.len() => {
-                    ClassRef::Blueprint(ObjectHandle::new(Rc::clone(package), export))
+                    ClassRef::Blueprint(ObjectHandle::new(Arc::clone(package), export))
                 }
                 _ => ClassRef::Unresolved(Unresolved {
                     path: package.name.clone(),
@@ -618,7 +716,7 @@ impl<'a> ArchetypeResolver<'a> {
     }
 
     /// Resolves an import to a native path or to the export it names in another package.
-    fn import_target(&self, package: &Rc<LoadedPackage>, import: u32) -> ClassRef {
+    fn import_target(&self, package: &Arc<LoadedPackage>, import: u32) -> ClassRef {
         let imports = &package.package.imports;
         let path = imports
             .get(import as usize)
@@ -681,7 +779,7 @@ impl<'a> ArchetypeResolver<'a> {
             .position(|export| {
                 export.object_flags & RF_CLASS_DEFAULT_OBJECT != 0 && export.class_index == wanted
             })
-            .map(|export| ObjectHandle::new(Rc::clone(&class.package), export))
+            .map(|export| ObjectHandle::new(Arc::clone(&class.package), export))
     }
 
     /// Whether an export is a class: some export in its package is its default object.
@@ -722,6 +820,7 @@ impl<'a> ArchetypeResolver<'a> {
         if let Some(cached) = self.archetypes.get(&object.key()) {
             return cached.clone();
         }
+        self.pin(object);
         let archetype = if depth >= DEPTH_LIMIT {
             Archetype::End(ChainEnd::Unresolved(Unresolved {
                 path: object.object_path().to_owned(),
@@ -757,7 +856,7 @@ impl<'a> ArchetypeResolver<'a> {
             return self.class_default_archetype(&class, ArchetypeVia::ClassDefault, false);
         };
         let constructed = export.object_flags & RF_DEFAULT_SUB_OBJECT != 0;
-        let outer = ObjectHandle::new(Rc::clone(&object.package), outer as usize);
+        let outer = ObjectHandle::new(Arc::clone(&object.package), outer as usize);
         if outer.export >= object.package.package.exports.len() {
             return Archetype::End(ChainEnd::Unresolved(Unresolved {
                 path: object.object_path().to_owned(),
@@ -842,7 +941,7 @@ impl<'a> ArchetypeResolver<'a> {
         };
         // The engine searches only when the class has a construction script and is not a level
         // script actor.
-        if self.structure(start).scs_nodes.is_none() {
+        if self.structure(start)?.scs_nodes.is_none() {
             return Ok(None);
         }
         if self.native_base(&ClassRef::Blueprint(start.clone())).path() == LEVEL_SCRIPT_ACTOR_CLASS
@@ -853,7 +952,7 @@ impl<'a> ArchetypeResolver<'a> {
         let base_name = export_base_name(&object.package.package, object.export());
         let mut class = start.clone();
         for _ in 0..DEPTH_LIMIT {
-            let structure = self.structure(&class);
+            let structure = self.structure(&class)?;
             let mut found = None;
             let node = structure.scs_nodes.as_ref().and_then(|nodes| {
                 nodes.iter().find(|node| {
@@ -955,7 +1054,7 @@ impl<'a> ArchetypeResolver<'a> {
                 export.outer_index == wanted_outer && same_name(&export_name(package, export), name)
             })
             .find_map(|(index, _)| {
-                let candidate = ObjectHandle::new(Rc::clone(&outer.package), index);
+                let candidate = ObjectHandle::new(Arc::clone(&outer.package), index);
                 let class_check = self.is_a(&self.class_of(&candidate), wanted_class)?;
                 Some(ArchetypeLink {
                     object: candidate,
@@ -989,23 +1088,32 @@ impl<'a> ArchetypeResolver<'a> {
         None
     }
 
-    /// A Blueprint class's construction script nodes and inherited component overrides.
-    fn structure(&mut self, class: &ObjectHandle) -> Rc<ClassStructure> {
+    /// A Blueprint class's construction script nodes and inherited component overrides, or the
+    /// object among them whose properties could not be read.
+    fn structure(&mut self, class: &ObjectHandle) -> Result<Rc<ClassStructure>, Unresolved> {
         if let Some(cached) = self.structures.get(&class.key()) {
-            return Rc::clone(cached);
+            return cached.clone();
         }
-        let scs = self.class_member(class, "SimpleConstructionScript", SCS_CLASS);
-        let handler = self.class_member(class, "InheritableComponentHandler", ICH_CLASS);
-        let structure = Rc::new(ClassStructure {
-            scs_nodes: scs.map(|scs| self.scs_nodes(&scs)),
-            overrides: handler.map(|handler| self.override_records(&handler)),
-        });
-        self.structures.insert(class.key(), Rc::clone(&structure));
+        self.pin(class);
+        let structure = self.read_structure(class).map(Rc::new);
+        self.structures.insert(class.key(), structure.clone());
         structure
     }
 
+    fn read_structure(&mut self, class: &ObjectHandle) -> Result<ClassStructure, Unresolved> {
+        let scs = self.class_member(class, "SimpleConstructionScript", SCS_CLASS);
+        let handler = self.class_member(class, "InheritableComponentHandler", ICH_CLASS);
+        Ok(ClassStructure {
+            scs_nodes: scs.map(|scs| self.scs_nodes(&scs)).transpose()?,
+            overrides: handler
+                .map(|handler| self.override_records(&handler))
+                .transpose()?,
+        })
+    }
+
     /// The object a class property names, or, when the class export's properties do not decode,
-    /// the export of that class held by the class export.
+    /// the export of that class held by the class export. Finding it needs only the export
+    /// table; reading what it holds is where an unreadable package is reported.
     fn class_member(
         &mut self,
         class: &ObjectHandle,
@@ -1030,18 +1138,18 @@ impl<'a> ArchetypeResolver<'a> {
                         .as_ref()
                         .is_some_and(|path| path.as_str() == member_class)
             })
-            .map(|export| ObjectHandle::new(Rc::clone(&class.package), export))
+            .map(|export| ObjectHandle::new(Arc::clone(&class.package), export))
     }
 
-    fn scs_nodes(&mut self, scs: &ObjectHandle) -> Vec<ScsNode> {
-        let Some(stream) = self.properties(scs) else {
-            return Vec::new();
+    fn scs_nodes(&mut self, scs: &ObjectHandle) -> Result<Vec<ScsNode>, Unresolved> {
+        let Some(stream) = self.decoded(scs)? else {
+            return Ok(Vec::new());
         };
         let package = &scs.package.package;
         let Some(PropertyValue::Array(nodes)) =
             find_record(package, &stream, "AllNodes").map(|record| &record.value)
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let handles: Vec<_> = nodes
             .iter()
@@ -1050,41 +1158,45 @@ impl<'a> ArchetypeResolver<'a> {
                 _ => None,
             })
             .collect();
-        handles
-            .into_iter()
-            .filter_map(|node| {
-                let stream = self.properties(&node)?;
-                let package = &node.package.package;
-                let variable_name = name_value(
-                    package,
-                    find_record(package, &stream, "InternalVariableName"),
-                )
-                .unwrap_or_default();
-                let template = match find_record(package, &stream, "ComponentTemplate")
-                    .map(|record| &record.value)
-                {
-                    Some(PropertyValue::ObjectRef(index)) => self.follow(&node, *index),
-                    _ => None,
-                };
-                Some(ScsNode {
-                    variable_name,
-                    template,
-                })
-            })
-            .collect()
+        let mut scs_nodes = Vec::with_capacity(handles.len());
+        for node in handles {
+            let Some(stream) = self.decoded(&node)? else {
+                continue;
+            };
+            let package = &node.package.package;
+            let variable_name = name_value(
+                package,
+                find_record(package, &stream, "InternalVariableName"),
+            )
+            .unwrap_or_default();
+            let template = match find_record(package, &stream, "ComponentTemplate")
+                .map(|record| &record.value)
+            {
+                Some(PropertyValue::ObjectRef(index)) => self.follow(&node, *index),
+                _ => None,
+            };
+            scs_nodes.push(ScsNode {
+                variable_name,
+                template,
+            });
+        }
+        Ok(scs_nodes)
     }
 
-    fn override_records(&mut self, handler: &ObjectHandle) -> Vec<OverrideRecord> {
-        let Some(stream) = self.properties(handler) else {
-            return Vec::new();
+    fn override_records(
+        &mut self,
+        handler: &ObjectHandle,
+    ) -> Result<Vec<OverrideRecord>, Unresolved> {
+        let Some(stream) = self.decoded(handler)? else {
+            return Ok(Vec::new());
         };
         let package = &handler.package.package;
         let Some(PropertyValue::Array(records)) =
             find_record(package, &stream, "Records").map(|record| &record.value)
         else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        records
+        Ok(records
             .iter()
             .filter_map(|record| {
                 let PropertyValue::Struct(record) = record else {
@@ -1117,7 +1229,7 @@ impl<'a> ArchetypeResolver<'a> {
                     template,
                 })
             })
-            .collect()
+            .collect())
     }
 }
 

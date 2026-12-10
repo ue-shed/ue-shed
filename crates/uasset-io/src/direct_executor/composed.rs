@@ -2,13 +2,14 @@
 //! (`uasset effective`) and world-space shape components of placed actors (`uasset volumes`).
 //!
 //! The rules live in `uasset_inspection`; this module finds a project's packages on disk, keeps
-//! the ones a worker thread has already parsed, and schedules maps across the worker pool.
+//! the ones already parsed for every worker thread, and schedules maps across the worker pool.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use rayon::prelude::*;
 use regex::Regex;
@@ -18,11 +19,12 @@ use uasset_inspection::archetype::{
     PackageProvider, Resolved, Unresolved, UnresolvedReason,
 };
 use uasset_inspection::component_shapes::{
-    SHAPE_PROPERTIES, ShapeExtent, ShapeKind, shape_of_class, shape_volume,
+    SHAPE_PROPERTIES, ShapeExtent, ShapeKind, native_shape_class, shape_of_class, shape_volume,
 };
 use uasset_inspection::component_transform::rotator_from_quaternion;
 use uasset_inspection::composed_world::{
-    Attachment, ComposeOptions, FieldSource, LevelComponents, TRANSFORM_PROPERTIES, TransformIssue,
+    Attachment, ComposeOptions, FieldSource, LevelComponents, PlacedComponent,
+    TRANSFORM_PROPERTIES, TransformIssue, placed_components,
 };
 use uasset_inspection::query::{QUERY_SCHEMA_VERSION, flatten_property_value, short_class_name};
 use uasset_parser::Package;
@@ -34,34 +36,86 @@ use super::query::{
     CompiledHeaderFilter, QueryFileError, collect_query_files, run_in_pool,
     select_with_compiled_header, slash_path,
 };
-use super::scanner::FilesystemProjectScanner;
+use super::scanner::{self, FilesystemProjectScanner};
 use super::{Failure, checkpoint};
 use crate::cancellation::CancellationToken;
 
-/// Parsed packages one worker thread keeps are dropped together once they hold this many bytes.
-const THREAD_CACHE_BYTES: usize = 512 * 1024 * 1024;
+/// Parsed packages the workers share are dropped together once they hold this many bytes.
+const SHARED_CACHE_BYTES: usize = 1024 * 1024 * 1024;
 
 thread_local! {
-    static PACKAGE_CACHE: RefCell<ThreadCache> = RefCell::new(ThreadCache::default());
+    /// Header bytes of the map a worker is reading; a map that turns out to matter keeps them.
+    static TARGET_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+/// One package's slot: the first worker to ask reads and parses it, others wait for that.
+type PackageSlot = Arc<OnceLock<Option<Arc<LoadedPackage>>>>;
+
+/// Packages every worker thread has parsed, so an archetype Blueprint is read once per run.
 #[derive(Default)]
-struct ThreadCache {
+struct SharedCache {
     /// Keyed by the file stem a package name maps to, so two projects never share an entry.
-    packages: HashMap<String, Option<Rc<LoadedPackage>>>,
-    bytes: usize,
+    slots: RwLock<HashMap<String, PackageSlot>>,
+    bytes: AtomicUsize,
+}
+
+impl SharedCache {
+    fn slot(&self, key: &str) -> PackageSlot {
+        if let Some(slot) = self
+            .slots
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+        {
+            return Arc::clone(slot);
+        }
+        let mut slots = self.slots.write().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(slots.entry(key.to_owned()).or_default())
+    }
+
+    fn load(
+        &self,
+        key: &str,
+        read: impl FnOnce() -> Option<LoadedPackage>,
+    ) -> Option<Arc<LoadedPackage>> {
+        let slot = self.slot(key);
+        let mut added = 0;
+        let loaded = slot
+            .get_or_init(|| {
+                let loaded = read().map(Arc::new);
+                added = loaded.as_ref().map_or(0, |package| package.bytes.len());
+                loaded
+            })
+            .clone();
+        if added > 0 && self.bytes.fetch_add(added, Ordering::Relaxed) + added > SHARED_CACHE_BYTES
+        {
+            // Handles already given out stay valid; later lookups read the package again.
+            self.slots
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clear();
+            self.bytes.store(0, Ordering::Relaxed);
+        }
+        loaded
+    }
 }
 
 /// Where a project's package names live on disk.
-#[derive(Debug)]
 pub(crate) struct ProjectLayout {
-    /// Mount name (`/Game/`) and the absolute directory it maps to, longest name first.
+    project_root: PathBuf,
+    /// `/Game/` and, when an engine root is given, `/Engine/`, with the directories they map to.
     roots: Vec<(String, PathBuf)>,
+    /// The content plugins' mounts, longest name first, found the first time a package name or
+    /// file is outside `roots`.
+    plugins: OnceLock<Vec<(String, PathBuf)>>,
+    cancellation: CancellationToken,
+    cache: SharedCache,
 }
 
 impl ProjectLayout {
     /// The layout of the project that holds `start`: its `Content`, its content plugins and,
-    /// when an engine root is given, the engine's `Content` as `/Engine/`.
+    /// when an engine root is given, the engine's `Content` as `/Engine/`. Plugins are looked
+    /// for only when a package outside `/Game/` and `/Engine/` is needed.
     pub(crate) fn discover(
         start: &Path,
         project: Option<&Path>,
@@ -69,12 +123,22 @@ impl ProjectLayout {
         cancellation: &CancellationToken,
     ) -> Result<Self, Failure> {
         let project_root = match project {
+            // A `.uproject` names its project, even beside another descriptor.
+            Some(descriptor)
+                if descriptor
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("uproject")) =>
+            {
+                descriptor
+                    .parent()
+                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+            }
             Some(root) => root.to_path_buf(),
             None => find_project_root(start).ok_or_else(|| {
                 Failure::new(
                     "invalid_request",
                     format!(
-                        "no Unreal project found above {}; pass --project <directory>",
+                        "no Unreal project found above {}; pass --project <directory or .uproject>",
                         start.display()
                     ),
                     false,
@@ -82,40 +146,66 @@ impl ProjectLayout {
             })?,
         };
         checkpoint(cancellation, "discovery")?;
-        let mounts: Vec<MountPoint> = FilesystemProjectScanner::new(
-            &project_root.to_string_lossy(),
-            IndexScope::ContentAndPlugins,
-            cancellation,
-        )?
-        .mount_points();
-        let mut roots: Vec<(String, PathBuf)> = mounts
-            .into_iter()
-            .map(|mount| (mount.name, project_root.join(mount.path)))
-            .collect();
+        let game = MountPoint::game();
+        let mut roots = vec![(game.name, project_root.join(game.path))];
         if let Some(engine) = engine {
             roots.push(("/Engine/".to_owned(), engine.join("Engine").join("Content")));
         }
-        roots.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
-        Ok(Self { roots })
+        Ok(Self {
+            project_root,
+            roots,
+            plugins: OnceLock::new(),
+            cancellation: cancellation.clone(),
+            cache: SharedCache::default(),
+        })
+    }
+
+    /// The project's content plugin mounts, discovered on first use. A project whose plugins
+    /// cannot be listed has none here, and their packages are reported missing.
+    fn plugins(&self) -> &[(String, PathBuf)] {
+        self.plugins.get_or_init(|| {
+            let mounts = FilesystemProjectScanner::new(
+                &self.project_root.to_string_lossy(),
+                IndexScope::ContentAndPlugins,
+                &self.cancellation,
+            )
+            .map(|scanner| scanner.mount_points())
+            .unwrap_or_default();
+            let game = MountPoint::game().name;
+            let mut plugins: Vec<(String, PathBuf)> = mounts
+                .into_iter()
+                .filter(|mount| mount.name != game)
+                .map(|mount| (mount.name, self.project_root.join(mount.path)))
+                .collect();
+            plugins.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+            plugins
+        })
     }
 
     /// The file stem (no extension) a package name maps to.
     fn stem_for_name(&self, package_name: &str) -> Option<PathBuf> {
-        self.roots.iter().find_map(|(mount, directory)| {
-            let head = package_name.get(..mount.len())?;
-            let rest = &package_name[mount.len()..];
-            (head.eq_ignore_ascii_case(mount) && !rest.is_empty()).then(|| directory.join(rest))
-        })
+        let stem_in = |roots: &[(String, PathBuf)]| {
+            roots.iter().find_map(|(mount, directory)| {
+                let head = package_name.get(..mount.len())?;
+                let rest = &package_name[mount.len()..];
+                (head.eq_ignore_ascii_case(mount) && !rest.is_empty()).then(|| directory.join(rest))
+            })
+        };
+        stem_in(&self.roots).or_else(|| stem_in(self.plugins()))
     }
 
     /// The package name a file is mounted as, when it is below one of the layout's roots.
     fn name_for_file(&self, file: &Path) -> Option<String> {
         let stem = file.with_extension("");
-        self.roots.iter().find_map(|(mount, directory)| {
-            let rest = stem.strip_prefix(directory).ok()?;
-            let rest = slash_path(rest);
-            (!rest.is_empty()).then(|| format!("{mount}{rest}"))
-        })
+        let name_in = |roots: &[(String, PathBuf)]| {
+            roots.iter().find_map(|(mount, directory)| {
+                let rest = stem.strip_prefix(directory).ok()?;
+                let rest = slash_path(rest);
+                (!rest.is_empty()).then(|| format!("{mount}{rest}"))
+            })
+        };
+        // A plugin's `Content` is never below the project's or the engine's.
+        name_in(&self.roots).or_else(|| name_in(self.plugins()))
     }
 }
 
@@ -150,50 +240,69 @@ fn read_package(file: &Path, name: String) -> Option<LoadedPackage> {
 }
 
 impl PackageProvider for ProjectLayout {
-    fn load(&self, package_name: &str) -> Option<Rc<LoadedPackage>> {
+    fn load(&self, package_name: &str) -> Option<Arc<LoadedPackage>> {
         let stem = self.stem_for_name(package_name)?;
         let key = stem.to_string_lossy().to_ascii_lowercase();
-        PACKAGE_CACHE.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if let Some(cached) = cache.packages.get(&key) {
-                return cached.clone();
-            }
-            let loaded = ["uasset", "umap"]
+        self.cache.load(&key, || {
+            ["uasset", "umap"]
                 .iter()
                 .map(|extension| stem.with_extension(extension))
                 .find(|file| file.is_file())
                 .and_then(|file| read_package(&file, package_name.to_owned()))
-                .map(Rc::new);
-            if cache.bytes > THREAD_CACHE_BYTES {
-                cache.packages.clear();
-                cache.bytes = 0;
-            }
-            cache.bytes += loaded.as_ref().map_or(0, |package| package.bytes.len());
-            cache.packages.insert(key, loaded.clone());
-            loaded
         })
     }
 }
 
-fn load_target(layout: &ProjectLayout, file: &Path) -> Result<Rc<LoadedPackage>, Failure> {
-    let bytes = fs::read(file).map_err(|error| {
-        Failure::new(
-            "io",
-            format!("could not read {}: {error}", file.display()),
-            true,
-        )
-    })?;
-    let package = Package::parse(&bytes)
-        .map_err(|error| Failure::new("malformed_data", error.to_string(), false))?;
-    let name = layout
+/// A package the caller named, read whole or, when its header showed nothing is wanted, not.
+enum Target<T> {
+    Loaded(Arc<LoadedPackage>, T),
+    /// The package name its summary saved.
+    Skipped(String),
+}
+
+/// Reads a map or package the caller named. Only its header is read first; `wanted` decides
+/// from that whether the rest is read, from the same open file, and parsed into a package.
+fn load_target<T>(
+    layout: &ProjectLayout,
+    file: &Path,
+    cancellation: &CancellationToken,
+    wanted: impl FnOnce(&Package) -> Option<T>,
+) -> Result<Target<T>, Failure> {
+    TARGET_SCRATCH.with_borrow_mut(|scratch| {
+        let opened = scanner::open_and_parse_header(file, scratch, cancellation);
+        let (package, mut handle, bytes_read, file_len) = match opened {
+            Ok(opened) => opened,
+            Err(error) => {
+                scanner::trim_header_scratch(scratch);
+                return Err(error);
+            }
+        };
+        let Some(selection) = wanted(&package) else {
+            scanner::trim_header_scratch(scratch);
+            return Ok(Target::Skipped(package.summary.package_name));
+        };
+        scanner::read_remaining_package_bytes(&mut handle, scratch, bytes_read, file_len)?;
+        // The package keeps the bytes; the next map's header starts a new buffer.
+        let mut bytes = std::mem::take(scratch);
+        bytes.truncate(file_len);
+        let name = package_name_for(layout, file, &package.summary.package_name);
+        Ok(Target::Loaded(
+            Arc::new(LoadedPackage {
+                name,
+                package,
+                bytes,
+            }),
+            selection,
+        ))
+    })
+}
+
+/// The long package name a file is mounted as, else the name its summary saved.
+fn package_name_for(layout: &ProjectLayout, file: &Path, saved_name: &str) -> String {
+    layout
         .name_for_file(&file.canonicalize().unwrap_or_else(|_| file.to_path_buf()))
         .or_else(|| layout.name_for_file(file))
-        .unwrap_or_else(|| package.summary.package_name.clone());
-    Ok(Rc::new(LoadedPackage {
-        name,
-        package,
-        bytes,
-    }))
+        .unwrap_or_else(|| saved_name.to_owned())
 }
 
 fn via_name(via: ArchetypeVia) -> &'static str {
@@ -215,6 +324,8 @@ fn unresolved_reason(reason: UnresolvedReason) -> &'static str {
         UnresolvedReason::MissingClassDefault => "missing_class_default",
         UnresolvedReason::Malformed => "malformed",
         UnresolvedReason::DepthLimit => "depth_limit",
+        UnresolvedReason::UnsupportedVersion => "unsupported_version",
+        UnresolvedReason::DecodeFailed => "decode_failed",
     }
 }
 
@@ -293,6 +404,13 @@ pub(crate) struct EffectiveField {
     pub(crate) depth: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<String>,
+    /// Why an `unresolved` value is unknown: `unsupported_version`, `decode_failed`,
+    /// `missing_package`, ...
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<&'static str>,
+    /// The object an `unresolved` value stopped at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unresolved_path: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -335,15 +453,34 @@ pub(crate) fn effective_properties(
         query.engine.as_deref(),
         cancellation,
     )?;
-    let target = load_target(&layout, file)?;
-    let selected = select_with_compiled_header(&target.package, &query.header);
-    // No decode filter: it is applied to struct members too, so asking for a whole struct
-    // (`BodyInstance`) would lose every member the caller did not also name.
-    let mut resolver = ArchetypeResolver::new(&layout);
+    let loaded = load_target(&layout, file, cancellation, |package| {
+        let selected = select_with_compiled_header(package, &query.header);
+        (!selected.is_empty()).then_some(selected)
+    })?;
+    let (target, selected) = match loaded {
+        Target::Loaded(target, selected) => (target, selected),
+        Target::Skipped(saved_name) => {
+            return Ok(EffectiveResult {
+                schema_version: QUERY_SCHEMA_VERSION,
+                path: slash_path(file),
+                package_name: package_name_for(&layout, file, &saved_name),
+                exports: Vec::new(),
+            });
+        }
+    };
+    // Only the top-level properties the fields start with; a struct among them, such as
+    // `BodyInstance`, is decoded whole.
+    let roots: Vec<&str> = query
+        .fields
+        .iter()
+        .filter_map(|field| field.split('.').next())
+        .filter(|root| !root.is_empty())
+        .collect();
+    let mut resolver = ArchetypeResolver::with_properties(&layout, &roots);
     let mut exports = Vec::with_capacity(selected.len());
     for index in selected {
         checkpoint(cancellation, "inspection")?;
-        let handle = ObjectHandle::new(Rc::clone(&target), index);
+        let handle = ObjectHandle::new(Arc::clone(&target), index);
         let chain = resolver.chain(&handle);
         let mut fields = Vec::new();
         for field in &query.fields {
@@ -397,6 +534,8 @@ fn push_effective_fields(path: &str, resolved: &Resolved, fields: &mut Vec<Effec
                     value: Some(value),
                     depth: Some(saved.depth),
                     owner: Some(saved.owner.object_path().to_owned()),
+                    reason: None,
+                    unresolved_path: None,
                 });
             }
         }
@@ -410,13 +549,17 @@ fn push_effective_fields(path: &str, resolved: &Resolved, fields: &mut Vec<Effec
             value: None,
             depth: None,
             owner: None,
+            reason: None,
+            unresolved_path: None,
         }),
-        Resolved::Unresolved(_) => fields.push(EffectiveField {
+        Resolved::Unresolved(unresolved) => fields.push(EffectiveField {
             path: path.to_owned(),
             source: "unresolved",
             value: None,
             depth: None,
             owner: None,
+            reason: Some(unresolved_reason(unresolved.reason)),
+            unresolved_path: Some(unresolved.path.clone()),
         }),
     }
 }
@@ -581,7 +724,13 @@ fn volumes_in_file(
     cancellation: &CancellationToken,
 ) -> Result<Option<VolumeFileHit>, Failure> {
     checkpoint(cancellation, "read")?;
-    let target = load_target(layout, file)?;
+    let loaded = load_target(layout, file, cancellation, |package| {
+        let candidates = candidate_components(package, query);
+        (!candidates.is_empty()).then_some(candidates)
+    })?;
+    let Target::Loaded(target, placed) = loaded else {
+        return Ok(None);
+    };
     let package = &target.package;
     let properties: Vec<&str> = TRANSFORM_PROPERTIES
         .iter()
@@ -589,11 +738,7 @@ fn volumes_in_file(
         .copied()
         .collect();
     let mut resolver = ArchetypeResolver::with_properties(layout, &properties);
-    let mut level = LevelComponents::new(&mut resolver, Rc::clone(&target), query.compose);
-    let placed = level.placed_components();
-    if placed.is_empty() {
-        return Ok(None);
-    }
+    let mut level = LevelComponents::new(&mut resolver, Arc::clone(&target), query.compose);
     let name_of = |index: usize| {
         package
             .resolve_name_cow(package.exports[index].object_name)
@@ -763,6 +908,54 @@ fn volumes_in_file(
     }))
 }
 
+/// The placed components of a map that could be volumes the query keeps, from its header alone:
+/// the actor class and name filters, and the shape of every component whose class is native.
+/// A Blueprint component class is kept, since only its package says what it derives from.
+fn candidate_components(package: &Package, query: &VolumesQuery) -> Vec<PlacedComponent> {
+    let name_of = |index: usize| {
+        package
+            .resolve_name_cow(package.exports[index].object_name)
+            .unwrap_or_default()
+    };
+    let class_of = |index: usize| {
+        package.exports[index]
+            .class_path
+            .as_ref()
+            .map(ToString::to_string)
+    };
+    let matches = |regex: &Option<Regex>, full: &str| {
+        regex.as_ref().is_none_or(|regex| {
+            regex.is_match(short_class_name(Some(full))) || regex.is_match(full)
+        })
+    };
+    placed_components(package)
+        .into_iter()
+        .filter(|placement| {
+            let actor_class = class_of(placement.actor).unwrap_or_default();
+            if !matches(&query.actor_class, &actor_class) {
+                return false;
+            }
+            if let Some(regex) = &query.name
+                && !regex.is_match(&name_of(placement.actor))
+                && !regex.is_match(&name_of(placement.component))
+            {
+                return false;
+            }
+            match class_of(placement.component) {
+                Some(class) if class.starts_with("/Script/") => {
+                    native_shape_class(&class, &query.native_shapes).is_some_and(|shape| {
+                        query
+                            .shape
+                            .as_ref()
+                            .is_none_or(|regex| regex.is_match(shape.as_str()))
+                    })
+                }
+                _ => true,
+            }
+        })
+        .collect()
+}
+
 fn issue_text(issue: &TransformIssue) -> (&'static str, String) {
     match issue {
         TransformIssue::NativeAttachment { component } => (
@@ -791,6 +984,25 @@ fn issue_text(issue: &TransformIssue) -> (&'static str, String) {
         TransformIssue::NonFinite { component } => (
             "non_finite_transform",
             format!("{component} has a transform that is not finite"),
+        ),
+        TransformIssue::Unresolved(Unresolved {
+            path,
+            reason: UnresolvedReason::UnsupportedVersion,
+        }) => (
+            "unsupported_version",
+            format!(
+                "{path} was saved before UE 4.27; its tagged properties cannot be read, so its \
+                 transform and size are unknown"
+            ),
+        ),
+        TransformIssue::Unresolved(Unresolved {
+            path,
+            reason: UnresolvedReason::DecodeFailed,
+        }) => (
+            "decode_failed",
+            format!(
+                "{path}: its saved properties do not decode, so its transform and size are unknown"
+            ),
         ),
         TransformIssue::Unresolved(Unresolved { path, reason }) => (
             "unresolved_archetype",

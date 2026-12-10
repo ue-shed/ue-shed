@@ -15,8 +15,9 @@
 //! - a parent in another package, such as another external actor.
 
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
+use uasset_parser::Package;
 use uasset_parser::package::PackageIndex;
 use uasset_parser::property::PropertyValue;
 
@@ -142,7 +143,7 @@ pub struct PlacedComponent {
 /// Composes world transforms for the exports of one level package.
 pub struct LevelComponents<'r, 'a> {
     resolver: &'r mut ArchetypeResolver<'a>,
-    package: Rc<LoadedPackage>,
+    package: Arc<LoadedPackage>,
     options: ComposeOptions,
     resolved: HashMap<usize, Result<ComposedComponent, TransformIssue>>,
     resolving: Vec<usize>,
@@ -152,7 +153,7 @@ impl<'r, 'a> LevelComponents<'r, 'a> {
     /// `resolver` must decode [`TRANSFORM_PROPERTIES`].
     pub fn new(
         resolver: &'r mut ArchetypeResolver<'a>,
-        package: Rc<LoadedPackage>,
+        package: Arc<LoadedPackage>,
         options: ComposeOptions,
     ) -> Self {
         Self {
@@ -170,35 +171,14 @@ impl<'r, 'a> LevelComponents<'r, 'a> {
 
     #[must_use]
     pub fn handle(&self, export: usize) -> ObjectHandle {
-        ObjectHandle::new(Rc::clone(&self.package), export)
+        ObjectHandle::new(Arc::clone(&self.package), export)
     }
 
     /// Every export held directly by an actor that is itself held by a `Level`: the components
     /// and other subobjects of placed actors, in export order.
     #[must_use]
     pub fn placed_components(&self) -> Vec<PlacedComponent> {
-        let exports = &self.package.package.exports;
-        let is_level = |index: PackageIndex| match index {
-            PackageIndex::Export(level) => exports.get(level as usize).is_some_and(|level| {
-                level
-                    .class_path
-                    .as_ref()
-                    .is_some_and(|path| path.as_str() == LEVEL_CLASS)
-            }),
-            _ => false,
-        };
-        exports
-            .iter()
-            .enumerate()
-            .filter_map(|(component, export)| {
-                let PackageIndex::Export(actor) = export.outer_index else {
-                    return None;
-                };
-                let actor = actor as usize;
-                is_level(exports.get(actor)?.outer_index)
-                    .then_some(PlacedComponent { actor, component })
-            })
-            .collect()
+        placed_components(&self.package.package)
     }
 
     /// The world transform of a scene component export.
@@ -426,6 +406,34 @@ impl<'r, 'a> LevelComponents<'r, 'a> {
             Resolved::Unresolved(unresolved) => Err(TransformIssue::Unresolved(unresolved)),
         }
     }
+}
+
+/// [`LevelComponents::placed_components`] from a package's export table alone, so a header
+/// read is enough to tell whether a map places anything.
+#[must_use]
+pub fn placed_components(package: &Package) -> Vec<PlacedComponent> {
+    let exports = &package.exports;
+    let is_level = |index: PackageIndex| match index {
+        PackageIndex::Export(level) => exports.get(level as usize).is_some_and(|level| {
+            level
+                .class_path
+                .as_ref()
+                .is_some_and(|path| path.as_str() == LEVEL_CLASS)
+        }),
+        _ => false,
+    };
+    exports
+        .iter()
+        .enumerate()
+        .filter_map(|(component, export)| {
+            let PackageIndex::Export(actor) = export.outer_index else {
+                return None;
+            };
+            let actor = actor as usize;
+            is_level(exports.get(actor)?.outer_index)
+                .then_some(PlacedComponent { actor, component })
+        })
+        .collect()
 }
 
 /// The source of a field no package saves.

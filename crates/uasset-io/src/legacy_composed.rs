@@ -185,9 +185,18 @@ fn render_effective_text(result: &EffectiveResult) -> String {
                 (Some(value), Some(depth)) => {
                     let _ = writeln!(out, "  {} = {}  <{}>", field.path, value, depth);
                 }
-                _ => {
-                    let _ = writeln!(out, "  {} : {}", field.path, field.source);
-                }
+                _ => match (field.reason, &field.unresolved_path) {
+                    (Some(reason), Some(path)) => {
+                        let _ = writeln!(
+                            out,
+                            "  {} : {} ({reason} at {path})",
+                            field.path, field.source
+                        );
+                    }
+                    _ => {
+                        let _ = writeln!(out, "  {} : {}", field.path, field.source);
+                    }
+                },
             }
         }
     }
@@ -493,7 +502,8 @@ const EFFECTIVE_HELP: &str = concat!(
     "  --name <RE>            Filter exports by object name or full object path.\n",
     "  --outer <RE>           Filter exports by outer object name or path.\n",
     "  --outer-class <RE>     Filter exports by outer export class.\n",
-    "  --project <DIR>        Project root (default: nearest directory with a .uproject).\n",
+    "  --project <PATH>       Project root or its .uproject (default: nearest directory with a\n",
+    "                         .uproject).\n",
     "  --engine <DIR>         Engine root, to follow archetypes into /Engine content.\n",
     "  --format text|json     Output format (default: text).\n"
 );
@@ -515,7 +525,8 @@ const VOLUMES_HELP: &str = concat!(
     "  --shape-class <C=S>    Treat native class C (/Script/Module.Class) as shape S (repeatable).\n",
     "  --native-attach-root   Assume native default subobjects with no saved parent attach to\n",
     "                         their actor's root component.\n",
-    "  --project <DIR>        Project root (default: nearest directory with a .uproject).\n",
+    "  --project <PATH>       Project root or its .uproject (default: nearest directory with a\n",
+    "                         .uproject).\n",
     "  --engine <DIR>         Engine root, to follow archetypes into /Engine content.\n",
     "  --concurrency <N>      Worker thread count.\n",
     "  --quiet                Suppress stderr summary and per-file error lines.\n",

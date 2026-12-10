@@ -604,6 +604,13 @@ export interface EffectiveField {
 	/** 0 for the export itself, otherwise the 1-based position in `chain`. */
 	readonly depth?: number;
 	readonly owner?: string;
+	/**
+	 * Why an `unresolved` value is unknown, such as `unsupported_version` for an object saved
+	 * before UE 4.27 whose properties cannot be read, `decode_failed` or `missing_package`.
+	 */
+	readonly reason?: string;
+	/** The object an `unresolved` value stopped at. */
+	readonly unresolved_path?: string;
 }
 
 /** One export with its archetype chain and the requested effective values. */

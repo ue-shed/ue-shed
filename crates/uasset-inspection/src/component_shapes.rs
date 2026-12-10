@@ -76,10 +76,19 @@ pub fn shape_of_class(
     let ClassRef::Native(path) = &native else {
         return None;
     };
-    engine_shape_class(path).or_else(|| {
+    native_shape_class(path, native_shapes)
+}
+
+/// The shape of a native class: an engine shape class, else one of the host's `native_shapes`.
+#[must_use]
+pub fn native_shape_class(
+    class_path: &str,
+    native_shapes: &[(String, ShapeKind)],
+) -> Option<ShapeKind> {
+    engine_shape_class(class_path).or_else(|| {
         native_shapes
             .iter()
-            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(path))
+            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(class_path))
             .map(|(_, shape)| *shape)
     })
 }

@@ -50,7 +50,7 @@ describe.skipIf(!executable)("game text fixture corpus", () => {
 					occurrence.location.kind === "asset_property" &&
 					occurrence.location.propertyPath.endsWith(".PinFriendlyName")
 			)
-		).toHaveLength(27);
+		).toHaveLength(31);
 		expect(
 			pinDefaults.filter((occurrence) => occurrence.identity.status === "unresolved")
 		).toEqual([

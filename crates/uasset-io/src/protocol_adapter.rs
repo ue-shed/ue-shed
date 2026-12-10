@@ -623,6 +623,7 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::ExtractText { .. } => "extract_text",
         Operation::ExtractTextPackages { .. } => "extract_text_packages",
         Operation::ExtractTexture { .. } => "extract_texture",
+        Operation::ExtractAssets { .. } => "extract_assets",
         Operation::SavedWorld { .. } => "saved_world",
         Operation::ProjectIndexStatus { .. } => "project_index_status",
         Operation::ProjectIndexRefresh { .. } => "project_index_refresh",
@@ -978,14 +979,19 @@ fn execute_direct(
             }
             Ok(output.partial)
         }
-        Operation::ExtractText { selection } | Operation::ExtractTextPackages { selection, .. } => {
+        Operation::ExtractText { selection }
+        | Operation::ExtractTextPackages { selection, .. }
+        | Operation::ExtractTexture { selection }
+        | Operation::ExtractAssets { selection, .. } => {
             let empty_paths = selection.paths.as_deref() == Some(&[]);
             if !empty_paths {
                 emit_progress(emitter, 0, "discovering", None)?;
             }
             let output =
-                direct_executor::extract_text_streaming(request, cancellation, &mut |event| {
-                    match event {
+                direct_executor::extract_streaming(
+                    request,
+                    cancellation,
+                    &mut |event| match event {
                         direct_executor::ProjectionStreamEvent::Result(result) => {
                             emit_typed_result(emitter, result)
                         }
@@ -996,34 +1002,8 @@ fn execute_direct(
                                 emit_progress(emitter, completed, "inspecting", Some(total))
                             }
                         }
-                    }
-                })?;
-            for diagnostic in &output.diagnostics {
-                emit_diagnostic(emitter, diagnostic)?;
-            }
-            for result in output.results {
-                emit_typed_result(emitter, &result)?;
-            }
-            let scanned_assets = output.summary.scanned_assets;
-            if !empty_paths {
-                emit_progress(emitter, scanned_assets, "emitting", Some(scanned_assets))?;
-            }
-            Ok(output.partial)
-        }
-        Operation::ExtractTexture { selection } => {
-            let empty_paths = selection.paths.as_deref() == Some(&[]);
-            if !empty_paths {
-                emit_progress(emitter, 0, "discovering", None)?;
-            }
-            let output = direct_executor::extract_texture_with_cancellation(request, cancellation)?;
-            if !empty_paths {
-                emit_progress(
-                    emitter,
-                    0,
-                    "inspecting",
-                    Some(output.summary.scanned_assets),
+                    },
                 )?;
-            }
             for diagnostic in &output.diagnostics {
                 emit_diagnostic(emitter, diagnostic)?;
             }

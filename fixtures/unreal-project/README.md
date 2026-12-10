@@ -23,6 +23,32 @@ a separate invocation with `-VerifyOnly -SavedReviewEvidence=<directory>` reload
 independent evidence. Use an isolated fixture project for regeneration. `pnpm test:uasset-engine-matrix`
 automates generation/reload plus native/WASM/public-reader comparisons on both UE 5.7 and UE 5.8.
 
+## Cooked texture audit
+
+[`FixtureSource/Audits/cooked-textures.json`](FixtureSource/Audits/cooked-textures.json) lists 25
+textures under `/Game/Fixture/Audits/Cooked`, one per cook rule: alpha detection, compression
+settings, sRGB greyscale, HDR, LOD bias, MaxTextureSize, sizes that are not a multiple of 4 or not a
+power of two, padding, NeverStream, uncompressed texture groups and a colour adjustment the model
+declines. `/Game/Fixture/Audits/Sprites` holds two Paper2D sheets and three sprites; one sheet is
+re-saved at twice its size after its sprites were made, so Unreal rescales them on load.
+
+`-run=UEShedBuildFixture -TextureAuditOnly` generates them; add `-VerifyOnly` to reload only. Both
+write `texture-cook.json` (`BeginCacheForCookedPlatformData` for Windows: format, pixel format and
+every mip) and `paper-sprites.json` (sprite rectangles after `PostLoad`) to
+`-TextureAuditEvidence=<directory>`. The committed packages come from UE 5.7; evidence from both
+engines is in `FixtureExpected/texture-audit`. `pnpm test:uasset-engine-matrix` regenerates them on
+each engine and compares the evidence and the offline estimate.
+
+`cooked-bulk.ue<version>.json` records the `.ubulk` size of every audit texture after a real
+Windows cook (`-run=cook -targetplatform=Windows -COOKDIR=<project>/Content/Fixture/Audits`, with
+`-SkipZenStore` on 5.8 so it writes loose files): the mip bytes that stream. The matrix does not
+run this cook because it compiles shaders first; rerun it by hand when the fixture textures change.
+
+`console.ue<version>.log` is real console output for the texture-memory log parsers, trimmed to
+the commands: a `-game -NullRHI` session on `L_CameraLoad` with
+`-ExecCmds="ListTextures,obj gc,ListTextures,ListTextures -csv,obj refs name=/Engine/EngineResources/DefaultTexture.DefaultTexture,r.VT.ListPhysicalPools,quit"`.
+NullRHI creates no virtual texture pools, so only the pool totals appear.
+
 ## Localization target
 
 `FixtureGame` has native `en` and foreign `de`/`fr`. It gathers only

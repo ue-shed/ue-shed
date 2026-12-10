@@ -4944,6 +4944,14 @@ impl BinaryCatalog {
     ) -> Result<Self, CatalogError> {
         Self::open_checked(root, project_id, OpenMode::Query, None)
     }
+    /// Whether `root` holds a committed catalog for `project_id`, from its manifest's presence
+    /// alone: nothing is opened, locked, verified or created.
+    pub(crate) fn has_committed(root: &Path, project_id: &ProjectId) -> bool {
+        root.join(CATALOG_DIRECTORY)
+            .join(catalog_directory_name(project_id))
+            .join(MANIFEST_FILE)
+            .is_file()
+    }
     /// The record of verified snapshots this catalog was opened with, with what it verified.
     pub(crate) fn take_verified(&mut self) -> Option<VerifiedSnapshots> {
         self.verified.take()

@@ -1,0 +1,250 @@
+[2026.12.10-08.11.07:296][  0]Listing all textures.
+[2026.12.10-08.11.07:300][  0]MaxAllowedSize: Width x Height (Size in KB, Authored Bias), Current/InMem: Width x Height (Size in KB), Format, LODGroup, Name, Streaming, UnknownRef, VT, Usage Count, NumMips, Uncompressed
+[2026.12.10-08.11.07:300][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /AudioWidgets/Resources/ScrubHandleDown_Clamped.ScrubHandleDown_Clamped, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:300][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorLandscapeResources/DefaultAlphaTexture.DefaultAlphaTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:300][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorLandscapeResources/WhiteSquareTexture.WhiteSquareTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:300][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorMaterials/ParticleSystems/PSysThumbnail_NoImage.PSysThumbnail_NoImage, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorMaterials/ParticleSystems/PSysThumbnail_OOD.PSysThumbnail_OOD, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/Bad.Bad, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightDirectional.S_LightDirectional, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightDirectionalMove.S_LightDirectionalMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightPoint.S_LightPoint, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightPointMove.S_LightPointMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightRect.S_LightRect, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightSpot.S_LightSpot, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightSpotMove.S_LightSpotMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/SkyLight.SkyLight, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/MatineeCam_D.MatineeCam_D, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_Actor.S_Actor, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_CameraShakeSource.S_CameraShakeSource, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/S_FTest.S_FTest, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_Terrain.S_Terrain, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/SequenceRecorder/Countdown.Countdown, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/SequenceRecorder/RecordingIndicator.RecordingIndicator, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/T_EditorHelp.T_EditorHelp, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineDebugMaterials/VolumeToRender.VolumeToRender, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineFonts/RobotoDistanceField.RobotoDistanceField:RobotoDistanceField_PageA, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_Bokeh, /Engine/EngineMaterials/DefaultBokeh.DefaultBokeh, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultDiffuse.DefaultDiffuse, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultWhiteGrid.DefaultWhiteGrid, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultWhiteGrid_Low.DefaultWhiteGrid_Low, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/GGX_ReflectionEnergy.GGX_ReflectionEnergy, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/GGX_TransmissionEnergyArray.GGX_TransmissionEnergyArray, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/SheenLegacy_Energy.SheenLegacy_Energy, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineMaterials/Good64x64TilingNoiseHighFreq.Good64x64TilingNoiseHighFreq, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/HairColorMap.HairColorMap, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/HairDebugColor.HairDebugColor, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/InvalidLightmapSettings.InvalidLightmapSettings, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/LTC/GGX_LTCAmp.GGX_LTCAmp, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/LTC/GGX_LTCMat.GGX_LTCMat, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/MiniFont.MiniFont, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/PreintegratedSkinBRDF.PreintegratedSkinBRDF, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/T_Default_Material_Grid_M.T_Default_Material_Grid_M, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_WorldNormalMap, /Engine/EngineMaterials/T_Default_Material_Grid_N.T_Default_Material_Grid_N, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/WeightMapArrayPlaceholderTexture.WeightMapArrayPlaceholderTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/WeightMapPlaceholderTexture.WeightMapPlaceholderTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/Black.Black, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultTexture.DefaultTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultTextureCube.DefaultTextureCube, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultVolumeTexture.DefaultVolumeTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultVolumeTexture2D.DefaultVolumeTexture2D, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineResources/GradientTexture0.GradientTexture0, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/DebugNumberStrip.DebugNumberStrip, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/DebugNumberPeriod.DebugNumberPeriod, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/flipbook.flipbook, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:301][  0]32x32 (0 KB, 0), 16x16 (0 KB), PF_B8G8R8A8, TEXTUREGROUP_World, /Engine/Transient.Texture2D_0, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:301][  0]32x32 (0 KB, 0), 16x16 (0 KB), PF_B8G8R8A8, TEXTUREGROUP_World, /Engine/Transient.Texture2D_1, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/VREditor/LaserPointer/VR_LaserPower_01.VR_LaserPower_01, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /HairStrands/Materials/HairGroupColors.HairGroupColors, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Paper2D/PlaceholderTextures/DummySpriteTexture.DummySpriteTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:301][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Script/LevelSequence.Default__LevelSequenceMediaController:MediaComponent.MediaTexture, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:301][  0]Total size: InMem= 0.00 MB  OnDisk= 0.00 MB  Count=60, CountApplicableToMin=0
+[2026.12.10-08.11.07:301][  0]Collecting garbage and resetting GC timer.
+[2026.12.10-08.11.07:365][  0]LogUObjectHash: Compacting FUObjectHashTables data took   0.67ms
+[2026.12.10-08.11.07:366][  0]Listing all textures.
+[2026.12.10-08.11.07:369][  0]MaxAllowedSize: Width x Height (Size in KB, Authored Bias), Current/InMem: Width x Height (Size in KB), Format, LODGroup, Name, Streaming, UnknownRef, VT, Usage Count, NumMips, Uncompressed
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /AudioWidgets/Resources/ScrubHandleDown_Clamped.ScrubHandleDown_Clamped, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorLandscapeResources/DefaultAlphaTexture.DefaultAlphaTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorLandscapeResources/WhiteSquareTexture.WhiteSquareTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorMaterials/ParticleSystems/PSysThumbnail_NoImage.PSysThumbnail_NoImage, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorMaterials/ParticleSystems/PSysThumbnail_OOD.PSysThumbnail_OOD, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/Bad.Bad, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightDirectional.S_LightDirectional, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightDirectionalMove.S_LightDirectionalMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightPoint.S_LightPoint, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightPointMove.S_LightPointMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightRect.S_LightRect, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightSpot.S_LightSpot, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/S_LightSpotMove.S_LightSpotMove, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/LightIcons/SkyLight.SkyLight, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/MatineeCam_D.MatineeCam_D, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_Actor.S_Actor, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_CameraShakeSource.S_CameraShakeSource, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/S_FTest.S_FTest, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/S_Terrain.S_Terrain, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/SequenceRecorder/Countdown.Countdown, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EditorResources/SequenceRecorder/RecordingIndicator.RecordingIndicator, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EditorResources/T_EditorHelp.T_EditorHelp, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineDebugMaterials/VolumeToRender.VolumeToRender, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineFonts/RobotoDistanceField.RobotoDistanceField:RobotoDistanceField_PageA, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_Bokeh, /Engine/EngineMaterials/DefaultBokeh.DefaultBokeh, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultDiffuse.DefaultDiffuse, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultWhiteGrid.DefaultWhiteGrid, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/DefaultWhiteGrid_Low.DefaultWhiteGrid_Low, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/GGX_ReflectionEnergy.GGX_ReflectionEnergy, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/GGX_TransmissionEnergyArray.GGX_TransmissionEnergyArray, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/EnergyConservation/SheenLegacy_Energy.SheenLegacy_Energy, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineMaterials/Good64x64TilingNoiseHighFreq.Good64x64TilingNoiseHighFreq, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/HairColorMap.HairColorMap, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/HairDebugColor.HairDebugColor, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/InvalidLightmapSettings.InvalidLightmapSettings, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/LTC/GGX_LTCAmp.GGX_LTCAmp, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/LTC/GGX_LTCMat.GGX_LTCMat, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/MiniFont.MiniFont, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/PreintegratedSkinBRDF.PreintegratedSkinBRDF, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/T_Default_Material_Grid_M.T_Default_Material_Grid_M, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_WorldNormalMap, /Engine/EngineMaterials/T_Default_Material_Grid_N.T_Default_Material_Grid_N, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/WeightMapArrayPlaceholderTexture.WeightMapArrayPlaceholderTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineMaterials/WeightMapPlaceholderTexture.WeightMapPlaceholderTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/Black.Black, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultTexture.DefaultTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultTextureCube.DefaultTextureCube, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultVolumeTexture.DefaultVolumeTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/DefaultVolumeTexture2D.DefaultVolumeTexture2D, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_UI, /Engine/EngineResources/GradientTexture0.GradientTexture0, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:369][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/DebugNumberStrip.DebugNumberStrip, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/DebugNumberPeriod.DebugNumberPeriod, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/flipbook.flipbook, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap, NO, NO, NO, 0, 0, YES
+[2026.12.10-08.11.07:370][  0]32x32 (0 KB, 0), 16x16 (0 KB), PF_B8G8R8A8, TEXTUREGROUP_World, /Engine/Transient.Texture2D_0, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:370][  0]32x32 (0 KB, 0), 16x16 (0 KB), PF_B8G8R8A8, TEXTUREGROUP_World, /Engine/Transient.Texture2D_1, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Engine/VREditor/LaserPointer/VR_LaserPower_01.VR_LaserPower_01, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /HairStrands/Materials/HairGroupColors.HairGroupColors, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Paper2D/PlaceholderTextures/DummySpriteTexture.DummySpriteTexture, NO, NO, NO, 0, 0, NO
+[2026.12.10-08.11.07:370][  0]1x1 (0 KB, 0), 1x1 (0 KB), PF_Unknown, TEXTUREGROUP_World, /Script/LevelSequence.Default__LevelSequenceMediaController:MediaComponent.MediaTexture, NO, NO, NO, 0, 1, NO
+[2026.12.10-08.11.07:370][  0]Total size: InMem= 0.00 MB  OnDisk= 0.00 MB  Count=60, CountApplicableToMin=0
+[2026.12.10-08.11.07:370][  0]Listing all textures.
+[2026.12.10-08.11.07:371][  0]Max Width,Max Height,Max Size (KB),Bias Authored,Current Width,Current Height,Current Size (KB),Format,LODGroup,Name,Streaming,UnknownRef,VT,Usage Count,NumMips,Uncompressed
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/AudioWidgets/Resources/ScrubHandleDown_Clamped.ScrubHandleDown_Clamped,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorLandscapeResources/DefaultAlphaTexture.DefaultAlphaTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorLandscapeResources/WhiteSquareTexture.WhiteSquareTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorMaterials/ParticleSystems/PSysThumbnail_NoImage.PSysThumbnail_NoImage,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorMaterials/ParticleSystems/PSysThumbnail_OOD.PSysThumbnail_OOD,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/Bad.Bad,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightDirectional.S_LightDirectional,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightDirectionalMove.S_LightDirectionalMove,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightPoint.S_LightPoint,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightPointMove.S_LightPointMove,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightRect.S_LightRect,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightSpot.S_LightSpot,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/S_LightSpotMove.S_LightSpotMove,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/LightIcons/SkyLight.SkyLight,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/MatineeCam_D.MatineeCam_D,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/S_Actor.S_Actor,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/S_CameraShakeSource.S_CameraShakeSource,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/S_FTest.S_FTest,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:371][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/S_Terrain.S_Terrain,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/SequenceRecorder/Countdown.Countdown,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EditorResources/SequenceRecorder/RecordingIndicator.RecordingIndicator,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EditorResources/T_EditorHelp.T_EditorHelp,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineDebugMaterials/VolumeToRender.VolumeToRender,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EngineFonts/RobotoDistanceField.RobotoDistanceField:RobotoDistanceField_PageA,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_Bokeh,/Engine/EngineMaterials/DefaultBokeh.DefaultBokeh,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/DefaultDiffuse.DefaultDiffuse,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/DefaultWhiteGrid.DefaultWhiteGrid,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/DefaultWhiteGrid_Low.DefaultWhiteGrid_Low,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/EnergyConservation/GGX_ReflectionEnergy.GGX_ReflectionEnergy,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/EnergyConservation/GGX_TransmissionEnergyArray.GGX_TransmissionEnergyArray,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/EnergyConservation/SheenLegacy_Energy.SheenLegacy_Energy,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EngineMaterials/Good64x64TilingNoiseHighFreq.Good64x64TilingNoiseHighFreq,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/HairColorMap.HairColorMap,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/HairDebugColor.HairDebugColor,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/InvalidLightmapSettings.InvalidLightmapSettings,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/LTC/GGX_LTCAmp.GGX_LTCAmp,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/LTC/GGX_LTCMat.GGX_LTCMat,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/MiniFont.MiniFont,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/PreintegratedSkinBRDF.PreintegratedSkinBRDF,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/T_Default_Material_Grid_M.T_Default_Material_Grid_M,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_WorldNormalMap,/Engine/EngineMaterials/T_Default_Material_Grid_N.T_Default_Material_Grid_N,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/WeightMapArrayPlaceholderTexture.WeightMapArrayPlaceholderTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineMaterials/WeightMapPlaceholderTexture.WeightMapPlaceholderTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/Black.Black,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/DefaultTexture.DefaultTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/DefaultTextureCube.DefaultTextureCube,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/DefaultVolumeTexture.DefaultVolumeTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/DefaultVolumeTexture2D.DefaultVolumeTexture2D,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_UI,/Engine/EngineResources/GradientTexture0.GradientTexture0,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/EngineResources/WhiteSquareTexture.WhiteSquareTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/Functions/Engine_MaterialFunctions02/ExampleContent/DebugNumberStrip.DebugNumberStrip,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/DebugNumberPeriod.DebugNumberPeriod,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/Functions/Engine_MaterialFunctions02/ExampleContent/Textures/flipbook.flipbook,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/MapTemplates/Sky/DaylightAmbientCubemap.DaylightAmbientCubemap,NO,NO,NO,0,0,YES
+[2026.12.10-08.11.07:372][  0]32,32,0,0,16,16,0,PF_B8G8R8A8,TEXTUREGROUP_World,/Engine/Transient.Texture2D_0,NO,NO,NO,0,1,NO
+[2026.12.10-08.11.07:372][  0]32,32,0,0,16,16,0,PF_B8G8R8A8,TEXTUREGROUP_World,/Engine/Transient.Texture2D_1,NO,NO,NO,0,1,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Engine/VREditor/LaserPointer/VR_LaserPower_01.VR_LaserPower_01,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/HairStrands/Materials/HairGroupColors.HairGroupColors,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Paper2D/PlaceholderTextures/DummySpriteTexture.DummySpriteTexture,NO,NO,NO,0,0,NO
+[2026.12.10-08.11.07:372][  0]1,1,0,0,1,1,0,PF_Unknown,TEXTUREGROUP_World,/Script/LevelSequence.Default__LevelSequenceMediaController:MediaComponent.MediaTexture,NO,NO,NO,0,1,NO
+[2026.12.10-08.11.07:372][  0]Total size: InMem= 0.00 MB  OnDisk= 0.00 MB  Count=60, CountApplicableToMin=0
+[2026.12.10-08.11.07:408][  0]LogReferenceChain: Display: InitialGather memory usage: 4.44
+[2026.12.10-08.11.07:414][  0] (root)  MaterialExpressionAntialiasedTextureMask /Script/Engine.Default__MaterialExpressionAntialiasedTextureMask
+[2026.12.10-08.11.07:414][  0] -> UObject* UMaterialExpressionAntialiasedTextureMask::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:414][  0]  
+[2026.12.10-08.11.07:414][  0] (root)  MaterialExpressionTextureObject /Script/Engine.Default__MaterialExpressionTextureObject
+[2026.12.10-08.11.07:414][  0] -> UObject* UMaterialExpressionTextureObject::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:414][  0]  
+[2026.12.10-08.11.07:414][  0] (root)  AssetImportData /Engine/EngineResources/DefaultTexture.DefaultTexture:AssetImportData
+[2026.12.10-08.11.07:414][  0] -> UObject* UAssetImportData:: = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:414][  0]  
+[2026.12.10-08.11.07:414][  0] (root)  MaterialExpressionTextureObjectParameter /Script/Engine.Default__MaterialExpressionTextureObjectParameter
+[2026.12.10-08.11.07:414][  0] -> UObject* UMaterialExpressionTextureObjectParameter::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:414][  0]  
+[2026.12.10-08.11.07:414][  0] (root)  MaterialExpressionTextureSampleParameter2D /Script/Engine.Default__MaterialExpressionTextureSampleParameter2D
+[2026.12.10-08.11.07:414][  0] -> UObject* UMaterialExpressionTextureSampleParameter2D::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:414][  0]  
+[2026.12.10-08.11.07:414][  0] (root)  GCObjectReferencer /Engine/Transient.GCObjectReferencer_0
+[2026.12.10-08.11.07:414][  0] -> FObjectFinder::AddReferencedObjects((root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture)
+[2026.12.10-08.11.07:430][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:432][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:434][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:434][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:435][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:437][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:437][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:438][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:439][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:440][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:440][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:442][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:443][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:444][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:445][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:445][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:447][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:448][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:448][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:449][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:450][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:450][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:452][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:453][  0]    ^ UnknownFunction []
+[2026.12.10-08.11.07:453][  0]  
+[2026.12.10-08.11.07:453][  0] (root)  MaterialExpressionTextureSampleParameterSubUV /Script/Engine.Default__MaterialExpressionTextureSampleParameterSubUV
+[2026.12.10-08.11.07:453][  0] -> UObject* UMaterialExpressionTextureSampleParameterSubUV::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:453][  0]  
+[2026.12.10-08.11.07:453][  0] (root)  MaterialExpressionMaterialXTextureSampleParameterBlur /Script/InterchangeImport.Default__MaterialExpressionMaterialXTextureSampleParameterBlur
+[2026.12.10-08.11.07:453][  0] -> UObject* UMaterialExpressionMaterialXTextureSampleParameterBlur::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:453][  0]  
+[2026.12.10-08.11.07:453][  0] (root)  MaterialExpressionSpriteTextureSampler /Script/Paper2D.Default__MaterialExpressionSpriteTextureSampler
+[2026.12.10-08.11.07:453][  0] -> UObject* UMaterialExpressionSpriteTextureSampler::Texture (0xc8) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:453][  0]  
+[2026.12.10-08.11.07:453][  0] (root)  GameEngine /Engine/Transient.GameEngine_0
+[2026.12.10-08.11.07:453][  0] -> UObject* UGameEngine::DefaultTexture (0x410) = (root) (standalone)  Texture2D /Engine/EngineResources/DefaultTexture.DefaultTexture
+[2026.12.10-08.11.07:453][  0]  
+[2026.12.10-08.11.07:453][  0]LogReferenceChain: Display: Post-search memory usage: 2.01
+[2026.12.10-08.11.07:456][  0]LogVirtualTexturing: Display: TotalPageTableMemory: 0.000000MB
+[2026.12.10-08.11.07:456][  0]LogVirtualTexturing: Display: TotalPhysicalMemory: 0.000000MB
+[2026.12.10-08.11.07:456][  0]LogVirtualTexturing: Display: TotalLockedMemory: 0.000000MB

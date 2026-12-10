@@ -37,6 +37,11 @@ pub struct ResourceLimits {
     pub timeout_ms: Option<u64>,
 }
 
+/// The most classes one v1.28 `extract_assets` request names.
+pub const MAX_EXTRACT_ASSET_CLASSES: usize = 64;
+/// The most property names one v1.28 `extract_assets` request may keep.
+pub const MAX_EXTRACT_ASSET_PROPERTIES: usize = 256;
+
 /// The most paths a v1.26 refresh's `changedPaths` may list.
 pub const MAX_CHANGED_PATHS: usize = 65_536;
 
@@ -126,6 +131,15 @@ pub enum Operation {
     ExtractTexture {
         selection: ProjectSelection,
     },
+    /// v1.28: every export of `classes` (matched as scan `classes` filters match) in the selected
+    /// packages, decoded as an inspection asset, one package per result.
+    ExtractAssets {
+        selection: ProjectSelection,
+        classes: Vec<String>,
+        /// The tagged properties to keep, by name at any depth (a struct and the fields read in
+        /// it); every property when absent.
+        properties: Option<Vec<String>>,
+    },
     SavedWorld {
         map_path: String,
         project_root: String,
@@ -208,6 +222,7 @@ impl<'de> Deserialize<'de> for Operation {
             class_prefixes: Option<Option<Vec<String>>>,
             classes: Option<Option<Vec<String>>>,
             names: Option<Option<Vec<String>>>,
+            properties: Option<Option<Vec<String>>>,
             inventory: Option<Option<bool>>,
             staging: Option<Option<PackageTextStaging>>,
             map_path: Option<String>,
@@ -254,6 +269,8 @@ impl<'de> Deserialize<'de> for Operation {
                     Some("classes")
                 } else if self.names.is_some() {
                     Some("names")
+                } else if self.properties.is_some() {
+                    Some("properties")
                 } else if self.inventory.is_some() {
                     Some("inventory")
                 } else if self.staging.is_some() {
@@ -342,6 +359,9 @@ impl<'de> Deserialize<'de> for Operation {
                         }
                         "classes" => set_once(&mut s.classes, map.next_value()?, "classes")?,
                         "names" => set_once(&mut s.names, map.next_value()?, "names")?,
+                        "properties" => {
+                            set_once(&mut s.properties, map.next_value()?, "properties")?
+                        }
                         "inventory" => set_once(&mut s.inventory, map.next_value()?, "inventory")?,
                         "staging" => set_once(&mut s.staging, map.next_value()?, "staging")?,
                         "mapPath" => set_once(&mut s.map_path, map.next_value()?, "mapPath")?,
@@ -476,6 +496,21 @@ impl<'de> Deserialize<'de> for Operation {
                                 .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
                         },
                     },
+                    "extract_assets" => Operation::ExtractAssets {
+                        selection: ProjectSelection {
+                            paths: s.paths.take().flatten(),
+                            project_root: s
+                                .project_root
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        },
+                        classes: s
+                            .classes
+                            .take()
+                            .flatten()
+                            .ok_or_else(|| A::Error::missing_field("classes"))?,
+                        properties: s.properties.take().flatten(),
+                    },
                     "saved_world" => Operation::SavedWorld {
                         map_path: s
                             .map_path
@@ -570,6 +605,7 @@ impl<'de> Deserialize<'de> for Operation {
                                 "extract_text",
                                 "extract_text_packages",
                                 "extract_texture",
+                                "extract_assets",
                                 "saved_world",
                                 "project_index_status",
                                 "project_index_refresh",
@@ -1040,6 +1076,8 @@ pub enum OperationKind {
     ExtractTextPackages,
     #[serde(rename = "extract_texture")]
     ExtractTexture,
+    #[serde(rename = "extract_assets")]
+    ExtractAssets,
     #[serde(rename = "saved_world")]
     SavedWorld,
     #[serde(rename = "project_index_status")]
@@ -1479,6 +1517,38 @@ fn validate_request(request: &Request) -> Result<(), ProtocolError> {
                 &filters.names,
             ] {
                 validate_optional_paths(values)?;
+            }
+            Ok(())
+        }
+        Operation::ExtractAssets {
+            selection,
+            classes,
+            properties,
+        } => {
+            if request.contract.version.minor < 28 {
+                return Err(ProtocolError(
+                    "extract_assets requires uasset-io v1.28".into(),
+                ));
+            }
+            validate_non_empty(&selection.project_root, "projectRoot")?;
+            validate_optional_paths(&selection.paths)?;
+            if classes.is_empty() || classes.len() > MAX_EXTRACT_ASSET_CLASSES {
+                return Err(ProtocolError(format!(
+                    "extract_assets classes must name 1 to {MAX_EXTRACT_ASSET_CLASSES} classes"
+                )));
+            }
+            for class in classes {
+                validate_non_empty(class, "classes")?;
+            }
+            if let Some(properties) = properties {
+                if properties.is_empty() || properties.len() > MAX_EXTRACT_ASSET_PROPERTIES {
+                    return Err(ProtocolError(format!(
+                        "extract_assets properties must name 1 to {MAX_EXTRACT_ASSET_PROPERTIES} properties"
+                    )));
+                }
+                for property in properties {
+                    validate_non_empty(property, "properties")?;
+                }
             }
             Ok(())
         }
@@ -2620,6 +2690,60 @@ mod game_text_contract_tests {
             "\"rowsFile\": \"changes-0.rows\", \"rows\": [0]",
         );
         assert!(super::decode_request(both.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn asset_extraction_needs_minor_28_and_named_classes() {
+        use crate::protocol_result::{ResultFrame, SavedAssetExtractionEvent};
+        let request = super::decode_request(include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/extract-assets-request.json")).unwrap();
+        assert_eq!(
+            request.operation,
+            super::Operation::ExtractAssets {
+                selection: super::ProjectSelection {
+                    paths: None,
+                    project_root: "C:/Projects/Example".into(),
+                },
+                classes: vec!["/Script/Engine.Texture2D".into(), "PaperSprite".into()],
+                properties: None,
+            }
+        );
+        let kept = super::decode_request(include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/extract-assets-request-properties.json")).unwrap();
+        let super::Operation::ExtractAssets { properties, .. } = kept.operation else {
+            panic!("expected extract_assets");
+        };
+        assert_eq!(
+            properties.as_deref(),
+            Some(
+                ["Source", "SizeX", "SizeY", "SourceTexture"]
+                    .map(String::from)
+                    .as_slice()
+            )
+        );
+        for invalid in [
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/extract-assets-request-old-minor.json").as_slice(),
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/extract-assets-request-no-classes.json").as_slice(),
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/extract-assets-request-empty-properties.json").as_slice(),
+        ] {
+            assert!(super::decode_request(invalid).is_err());
+        }
+        let classless = String::from_utf8_lossy(include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/extract-assets-request.json"))
+            .replace("\t\t\"classes\": [\"/Script/Engine.Texture2D\", \"PaperSprite\"],\n", "");
+        assert!(super::decode_request(classless.as_bytes()).is_err());
+        for (fixture, package) in [
+            (include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/extract-assets-package-result-event.json").as_slice(), true),
+            (include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/extract-assets-summary-result-event.json").as_slice(), false),
+        ] {
+            let super::Event::Result { result, .. } = super::decode_event(fixture).unwrap() else {
+                panic!("result event");
+            };
+            let ResultFrame::ExtractAssets { event } = *result else {
+                panic!("extract_assets result");
+            };
+            assert_eq!(
+                matches!(event, SavedAssetExtractionEvent::AssetPackage { .. }),
+                package
+            );
+        }
     }
 
     #[test]

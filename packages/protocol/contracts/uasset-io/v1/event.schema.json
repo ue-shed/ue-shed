@@ -10623,6 +10623,114 @@
 				}
 			]
 		},
+		"SavedAssetExtractionEvent": {
+			"anyOf": [
+				{
+					"type": "object",
+					"properties": {
+						"event": {
+							"type": "string",
+							"enum": ["asset_package"]
+						},
+						"fileBytes": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"inspection": {
+							"$ref": "#/$defs/SavedAssetInspection"
+						}
+					},
+					"required": ["event", "fileBytes", "inspection"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"event": {
+							"type": "string",
+							"enum": ["asset_summary"]
+						},
+						"cacheHits": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"depth": {
+							"type": "string",
+							"enum": ["assets"]
+						},
+						"diagnostics": {
+							"type": "array",
+							"items": {
+								"type": "object",
+								"properties": {
+									"code": {
+										"type": "string"
+									},
+									"message": {
+										"type": "string"
+									},
+									"path": {
+										"type": "string"
+									},
+									"retrySafe": {
+										"type": "boolean"
+									}
+								},
+								"required": ["code", "message", "path", "retrySafe"],
+								"additionalProperties": false
+							}
+						},
+						"emittedAssets": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"failedAssets": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"inventoryComplete": {
+							"type": "boolean"
+						},
+						"inventoryFiles": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"partialAssets": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"projectRoot": {
+							"type": "string"
+						},
+						"roots": {
+							"type": "array",
+							"items": {
+								"type": "string"
+							}
+						},
+						"scannedAssets": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						},
+						"schema_version": {
+							"type": "number",
+							"enum": [8]
+						},
+						"skippedAssets": {
+							"$ref": "#/$defs/UAssetInspectionNonNegativeInt"
+						}
+					},
+					"required": [
+						"event",
+						"cacheHits",
+						"depth",
+						"diagnostics",
+						"emittedAssets",
+						"failedAssets",
+						"partialAssets",
+						"projectRoot",
+						"roots",
+						"scannedAssets",
+						"schema_version",
+						"skippedAssets"
+					],
+					"additionalProperties": false
+				}
+			]
+		},
 		"SavedWorld": {
 			"type": "object",
 			"properties": {
@@ -11760,6 +11868,20 @@
 				{
 					"type": "object",
 					"properties": {
+						"event": {
+							"$ref": "#/$defs/SavedAssetExtractionEvent"
+						},
+						"kind": {
+							"type": "string",
+							"enum": ["extract_assets"]
+						}
+					},
+					"required": ["event", "kind"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
 						"kind": {
 							"type": "string",
 							"enum": ["saved_world"]
@@ -11861,6 +11983,7 @@
 								"extract_text",
 								"extract_text_packages",
 								"extract_texture",
+								"extract_assets",
 								"saved_world",
 								"project_index_status",
 								"project_index_refresh",

@@ -382,6 +382,57 @@ for (const engine of engines) {
 				`-NativeParserEvidence=${evidence}`
 			]);
 		}
+		phases.start("texture audit fixtures");
+		const textureEvidence = join(root, "texture-audit-evidence");
+		const textureArgs = [
+			join(fixture, "UEShedFixture.uproject"),
+			"-run=UEShedBuildFixture",
+			"-TextureAuditOnly",
+			`-TextureAuditEvidence=${textureEvidence}`,
+			"-unattended",
+			"-SCCProvider=None",
+			...localDerivedDataCacheArguments,
+			"-NullRHI",
+			"-nosplash"
+		];
+		const textureTools = unrealEngineTools(engine.root);
+		if (!retainedRoot) {
+			// The selected engine must save every texture and sprite the oracle reads back.
+			for (const directory of ["Cooked", "Sprites"])
+				rmSync(join(fixture, "Content/Fixture/Audits", directory), {
+					recursive: true,
+					force: true
+				});
+			run(
+				join(root, "texture-audit-generate.log"),
+				textureTools.editorCommandlet,
+				textureArgs
+			);
+		}
+		run(join(root, "texture-audit-verify.log"), textureTools.editorCommandlet, [
+			...textureArgs,
+			"-VerifyOnly"
+		]);
+		for (const name of ["texture-cook", "paper-sprites"]) {
+			const withoutProducer = (path: string) => {
+				const { producer, ...rest } = parseJsonObject(readFileSync(path, "utf8"));
+				assert.ok(
+					isJsonString(producer) && producer.startsWith(`Unreal ${engine.version}.`)
+				);
+				return rest;
+			};
+			assert.deepEqual(
+				withoutProducer(join(textureEvidence, `${name}.json`)),
+				withoutProducer(
+					join(
+						fixtureSource,
+						`FixtureExpected/texture-audit/${name}.ue${engine.version}.json`
+					)
+				),
+				`UE ${engine.version} ${name} evidence drift`
+			);
+		}
+
 		const oracle = parseJsonObject(
 			readFileSync(join(evidence, "native-coverage.json"), "utf8")
 		);
@@ -449,6 +500,17 @@ for (const engine of engines) {
 			process.execPath,
 			["--import", "tsx", "scripts/test-saved-review.ts"],
 			environment
+		);
+		run(
+			join(root, "texture-audit-parity.log"),
+			process.execPath,
+			[
+				join(repositoryRoot, "node_modules", "vitest", "vitest.mjs"),
+				"run",
+				"packages/asset-audits/src/cooked-texture.integration.test.ts",
+				"packages/asset-audits/src/paper-sprite.integration.test.ts"
+			],
+			{ ...environment, UE_SHED_TEXTURE_AUDIT_PROJECT: fixture }
 		);
 		phases.end();
 		engineStages.end();

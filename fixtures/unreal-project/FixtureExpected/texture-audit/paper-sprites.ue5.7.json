@@ -1,0 +1,65 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 UPaperSprite::PostLoad",
+	"sprites": [
+		{
+			"objectPath": "/Game/Fixture/Audits/Sprites/SPR_Resized_SubRect.SPR_Resized_SubRect",
+			"sourceTexture": "/Game/Fixture/Audits/Sprites/T_SpriteSheet_Resized.T_SpriteSheet_Resized",
+			"textureImportedSize": {
+				"width": 512,
+				"height": 256
+			},
+			"loadedSourceUV": {
+				"x": 72,
+				"y": 40
+			},
+			"loadedSourceDimension": {
+				"x": 100,
+				"y": 60
+			},
+			"loadedSourceTextureDimension": {
+				"x": 512,
+				"y": 256
+			}
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Sprites/SPR_Resized_Whole.SPR_Resized_Whole",
+			"sourceTexture": "/Game/Fixture/Audits/Sprites/T_SpriteSheet_Resized.T_SpriteSheet_Resized",
+			"textureImportedSize": {
+				"width": 512,
+				"height": 256
+			},
+			"loadedSourceUV": {
+				"x": 0,
+				"y": 0
+			},
+			"loadedSourceDimension": {
+				"x": 512,
+				"y": 256
+			},
+			"loadedSourceTextureDimension": {
+				"x": 512,
+				"y": 256
+			}
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Sprites/SPR_Stable_SubRect.SPR_Stable_SubRect",
+			"sourceTexture": "/Game/Fixture/Audits/Sprites/T_SpriteSheet_Stable.T_SpriteSheet_Stable",
+			"textureImportedSize": {
+				"width": 128,
+				"height": 64
+			},
+			"loadedSourceUV": {
+				"x": 16,
+				"y": 8
+			},
+			"loadedSourceDimension": {
+				"x": 32,
+				"y": 24
+			},
+			"loadedSourceTextureDimension": {
+				"x": 128,
+				"y": 64
+			}
+		}
+	]
+}

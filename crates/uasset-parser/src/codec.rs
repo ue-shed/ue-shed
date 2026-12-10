@@ -116,8 +116,14 @@ impl<'f, 'a> DecodeScope<'f, 'a> {
     }
 
     fn nested(self) -> Self {
+        // A filter that judges top-level properties only leaves every nested stream whole.
+        let keep_filter = self
+            .filter
+            .is_none_or(|filter| filter.applies_to_nested_streams());
         Self {
             depth: self.depth + 1,
+            filter: self.filter.filter(|_| keep_filter),
+            omit_unrequested: self.omit_unrequested && keep_filter,
             ..self
         }
     }
@@ -3075,6 +3081,111 @@ mod tests {
             PropertyValue::Raw {
                 reason: RawReason::NotRequested,
             }
+        );
+    }
+
+    #[test]
+    fn top_level_filter_keeps_accepted_structs_whole() {
+        struct TopLevel {
+            nested: bool,
+        }
+        impl crate::asset::PropertyDecodeFilter for TopLevel {
+            fn decode(&self, package: &Package, record: &PropertyRecord) -> bool {
+                package.resolve_name_str(record.name) == Some("Body")
+            }
+            fn omit_unrequested_records(&self) -> bool {
+                true
+            }
+            fn applies_to_nested_streams(&self) -> bool {
+                self.nested
+            }
+        }
+        let package = test_package(
+            [
+                "None",
+                "Body",
+                "StructProperty",
+                "FixtureStruct",
+                "Count",
+                "IntProperty",
+                "Other",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        );
+        let mut nested = Vec::new();
+        write_property_tag(
+            &mut nested,
+            4,
+            &TypeParam {
+                type_index: 5,
+                parameters: vec![],
+            },
+            0,
+            &42_i32.to_le_bytes(),
+        );
+        write_property_terminator(&mut nested, 0);
+        let mut bytes = Vec::new();
+        write_property_tag(
+            &mut bytes,
+            1,
+            &TypeParam {
+                type_index: 2,
+                parameters: vec![TypeParam {
+                    type_index: 3,
+                    parameters: vec![],
+                }],
+            },
+            0,
+            &nested,
+        );
+        write_property_tag(
+            &mut bytes,
+            6,
+            &TypeParam {
+                type_index: 5,
+                parameters: vec![],
+            },
+            0,
+            &7_i32.to_le_bytes(),
+        );
+        write_property_terminator(&mut bytes, 0);
+        let decode = |filter: &TopLevel| {
+            let mut stream = read_tagged_property_stream(
+                &mut Reader::new(&bytes),
+                &package.summary.versions,
+                &package.names,
+                "Filter",
+            )
+            .unwrap();
+            decode_property_stream_values_at_depth(
+                &bytes,
+                &mut stream,
+                &package,
+                DecodeScope::root(Some(filter)),
+            )
+            .unwrap();
+            stream
+        };
+        let top_level = decode(&TopLevel { nested: false });
+        assert_eq!(
+            top_level.records.len(),
+            1,
+            "the unrequested Other is omitted"
+        );
+        let PropertyValue::Struct(body) = &top_level.records[0].value else {
+            panic!("Body decodes as a struct")
+        };
+        assert_eq!(body.records.len(), 1);
+        assert_eq!(body.records[0].value, PropertyValue::Int(42));
+        let everywhere = decode(&TopLevel { nested: true });
+        let PropertyValue::Struct(body) = &everywhere.records[0].value else {
+            panic!("Body decodes as a struct")
+        };
+        assert!(
+            body.records.is_empty(),
+            "a filter applied at every stream drops the member it did not name"
         );
     }
 

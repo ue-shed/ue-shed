@@ -155,8 +155,9 @@ describe.skipIf(!executable)("batched project scan", () => {
 		expect(scan.summary.scannedAssets).toBe(120);
 		expect(scan.summary.emittedAssets).toBe(17);
 		// The levels, Level Sequences, saved World Partition actor packages, and every Enhanced Input
-		// asset carry no Texture2D export, so they are ruled out before any decode.
-		expect(scan.summary.skippedAssets).toBe(98);
+		// asset carry no Texture2D export, nor do the mesh, morph, body setup and curve fixtures, so
+		// they are ruled out before any decode.
+		expect(scan.summary.skippedAssets).toBe(103);
 		expect(
 			scan.assets
 				.filter(isFullScanEntry)
@@ -179,10 +180,10 @@ describe.skipIf(!executable)("batched project scan", () => {
 			})
 		);
 		// TextProperty holders: every InputAction and InputMappingContext (description), the
-		// LevelSequence and Blueprint fixtures (native graph/channel values), the user-defined
-		// enum (display names), all ten Game Text problem and twelve identity packages, and eight
-		// of slice 2's nine (its World Partition map's text is in the external actor).
-		expect(scan.summary.emittedAssets).toBe(65);
+		// LevelSequence and Blueprint fixtures incl. BP_MeshComponents (graph/channel values), the
+		// user-defined enum (display names), all ten Game Text problem and twelve identity packages,
+		// and eight of slice 2's nine (its World Partition map's text is in the external actor).
+		expect(scan.summary.emittedAssets).toBe(66);
 		expect(
 			scan.assets
 				.filter(isFullScanEntry)

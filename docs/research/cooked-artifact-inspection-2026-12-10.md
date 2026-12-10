@@ -108,7 +108,7 @@ skipped, so one unknown property type stops the whole object.
 
 ## Ground truth
 
-The fixture project was copied to `E:\scratch\ue-shed\2026-12-10-tool-213\proj-5.7` and `proj-5.8`
+The fixture project was copied to scratch folders `proj-5.7` and `proj-5.8` outside the repository
 (290 tracked files) and built with each engine's `Build.bat`. `RunUAT BuildCookRun` cooked
 `/Game/Fixture/Scenarios/L_MovementGym` for Win64 Development, which references
 `/Engine/BasicShapes/Cube`. Nothing was cooked in the repository.
@@ -142,7 +142,7 @@ UE 4.27 was not cooked; its column comes from source reading only.
 
 ## Feasibility spike
 
-A throwaway Rust reader (`E:\scratch\ue-shed\2026-12-10-tool-213\spike-pak`, about 400 lines,
+A throwaway Rust reader (`spike-pak` in the same scratch folder, about 400 lines,
 dependencies `sha1`, `flate2`, `libloading`) was written from the engine serializers above. It reads
 the v8+ footer, checks the primary and full-directory index SHA1, decodes encoded and unencoded
 entries, reads v11 and v12 names, verifies each payload against the SHA1 in its in-place header,
@@ -295,7 +295,8 @@ and collision come after that, if ever.
 
 ## Evidence
 
-All under `E:\scratch\ue-shed\2026-12-10-tool-213` (scratch, not committed):
+Kept in a local scratch folder on the machine that ran the evaluation. It is not committed and
+is not kept:
 
 - `proj-5.7`, `proj-5.8`: copied fixture projects; `logs/proj-5.8-config-before` is the 5.8 config
   before `bUseZenStore=False` was added.

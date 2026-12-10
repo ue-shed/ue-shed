@@ -14,8 +14,8 @@
 //! - a socket's transform, which needs the parent's mesh;
 //! - a parent in another package, such as another external actor.
 
+use alloc::sync::Arc;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use uasset_parser::Package;
 use uasset_parser::package::PackageIndex;

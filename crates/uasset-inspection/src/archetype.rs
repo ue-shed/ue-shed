@@ -23,9 +23,9 @@
 //! Nothing here touches the filesystem. Callers hand in a [`PackageProvider`] that maps a long
 //! package name to parsed bytes, so the same resolver serves native IO and WebAssembly.
 
+use alloc::sync::Arc;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use uasset_parser::Package;
 use uasset_parser::archive::NameRef;

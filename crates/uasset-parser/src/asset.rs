@@ -279,20 +279,20 @@ pub fn is_blueprint_graph_node_export(context: &AssetDecodeContext<'_>, export: 
     if !is_blueprint_owned_export(package, outer) {
         return false;
     }
-    let memo = || {
-        package
-            .decode_memo
-            .graph_nodes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    let slots = package.decode_memo.graph_nodes.get_or_init(|| {
+        (0..package.exports.len())
+            .map(|_| once_cell::sync::OnceCell::new())
+            .collect()
+    });
+    let Some(slot) = slots.get(index as usize) else {
+        return false;
     };
-    let known = memo().contains_key(&index);
-    if !known {
-        // Decoded without the lock held: the outer's own decode may consult the memo.
+    if slot.get().is_none() {
+        // Decoded outside `get_or_init`: the outer's own decode may consult the memo.
         let nodes = graph_node_paths(context, outer);
-        memo().entry(index).or_insert(nodes);
+        let _ = slot.set(nodes);
     }
-    memo().get(&index).is_some_and(|nodes| {
+    slot.get().is_some_and(|nodes| {
         nodes
             .as_ref()
             .is_some_and(|nodes| nodes.contains(export.object_path.as_str()))

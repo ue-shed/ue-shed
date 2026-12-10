@@ -1,6 +1,5 @@
 ---
 "@ue-shed/unreal-assets": minor
-"@ue-shed/cli": minor
 ---
 
 Answer a saved component's effective collision offline: collision enabled, object type and the

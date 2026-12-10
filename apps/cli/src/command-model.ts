@@ -375,6 +375,17 @@ export const CliCommand = Schema.TaggedUnion({
 		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
 		...Reader
 	},
+	AssetsCollision: {
+		path: Schema.String,
+		engineRoot: Schema.String,
+		projectRoot: Schema.optionalKey(Schema.String),
+		platform: Schema.optionalKey(Schema.String),
+		classPattern: Schema.optionalKey(Schema.String),
+		namePattern: Schema.optionalKey(Schema.String),
+		nativeProfiles: Schema.optionalKey(Schema.Array(Schema.String)),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
 	AssetsVolumes: {
 		paths: Schema.Array(Schema.String).check(Schema.isMinLength(1)),
 		classPattern: Schema.optionalKey(Schema.String),

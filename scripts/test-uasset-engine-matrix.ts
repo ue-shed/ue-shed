@@ -94,7 +94,15 @@ engineStages.start("matrix prerequisites");
 const packageManager =
 	process.env.npm_execpath ?? (process.platform === "win32" ? "pnpm.cmd" : "pnpm");
 const packageManagerIsScript = /\.(?:c|m)?js$/iu.test(packageManager);
-for (const name of ["protocol", "blueprints", "unreal-assets"])
+// In dependency order: the collision checks also read config through Config Explorer.
+for (const name of [
+	"protocol",
+	"unreal-connection",
+	"engine",
+	"config-explorer",
+	"blueprints",
+	"unreal-assets"
+])
 	run(
 		join(output, `build-${name}.log`),
 		packageManagerIsScript ? process.execPath : packageManager,
@@ -416,6 +424,19 @@ for (const engine of engines) {
 			"cargo",
 			["test", "--locked", "-p", "uasset-io", "--test", "composed_state"],
 			environment
+		);
+		// Collision: the resolver against what the editor loaded, and Config Explorer's own
+		// layering of this engine's Base config against the config the editor merged.
+		run(
+			join(root, "collision-parity.log"),
+			process.execPath,
+			[
+				join(repositoryRoot, "node_modules", "vitest", "vitest.mjs"),
+				"run",
+				"packages/unreal-assets/src/collision-parity.test.ts",
+				"apps/cli/src/workflows/asset-collision.integration.test.ts"
+			],
+			{ ...environment, UE_SHED_UNREAL_ENGINE_ROOT: engine.root }
 		);
 		run(
 			join(root, "wasm-parity.log"),

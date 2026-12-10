@@ -455,6 +455,58 @@ visible:
   native constructor may have changed it.
 - A project's native shape subclasses are unknown to saved packages; name them in `nativeVolumeClasses`.
 
+## Effective collision
+
+A component's collision is its saved `FBodyInstance` combined with the project's collision config,
+the way `FBodyInstance::LoadProfileData` combines them when Unreal loads it. The config is the
+merged `[/Script/Engine.CollisionProfile]` arrays (`Profiles`, `DefaultChannelResponses`,
+`EditProfiles`, `ProfileRedirects`, `CollisionChannelRedirects`) of the engine's `BaseEngine.ini`
+and the project's `DefaultEngine.ini`; `collisionConfigFromExplanations` takes them from Config
+Explorer with the line that wrote each value.
+
+```ts
+const settings = collisionSettingsFromConfig(config, collisionChannelCount(engineVersion));
+const saved =
+	yield *
+	readEffectiveProperties("Content/Maps/L_Town.umap", {
+		classPattern: "Component$",
+		fields: ["BodyInstance", "bUseDefaultCollision"]
+	});
+const collision = resolveComponentCollision(saved.exports[0]!, settings, {
+	nativeProfiles: { "/Script/Engine.BoxComponent": "OverlapAllDynamic" }
+});
+// collision.collisionEnabled, .objectType, .responses (one per channel), each with its source
+```
+
+The engine's rules apply, verified against UE 5.7 and 5.8 source and the editor's own answers:
+
+- A profile name other than `Custom` takes collision enabled, object type and every response
+  from that profile, after a profile redirect; whatever the body saved for them is ignored.
+- `Custom` (and a profile the config does not define, which Unreal turns into `Custom`) keeps the
+  saved collision enabled and object type. Responses start at each channel's default (Block, the
+  gizmo channel Ignore, a project channel its `DefaultChannelResponses` default) and the saved
+  `ResponseArray` applies over them by channel name. Unknown channel names are dropped.
+- A profile starts from the channel defaults, applies its `CustomResponses`, then the first
+  `EditProfiles` entry of its name. A later profile replaces an earlier one of the same name.
+  Channel names resolve through display names first, then `CollisionChannelRedirects`.
+- UE 5.8 has 64 channels; earlier versions 32.
+
+What cannot be known offline is reported, never guessed:
+
+- A profile or body value no package saves is the native class default, set in C++. Name the
+  profile each native class's constructor sets in `nativeProfiles`, or it is `native_default`.
+- A component a native constructor created (a trigger box's collision component) is
+  `native_constructor`: its owner's constructor may have set anything.
+- A static mesh component using its mesh's default collision is `mesh_default_collision`.
+- A `Custom` body that inherits a value from deeper in its archetype chain than the link that saved
+  `Custom` carries an `inherited_across_profile` note: an archetype between them may have used a
+  named profile, which Unreal re-applies from current config.
+- Plugin and Game Feature config layers are not read, so a profile only they define shows up as
+  `unknown_profile`. The owning actor's own collision switch is not part of the answer.
+
+`ue-shed assets collision <package> --engine <root> [--native-profile <class>=<profile>]` prints the
+same answers.
+
 ## License
 
 MIT. Unreal Engine is a trademark of Epic Games, Inc. This project is not affiliated with or

@@ -276,6 +276,37 @@ export {
 	type VolumeKind
 } from "./package-query.js";
 export {
+	type ChannelResponse,
+	COLLISION_CONFIG_KEYS,
+	COLLISION_PROFILE_SECTION,
+	type CollisionAnswer,
+	type CollisionAnswerSource,
+	type CollisionChannel,
+	type CollisionChannelKind,
+	collisionChannelCount,
+	type CollisionConfig,
+	type CollisionConfigDiagnostic,
+	type CollisionConfigEntry,
+	type CollisionConfigExplanation,
+	collisionConfigFromExplanations,
+	type CollisionConfigKey,
+	type CollisionConfigOrigin,
+	type CollisionEnabled,
+	type CollisionNote,
+	type CollisionNoteCode,
+	type CollisionProfile,
+	type CollisionProfileUse,
+	type CollisionResponse,
+	type CollisionResponseSource,
+	type CollisionSettings,
+	collisionSettingsFromConfig,
+	type CollisionUnknownReason,
+	type ComponentCollision,
+	type ComponentCollisionOptions,
+	findCollisionProfile,
+	resolveComponentCollision
+} from "./collision.js";
+export {
 	exportProjectIndexSnapshot,
 	type IndexClosureClassSize,
 	type IndexClosurePackageEntry,

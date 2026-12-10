@@ -7,6 +7,7 @@
 #include "Components/SphereComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Blueprint.h"
+#include "Engine/CollisionProfile.h"
 #include "Engine/InheritableComponentHandler.h"
 #include "Engine/Level.h"
 #include "Engine/SCS_Node.h"
@@ -18,6 +19,7 @@
 #include "GameFramework/Actor.h"
 #include "HAL/FileManager.h"
 #include "Kismet2/KismetEditorUtilities.h"
+#include "Misc/ConfigCacheIni.h"
 #include "Misc/EngineVersion.h"
 #include "Misc/FeedbackContext.h"
 #include "Misc/FileHelper.h"
@@ -32,6 +34,12 @@ namespace
 constexpr const TCHAR* ParentPackageName = TEXT("/Game/Fixture/Composed/BP_ComposedParent");
 constexpr const TCHAR* ChildPackageName = TEXT("/Game/Fixture/Composed/BP_ComposedChild");
 constexpr const TCHAR* MapPackageName = TEXT("/Game/Fixture/Composed/L_ComposedState");
+constexpr const TCHAR* CollisionProfileSection = TEXT("/Script/Engine.CollisionProfile");
+// The project's own collision setup (Config/DefaultEngine.ini): a custom object channel that the
+// capsule answers, a profile that uses it, and the name the profile was renamed from.
+constexpr ECollisionChannel FixtureProbeChannel = ECC_GameTraceChannel1;
+constexpr const TCHAR* FixtureSensorProfile = TEXT("FixtureSensor");
+constexpr const TCHAR* FixtureOldSensorProfile = TEXT("FixtureOldSensor");
 
 bool SaveComposedPackage(UPackage* Package, UObject* Asset, const FString& Extension)
 {
@@ -96,6 +104,8 @@ UBlueprint* GenerateParentBlueprint()
 	// Not a named profile: the responses are only in the saved body instance.
 	CapsuleTemplate->SetCollisionObjectType(ECC_Vehicle);
 	CapsuleTemplate->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	// A project channel whose configured default is Overlap.
+	CapsuleTemplate->SetCollisionResponseToChannel(FixtureProbeChannel, ECR_Block);
 
 	UBoxComponent* AbsoluteTemplate = Template<UBoxComponent>(Absolute);
 	AbsoluteTemplate->SetRelativeLocation(FVector(10, 20, 30));
@@ -137,6 +147,8 @@ UBlueprint* GenerateChildBlueprint(UBlueprint* Parent)
 	USphereComponent* SphereTemplate = Template<USphereComponent>(Sphere);
 	SphereTemplate->SetRelativeLocation(FVector(0, 0, 120));
 	SphereTemplate->InitSphereRadius(75);
+	// A profile the project defines.
+	SphereTemplate->SetCollisionProfileName(FixtureSensorProfile);
 
 	FKismetEditorUtilities::CompileBlueprint(Blueprint);
 	if (Blueprint->Status == BS_Error
@@ -189,12 +201,17 @@ bool GenerateMap(UBlueprint* Parent, UBlueprint* Child)
 		USceneComponent* Capsule = NamedComponent<USceneComponent>(Derived, TEXT("ComposedCapsule"));
 		UBoxComponent* SizedBox = Cast<UBoxComponent>(Sized->GetRootComponent());
 		USceneComponent* PlainBox = NamedComponent<USceneComponent>(Plain, TEXT("ComposedBox"));
-		bPlaced = Sphere && Capsule && SizedBox && PlainBox;
+		USphereComponent* MirroredSphere =
+			NamedComponent<USphereComponent>(Mirrored, TEXT("ComposedSphere"));
+		bPlaced = Sphere && Capsule && SizedBox && PlainBox && MirroredSphere;
 		if (bPlaced)
 		{
 			Sphere->SetSphereRadius(99, false);
 			Capsule->SetRelativeLocation(FVector(5, 6, 7));
 			SizedBox->SetBoxExtent(FVector(40, 50, 60), false);
+			// Saves a profile name the project redirects, as a package saved before the rename
+			// would: the deferred setter stores the name without resolving it.
+			MirroredSphere->BodyInstance.SetCollisionProfileNameDeferred(FixtureOldSensorProfile);
 			// An actor whose root hangs off a component of another actor.
 			bPlaced = Attached->AttachToComponent(PlainBox,
 				FAttachmentTransformRules::KeepRelativeTransform);
@@ -213,6 +230,60 @@ TSharedRef<FJsonObject> VectorValue(const FVector& Value)
 	Result->SetNumberField(TEXT("x"), Value.X);
 	Result->SetNumberField(TEXT("y"), Value.Y);
 	Result->SetNumberField(TEXT("z"), Value.Z);
+	return Result;
+}
+
+FString EnumValueName(const UEnum* Enum, int64 Value)
+{
+	FString Name = Enum->GetNameStringByValue(Value);
+	int32 Separator = INDEX_NONE;
+	// Namespaced enums name their values `Namespace::Value`.
+	if (Name.FindLastChar(TEXT(':'), Separator)) Name.RightChopInline(Separator + 1);
+	return Name;
+}
+
+/** What the loaded body instance answers, after the engine applied the project's profiles. */
+TSharedRef<FJsonObject> CollisionValue(const UPrimitiveComponent* Component)
+{
+	const TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+	Result->SetStringField(TEXT("profile"), Component->GetCollisionProfileName().ToString());
+	// The body's own setting, without the owning actor's collision switch.
+	Result->SetStringField(TEXT("enabled"), EnumValueName(StaticEnum<ECollisionEnabled::Type>(),
+		Component->BodyInstance.GetCollisionEnabled(false)));
+	Result->SetNumberField(TEXT("object_type"), Component->GetCollisionObjectType());
+	TArray<TSharedPtr<FJsonValue>> Responses;
+	for (int32 Channel = 0; Channel < ECC_OverlapAll_Deprecated; ++Channel)
+	{
+		Responses.Add(MakeShared<FJsonValueString>(EnumValueName(StaticEnum<ECollisionResponse>(),
+			Component->GetCollisionResponseToChannel(static_cast<ECollisionChannel>(Channel)))));
+	}
+	Result->SetArrayField(TEXT("responses"), Responses);
+	return Result;
+}
+
+/** The collision config the editor read, merged across its layers, and the channel names it uses. */
+TSharedRef<FJsonObject> CollisionConfigValue()
+{
+	const TSharedRef<FJsonObject> Result = MakeShared<FJsonObject>();
+	const TSharedRef<FJsonObject> Keys = MakeShared<FJsonObject>();
+	for (const TCHAR* Key : {TEXT("Profiles"), TEXT("DefaultChannelResponses"), TEXT("EditProfiles"),
+			 TEXT("ProfileRedirects"), TEXT("CollisionChannelRedirects")})
+	{
+		TArray<FString> Values;
+		GConfig->GetArray(CollisionProfileSection, Key, Values, GEngineIni);
+		TArray<TSharedPtr<FJsonValue>> Items;
+		for (const FString& Value : Values) Items.Add(MakeShared<FJsonValueString>(Value));
+		Keys->SetArrayField(Key, Items);
+	}
+	Result->SetObjectField(TEXT("values"), Keys);
+	TArray<TSharedPtr<FJsonValue>> Channels;
+	const UCollisionProfile* Profiles = UCollisionProfile::Get();
+	for (int32 Channel = 0; Channel < ECC_OverlapAll_Deprecated; ++Channel)
+	{
+		Channels.Add(MakeShared<FJsonValueString>(
+			Profiles->ReturnChannelNameFromContainerIndex(Channel).ToString()));
+	}
+	Result->SetArrayField(TEXT("channels"), Channels);
 	return Result;
 }
 }
@@ -235,6 +306,9 @@ bool WriteComposedStateEvidence(const FString& OutputDirectory)
 		FString::Printf(TEXT("Unreal %s loaded components"), *FEngineVersion::Current().ToString()));
 	Root->SetStringField(TEXT("map"), MapPackageName);
 	TArray<TSharedPtr<FJsonValue>> Components;
+	// The profile each native component class's constructor gives its default object: saved
+	// packages cannot answer it, so a host supplies it.
+	const TSharedRef<FJsonObject> NativeProfiles = MakeShared<FJsonObject>();
 	for (const AActor* Actor : World->PersistentLevel->Actors)
 	{
 		if (Actor == nullptr) continue;
@@ -284,6 +358,20 @@ bool WriteComposedStateEvidence(const FString& OutputDirectory)
 			}
 			Value->SetArrayField(TEXT("archetypes"), Archetypes);
 
+			if (const UPrimitiveComponent* Primitive = Cast<UPrimitiveComponent>(Component))
+			{
+				Value->SetObjectField(TEXT("collision"), CollisionValue(Primitive));
+				const UClass* Native = Primitive->GetClass();
+				while (Native != nullptr && !Native->HasAnyClassFlags(CLASS_Native))
+					Native = Native->GetSuperClass();
+				if (const UPrimitiveComponent* Default =
+						Native == nullptr ? nullptr : Native->GetDefaultObject<UPrimitiveComponent>())
+				{
+					NativeProfiles->SetStringField(
+						Native->GetPathName(), Default->GetCollisionProfileName().ToString());
+				}
+			}
+
 			if (const UShapeComponent* Shape = Cast<UShapeComponent>(Component))
 			{
 				const TSharedRef<FJsonObject> ShapeValue = MakeShared<FJsonObject>();
@@ -321,6 +409,8 @@ bool WriteComposedStateEvidence(const FString& OutputDirectory)
 		}
 	}
 	Root->SetArrayField(TEXT("components"), Components);
+	Root->SetObjectField(TEXT("collision_config"), CollisionConfigValue());
+	Root->SetObjectField(TEXT("native_collision_profiles"), NativeProfiles);
 	FString Json;
 	FJsonSerializer::Serialize(Root, TJsonWriterFactory<>::Create(&Json));
 	IFileManager::Get().MakeDirectory(*OutputDirectory, true);

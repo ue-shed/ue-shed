@@ -1,0 +1,89 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 loaded body setup APIs",
+	"bodies": [
+		{
+			"path": "/Game/Fixture/ParserNative/BS_Native.BS_Native",
+			"trace_flag": 3,
+			"double_sided": true,
+			"profile": "BlockAllDynamic",
+			"collision_enabled": 3,
+			"object_type": 1,
+			"boxes": [
+				{
+					"name": "BoxA",
+					"contribute_to_mass": true,
+					"collision_enabled": 3,
+					"center": [1, 2, 3],
+					"rotation": [10, 20, 30],
+					"size": [4, 5, 6]
+				},
+				{
+					"name": "None",
+					"contribute_to_mass": false,
+					"collision_enabled": 1,
+					"center": [0, 0, 0],
+					"rotation": [0, 0, 0],
+					"size": [100, 100, 0.5]
+				}
+			],
+			"spheres": [
+				{
+					"name": "None",
+					"contribute_to_mass": true,
+					"collision_enabled": 3,
+					"center": [0, 0, 5],
+					"radius": 7.5
+				}
+			],
+			"sphyls": [
+				{
+					"name": "None",
+					"contribute_to_mass": true,
+					"collision_enabled": 3,
+					"center": [0, 0, -5],
+					"rotation": [0, 90, 0],
+					"radius": 2,
+					"length": 9
+				}
+			],
+			"convex": [
+				{
+					"name": "None",
+					"contribute_to_mass": true,
+					"collision_enabled": 3,
+					"vertices": 8,
+					"indices": 36,
+					"box_min": [-1, -2, 0],
+					"box_max": [3, 2.5, 8],
+					"translation": [0.5, 0, -0.25]
+				}
+			],
+			"tapered_capsules": [
+				{
+					"name": "None",
+					"contribute_to_mass": true,
+					"collision_enabled": 3,
+					"center": [-3, 0, 0],
+					"rotation": [0, 0, 0],
+					"radii": [2, 1],
+					"length": 4
+				}
+			],
+			"level_sets": 0
+		},
+		{
+			"path": "/Game/Fixture/ParserNative/BS_Defaults.BS_Defaults",
+			"trace_flag": 0,
+			"double_sided": false,
+			"profile": "Custom",
+			"collision_enabled": 3,
+			"object_type": 5,
+			"boxes": [],
+			"spheres": [],
+			"sphyls": [],
+			"convex": [],
+			"tapered_capsules": [],
+			"level_sets": 0
+		}
+	]
+}

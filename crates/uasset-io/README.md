@@ -59,6 +59,13 @@ codec clamps, or whose delta it drops as zero. The precision comes from the LOD'
 from `--position-tolerance` (default 20, the engine's default). UE 4.27's half-float rule isn't
 applied.
 
+`uasset body-setups <package> [--default-shape-complexity <flag>]` emits schema-1 collision
+summaries for each stock body setup: box, sphere, capsule, convex and tapered capsule shapes with
+their mass and collision settings, the level set count, the trace flag, double-sided geometry and
+the default body's profile, collision and object type. Unsaved settings report the class defaults.
+`CTF_UseDefault` resolves only when the project's `DefaultShapeComplexity` is passed, and a named
+profile's collision comes from the project's profile table when the body loads.
+
 DataTable authoring and typed inspection now delegate to `uasset-inspection::authoring` and
 `uasset-inspection::saved_inspection`. `protocol_result` re-exports their existing wire models.
 IO owns file reads, cancellation tokens and failure mapping; portable projection calls receive

@@ -1,5 +1,5 @@
-//! Human-facing CLI adapters for the single-package mesh audits: `uasset mesh-components` and
-//! `uasset morph-targets`.
+//! Human-facing CLI adapters for the single-package mesh audits: `uasset mesh-components`,
+//! `uasset morph-targets` and `uasset body-setups`.
 //!
 //! Each command reads one package and writes one JSON document. Exit codes: `0` complete,
 //! `2` malformed, `3` unsupported, `4` IO, `6` partial, `64` usage.
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 use serde_json::json;
+use uasset_inspection::body_setups::{COLLISION_TRACE_FLAGS, inspect_body_setups_bytes};
 use uasset_inspection::mesh_components::{MeshLodVertices, inspect_mesh_components_bytes};
 use uasset_inspection::morph_targets::{DEFAULT_POSITION_TOLERANCE, inspect_morph_targets_bytes};
 use uasset_parser::{PackageError, PackageErrorKind};
@@ -41,11 +42,22 @@ const MORPH_TARGETS_HELP: &str = concat!(
     "  --format json         The only format (default).\n"
 );
 
+const BODY_SETUPS_HELP: &str = concat!(
+    "Usage: uasset body-setups <package> [--default-shape-complexity <flag>]\n",
+    "Collision saved by each body setup in one package: simple shapes, trace flag, double-sided\n",
+    "geometry and the default body's profile, collision and object type.\n\n",
+    "  --default-shape-complexity  The project's DefaultShapeComplexity (CTF_UseSimpleAndComplex,\n",
+    "                              CTF_UseSimpleAsComplex or CTF_UseComplexAsSimple), which\n",
+    "                              resolves CTF_UseDefault.\n",
+    "  --format json               The only format (default).\n"
+);
+
 /// Runs a mesh audit command, or returns `None` when `command` isn't one.
 pub(crate) fn try_run(command: &str, args: &[OsString]) -> Option<u8> {
     match command {
         "mesh-components" => Some(mesh_components(args)),
         "morph-targets" => Some(morph_targets(args)),
+        "body-setups" => Some(body_setups(args)),
         _ => None,
     }
 }
@@ -156,6 +168,32 @@ fn morph_targets(args: &[OsString]) -> u8 {
         Err(error) => return failure(&path, "io", &error.to_string(), EXIT_IO),
     };
     match inspect_morph_targets_bytes(&path, &bytes, tolerance) {
+        Ok(output) => finish(&output, output.status),
+        Err(error) => package_failure(&path, &error),
+    }
+}
+
+fn body_setups(args: &[OsString]) -> u8 {
+    let arguments = match parse(args, &["default-shape-complexity"], BODY_SETUPS_HELP) {
+        Ok(arguments) => arguments,
+        Err(code) => return code,
+    };
+    let mut complexity = None;
+    for (_, value) in &arguments.options {
+        if !COLLISION_TRACE_FLAGS[1..].contains(&value.as_str()) {
+            return usage(
+                "--default-shape-complexity expects a CTF_ flag other than CTF_UseDefault",
+                BODY_SETUPS_HELP,
+            );
+        }
+        complexity = Some(value.as_str());
+    }
+    let path = arguments.input.display().to_string();
+    let bytes = match std::fs::read(&arguments.input) {
+        Ok(bytes) => bytes,
+        Err(error) => return failure(&path, "io", &error.to_string(), EXIT_IO),
+    };
+    match inspect_body_setups_bytes(&path, &bytes, complexity) {
         Ok(output) => finish(&output, output.status),
         Err(error) => package_failure(&path, &error),
     }

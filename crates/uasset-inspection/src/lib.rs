@@ -10,6 +10,7 @@ pub mod blueprint;
 pub mod blueprint_classes;
 pub mod blueprint_diff;
 pub mod blueprint_text;
+pub mod body_setups;
 pub mod decoded_exports;
 pub mod gather_coverage;
 pub mod generic;

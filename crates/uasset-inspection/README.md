@@ -44,6 +44,11 @@ the quantization of `UE::MorphTargetVertexCodec::Encode`: positions in 28-bit ce
 range, and deltas dropped when both quantize to zero. The tolerance comes from the base skeletal
 mesh's LOD info when it is in the package, otherwise from the caller.
 
+`body_setups::inspect_body_setups_bytes` summarizes stock `UBodySetup` collision from tagged
+properties: `AggGeom` shapes, `CollisionTraceFlag`, `bDoubleSidedGeometry` and `DefaultInstance`.
+Unsaved properties report the class defaults the engine constructors set. Project settings (the
+default shape complexity and named collision profiles) stay host input.
+
 `authoring::inspect_authoring_bytes` returns the saved-file authoring contract 2.1 snapshot
 for exactly one DataTable or Composite DataTable. `authoring::project_authoring_table` accepts
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,

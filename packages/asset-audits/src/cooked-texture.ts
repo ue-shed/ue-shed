@@ -82,7 +82,6 @@ export const TextureCookSettings = Schema.Struct({
 	uiTextureLodBias: Schema.optionalKey(Schema.Int)
 });
 export type TextureCookSettings = Schema.Schema.Type<typeof TextureCookSettings>;
-export const decodeTextureCookSettings = Schema.decodeUnknownEffect(TextureCookSettings);
 
 /** Saved Texture2D settings that decide its cooked format and size. */
 export interface TextureCookFacts {

@@ -6,7 +6,7 @@ mod plugins;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
@@ -721,6 +721,39 @@ pub(crate) fn read_remaining_package_bytes(
 ) -> Result<(), Failure> {
     if bytes_read < file_len {
         read_span(file, scratch, bytes_read, file_len)?;
+    }
+    Ok(())
+}
+
+/// Reads each `[start, end)` span (sorted, disjoint, past `filled`) of an already-opened package
+/// into the same range of `scratch`, which grows to `len`. Every other byte past `filled` is
+/// zero, never left from an earlier package. A buffer that must grow is allocated zeroed rather
+/// than filled, so pages no span touches are never written.
+pub(crate) fn read_package_spans(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    filled: usize,
+    spans: &[(usize, usize)],
+    len: usize,
+) -> Result<(), Failure> {
+    let reused = scratch.capacity() >= len;
+    if reused {
+        scratch.resize(scratch.len().max(len), 0);
+    } else {
+        let mut grown = vec![0; len];
+        grown[..filled].copy_from_slice(&scratch[..filled]);
+        *scratch = grown;
+    }
+    let mut cursor = filled;
+    for &(start, end) in spans {
+        if reused {
+            scratch[cursor..start].fill(0);
+        }
+        file.seek(SeekFrom::Start(start as u64))
+            .map_err(|_| header_failure("asset_io"))?;
+        file.read_exact(&mut scratch[start..end])
+            .map_err(|_| header_failure("asset_io"))?;
+        cursor = end;
     }
     Ok(())
 }

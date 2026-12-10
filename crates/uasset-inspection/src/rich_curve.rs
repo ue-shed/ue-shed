@@ -593,16 +593,49 @@ pub fn inspect_curves_bytes(
     times: Option<&[f32]>,
 ) -> Result<CurvesOutput, PackageError> {
     let package = Package::parse(bytes)?;
+    Ok(inspect_curves_from_package(path, &package, bytes, times))
+}
+
+/// Whether a package can hold a saved rich curve, from its name map alone. A saved
+/// `FRichCurve` property's tag names its struct `RichCurve`: the UE4 tag's `StructName` and the
+/// UE 5.4+ complete type name's parameter are both `FName`s saved through the name map, and
+/// [`saved_rich_curves`] matches nothing else (a numbered or unmapped name resolves to no
+/// text). A package without that entry has no curve to find, whatever its exports decode to.
+#[must_use]
+pub fn package_may_have_rich_curves(package: &Package) -> bool {
+    package.names.iter().any(|name| name == "RichCurve")
+}
+
+/// The exports [`inspect_curves_from_package`] decodes: every export of a package that can hold
+/// a rich curve, and none of one that can't.
+#[must_use]
+pub fn curve_exports(package: &Package) -> Vec<usize> {
+    if package_may_have_rich_curves(package) {
+        (0..package.exports.len()).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// [`inspect_curves_bytes`] for an already parsed package. `bytes` needs to hold the header and
+/// every export through the end of the last one [`curve_exports`] names.
+pub fn inspect_curves_from_package(
+    path: &str,
+    package: &Package,
+    bytes: &[u8],
+    times: Option<&[f32]>,
+) -> CurvesOutput {
     let context = AssetDecodeContext {
         property_filter: None,
         source: bytes,
-        package: &package,
+        package,
         schemas: uasset_parser::schema::embedded_source_model(),
     };
     let mut decoder = AssetDecodeSession::new(&context);
     let mut curves = Vec::new();
     let mut diagnostics = Vec::new();
-    for (index, export) in package.exports.iter().enumerate() {
+    for index in curve_exports(package) {
+        let export = &package.exports[index];
         let object_path = export.object_path.to_string();
         let decoded = DecodedExports::decode_with_session(None, index, export, &mut decoder);
         if let Err(error) = &*decoded {
@@ -615,7 +648,7 @@ pub fn inspect_curves_bytes(
         let Some(asset) = decoded.into_asset() else {
             continue;
         };
-        match saved_rich_curves(&package, std::slice::from_ref(&asset)) {
+        match saved_rich_curves(package, std::slice::from_ref(&asset)) {
             Ok(saved) => curves.extend(saved.iter().map(|curve| match times {
                 Some(times) => sample(curve, times),
                 None => {
@@ -629,7 +662,7 @@ pub fn inspect_curves_bytes(
             }),
         }
     }
-    Ok(CurvesOutput {
+    CurvesOutput {
         schema_version: 1,
         status: if diagnostics.is_empty() {
             "complete"
@@ -639,7 +672,7 @@ pub fn inspect_curves_bytes(
         path: path.into(),
         curves,
         diagnostics,
-    })
+    }
 }
 
 #[cfg(test)]

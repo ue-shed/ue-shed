@@ -8,12 +8,17 @@
 //! isn't modeled: these engines no longer store half-float deltas.
 use serde::Serialize;
 use std::collections::HashMap;
-use uasset_parser::asset::{AssetDecodeContext, AssetDecodeSession, DecodedAsset, DecodedUObject};
+use uasset_parser::asset::{
+    AssetDecodeContext, AssetDecodeSession, DecodedAsset, DecodedUObject, saved_native_class,
+};
+use uasset_parser::package::{Export, PackageIndex};
 use uasset_parser::property::{NativeProperty, PropertyStream, PropertyValue};
 use uasset_parser::{Package, PackageError};
 
 use crate::decoded_exports::DecodedExports;
 
+const MORPH_TARGET_CLASS: &str = "/Script/Engine.MorphTarget";
+const SKELETAL_MESH_CLASS: &str = "/Script/Engine.SkeletalMesh";
 const POSITION_MIN: f32 = -134_217_728.0;
 const POSITION_MAX: f32 = 134_217_720.0;
 const TANGENT_MIN: f32 = -32_768.0;
@@ -129,7 +134,8 @@ pub fn inspect_morph_targets_from_package(
         schemas: uasset_parser::schema::embedded_source_model(),
     };
     let mut decoder = AssetDecodeSession::new(&context);
-    for (index, export) in package.exports.iter().enumerate() {
+    for index in morph_target_exports(package) {
+        let export = &package.exports[index];
         let decoded = DecodedExports::decode_with_session(cache, index, export, &mut decoder);
         if let Err(error) = &*decoded {
             diagnostics.push(MorphTargetDiagnostic {
@@ -151,6 +157,50 @@ pub fn inspect_morph_targets_from_package(
     }
 }
 
+/// The exports [`inspect_morph_targets_from_package`] decodes, in export order, chosen from the
+/// header alone: the morph targets the projection keeps and, only when there is one, the
+/// skeletal meshes whose `LODInfo` can give a morph its tolerance (every export whose class is a
+/// `USkeletalMesh`, directly or through saved Blueprint-generated classes, and each morph's
+/// outer). Nothing is decoded in a package without morph targets.
+#[must_use]
+pub fn morph_target_exports(package: &Package) -> Vec<usize> {
+    use uasset_parser::schema::SchemaProvider;
+    let schemas = uasset_parser::schema::embedded_source_model();
+    let class_is = |export: &Export, base: &str| {
+        export
+            .class_path
+            .as_ref()
+            .is_some_and(|class| schemas.class_is_a_str(class.as_str(), base))
+    };
+    let morphs: Vec<bool> = package
+        .exports
+        .iter()
+        .map(|export| class_is(export, MORPH_TARGET_CLASS))
+        .collect();
+    if !morphs.contains(&true) {
+        return Vec::new();
+    }
+    let mut keep = morphs.clone();
+    for (index, export) in package.exports.iter().enumerate() {
+        if class_is(export, SKELETAL_MESH_CLASS)
+            || saved_native_class(package, export)
+                .is_some_and(|class| schemas.class_is_a_str(class, SKELETAL_MESH_CLASS))
+        {
+            keep[index] = true;
+        }
+        if morphs[index]
+            && let PackageIndex::Export(outer) = export.outer_index
+            && let Some(slot) = keep.get_mut(outer as usize)
+        {
+            *slot = true;
+        }
+    }
+    keep.iter()
+        .enumerate()
+        .filter_map(|(index, keep)| keep.then_some(index))
+        .collect()
+}
+
 pub fn project_morph_targets(
     package: &Package,
     assets: &[DecodedAsset],
@@ -168,7 +218,7 @@ pub fn project_morph_targets(
         .values()
         .filter(|object| {
             use uasset_parser::schema::SchemaProvider;
-            schemas.class_is_a_str(object.class_path.as_str(), "/Script/Engine.MorphTarget")
+            schemas.class_is_a_str(object.class_path.as_str(), MORPH_TARGET_CLASS)
         })
         .map(|object| project(package, object, &objects, host_tolerance))
         .collect();

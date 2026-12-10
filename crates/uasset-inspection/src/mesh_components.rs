@@ -7,7 +7,9 @@
 //! supplies it when it wants override colours checked against the mesh.
 use serde::Serialize;
 use std::collections::BTreeMap;
-use uasset_parser::asset::{AssetDecodeContext, AssetDecodeSession, DecodedAsset, DecodedUObject};
+use uasset_parser::asset::{
+    AssetDecodeContext, AssetDecodeSession, DecodedAsset, DecodedUObject, saved_native_class,
+};
 use uasset_parser::property::{NativeProperty, PropertyValue};
 use uasset_parser::schema::SchemaProvider;
 use uasset_parser::{Package, PackageError};
@@ -145,7 +147,8 @@ pub fn inspect_mesh_components_from_package(
         schemas: uasset_parser::schema::embedded_source_model(),
     };
     let mut decoder = AssetDecodeSession::new(&context);
-    for (index, export) in package.exports.iter().enumerate() {
+    for index in mesh_component_exports(package) {
+        let export = &package.exports[index];
         let decoded = DecodedExports::decode_with_session(cache, index, export, &mut decoder);
         if let Err(error) = &*decoded {
             diagnostics.push(MeshComponentDiagnostic {
@@ -165,6 +168,30 @@ pub fn inspect_mesh_components_from_package(
         components,
         diagnostics,
     }
+}
+
+/// The exports [`inspect_mesh_components_from_package`] decodes, in export order, chosen from the
+/// header alone: every export whose class is a `UStaticMeshComponent`, directly or through
+/// Blueprint-generated classes saved in the package (the classes the native decoder reads
+/// static-mesh component records for, and the only ones the projection keeps). Actors, lights,
+/// landscapes and every other export are never decoded.
+#[must_use]
+pub fn mesh_component_exports(package: &Package) -> Vec<usize> {
+    let schemas = uasset_parser::schema::embedded_source_model();
+    let is_component = |class: &str| schemas.class_is_a_str(class, STATIC_MESH_COMPONENT_CLASS);
+    package
+        .exports
+        .iter()
+        .enumerate()
+        .filter(|(_, export)| {
+            export
+                .class_path
+                .as_ref()
+                .is_some_and(|class| is_component(class.as_str()))
+                || saved_native_class(package, export).is_some_and(is_component)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 pub fn project_mesh_components(

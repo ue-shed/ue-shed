@@ -129,7 +129,8 @@ pub fn inspect_body_setups_from_package(
         schemas: uasset_parser::schema::embedded_source_model(),
     };
     let mut decoder = AssetDecodeSession::new(&context);
-    for (index, export) in package.exports.iter().enumerate() {
+    for index in body_setup_exports(package) {
+        let export = &package.exports[index];
         let decoded = DecodedExports::decode_with_session(cache, index, export, &mut decoder);
         if let Err(error) = &*decoded {
             diagnostics.push(BodySetupDiagnostic {
@@ -152,6 +153,26 @@ pub fn inspect_body_setups_from_package(
         body_setups,
         diagnostics,
     }
+}
+
+/// The exports [`inspect_body_setups_from_package`] decodes, in export order: the stock body
+/// setups the projection reads, chosen from the header alone. Every other export (the mesh, its
+/// materials and import data) is never decoded, so a host can skip a package that has none and
+/// read a matching one only through the end of these exports.
+#[must_use]
+pub fn body_setup_exports(package: &Package) -> Vec<usize> {
+    package
+        .exports
+        .iter()
+        .enumerate()
+        .filter(|(_, export)| {
+            export
+                .class_path
+                .as_ref()
+                .is_some_and(|class| class.as_str() == BODY_SETUP_CLASS)
+        })
+        .map(|(index, _)| index)
+        .collect()
 }
 
 pub fn project_body_setups(

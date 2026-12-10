@@ -40,6 +40,14 @@ const runAssetsDiff = lazyWorkflow(
 	() => import("../workflows/asset-query.js"),
 	(module) => module.runAssetsDiff
 );
+const runAssetsEffective = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsEffective
+);
+const runAssetsVolumes = lazyWorkflow(
+	() => import("../workflows/asset-query.js"),
+	(module) => module.runAssetsVolumes
+);
 const runTextReview = lazyWorkflow(
 	() => import("../asset-workflows.js"),
 	(module) => module.runTextReview
@@ -403,6 +411,133 @@ const assetsDiffCommand = Command.make(
 	)
 );
 
+const assetsEffectiveCommand = Command.make(
+	"effective",
+	{
+		path: Argument.String("asset-path"),
+		fields: repeatedStringFlag("fields"),
+		classPattern: optionalFlag("class"),
+		namePattern: optionalFlag("name"),
+		outerPattern: optionalFlag("outer"),
+		outerClassPattern: optionalFlag("outer-class"),
+		projectRoot: optionalFlag("project"),
+		engineRoot: optionalFlag("engine"),
+		format: infoFormatFlag,
+		reader: readerFlag
+	},
+	({
+		path,
+		fields,
+		classPattern,
+		namePattern,
+		outerPattern,
+		outerClassPattern,
+		projectRoot,
+		engineRoot,
+		format,
+		reader
+	}) => {
+		const classValue = optionalValue(classPattern);
+		const nameValue = optionalValue(namePattern);
+		const outerValue = optionalValue(outerPattern);
+		const outerClassValue = optionalValue(outerClassPattern);
+		const projectValue = optionalValue(projectRoot);
+		const engineValue = optionalValue(engineRoot);
+		const formatValue = optionalValue(format);
+		return runAssetsEffective({
+			_tag: "AssetsEffective",
+			path,
+			fields: splitCsvFlags(fields) ?? [],
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(nameValue === undefined ? undefined : { namePattern: nameValue }),
+			...(outerValue === undefined ? undefined : { outerPattern: outerValue }),
+			...(outerClassValue === undefined ? undefined : { outerClassPattern: outerClassValue }),
+			...(projectValue === undefined ? undefined : { projectRoot: projectValue }),
+			...(engineValue === undefined ? undefined : { engineRoot: engineValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Effective property values of saved exports, following archetypes into other packages."
+	)
+);
+
+const volumesFormatFlag = Flag.Literals("format", ["text", "tsv", "json"]).pipe(Flag.optional);
+
+const assetsVolumesCommand = Command.make(
+	"volumes",
+	{
+		paths: Argument.String("path").pipe(Argument.variadic({ min: 1 })),
+		classPattern: optionalFlag("class"),
+		namePattern: optionalFlag("name"),
+		kindPattern: optionalFlag("shape"),
+		box: optionalFlag("box"),
+		at: optionalFlag("at"),
+		nativeVolumeClasses: repeatedStringFlag("shape-class"),
+		nativeAttachRoot: Flag.Boolean("native-attach-root").pipe(Flag.optional),
+		projectRoot: optionalFlag("project"),
+		engineRoot: optionalFlag("engine"),
+		concurrency: positiveIntegerFlag(
+			"concurrency",
+			"--concurrency requires a positive integer"
+		).pipe(Flag.optional),
+		quiet: Flag.Boolean("quiet").pipe(Flag.optional),
+		format: volumesFormatFlag,
+		reader: readerFlag
+	},
+	({
+		paths,
+		classPattern,
+		namePattern,
+		kindPattern,
+		box,
+		at,
+		nativeVolumeClasses,
+		nativeAttachRoot,
+		projectRoot,
+		engineRoot,
+		concurrency,
+		quiet,
+		format,
+		reader
+	}) => {
+		const classValue = optionalValue(classPattern);
+		const nameValue = optionalValue(namePattern);
+		const kindValue = optionalValue(kindPattern);
+		const boxValue = optionalValue(box);
+		const atValue = optionalValue(at);
+		const attachValue = optionalValue(nativeAttachRoot);
+		const projectValue = optionalValue(projectRoot);
+		const engineValue = optionalValue(engineRoot);
+		const concurrencyValue = optionalValue(concurrency);
+		const quietValue = optionalValue(quiet);
+		const formatValue = optionalValue(format);
+		return runAssetsVolumes({
+			_tag: "AssetsVolumes",
+			paths,
+			...(classValue === undefined ? undefined : { classPattern: classValue }),
+			...(nameValue === undefined ? undefined : { namePattern: nameValue }),
+			...(kindValue === undefined ? undefined : { kindPattern: kindValue }),
+			...(boxValue === undefined ? undefined : { box: boxValue }),
+			...(atValue === undefined ? undefined : { at: atValue }),
+			...(nativeVolumeClasses.length === 0 ? undefined : { nativeVolumeClasses }),
+			...(attachValue === undefined ? undefined : { nativeAttachRoot: attachValue }),
+			...(projectValue === undefined ? undefined : { projectRoot: projectValue }),
+			...(engineValue === undefined ? undefined : { engineRoot: engineValue }),
+			...(concurrencyValue === undefined ? undefined : { concurrency: concurrencyValue }),
+			...(quietValue === undefined ? undefined : { quiet: quietValue }),
+			...(formatValue === undefined ? undefined : { format: formatValue }),
+			...readerFields(reader)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"World-space box, sphere and capsule components of the actors placed in saved maps."
+	)
+);
+
 export const assetsCommand = Command.make("assets").pipe(
 	Command.withDescription("Inspect saved Unreal assets."),
 	Command.withSubcommands([
@@ -412,6 +547,8 @@ export const assetsCommand = Command.make("assets").pipe(
 		assetsDtCommand,
 		assetsQueryCommand,
 		assetsDiffCommand,
+		assetsEffectiveCommand,
+		assetsVolumesCommand,
 		assetsScanCommand,
 		...(["blueprint", "sequence"] as const).map((name) =>
 			Command.make(

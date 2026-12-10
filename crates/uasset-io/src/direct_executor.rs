@@ -19,6 +19,7 @@ mod catalog_conformance;
 mod catalog_dependencies;
 #[cfg(test)]
 mod catalog_memory;
+pub(crate) mod composed;
 pub(crate) mod diff;
 mod disk_changes;
 pub(crate) mod index_diagnostics;

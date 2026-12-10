@@ -5,11 +5,15 @@
 //! IO and the WebAssembly adapter.
 
 pub mod animation;
+pub mod archetype;
 pub mod authoring;
 pub mod blueprint;
 pub mod blueprint_classes;
 pub mod blueprint_diff;
 pub mod blueprint_text;
+pub mod component_shapes;
+pub mod component_transform;
+pub mod composed_world;
 pub mod decoded_exports;
 pub mod gather_coverage;
 pub mod generic;

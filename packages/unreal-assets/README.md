@@ -411,6 +411,45 @@ always validated. This library does not mutate or save packages.
 binary and never falls back to a source checkout. Use `assetReaderLayer` to configure an explicit
 executable when embedding another compatible producer.
 
+## Values a package does not save
+
+Unreal saves only what differs from an object's archetype, so a placed component with no
+`BoxExtent` of its own still has one. `readEffectiveProperties` follows the archetypes the way
+`UObject::GetArchetype` does: the same-named subobject of the outer's archetype, the Blueprint
+class's construction-script template, an inherited component override of a child Blueprint, the
+same-named template of a Blueprint super class, then the class default object. Blueprint classes in
+other packages are found from the project root (the nearest folder above the package with a
+`.uproject`, or `project`). Structs merge member by member, as tagged structs are saved.
+
+```ts
+const result =
+	yield *
+	readEffectiveProperties("Content/Maps/L_Town.umap", {
+		classPattern: "^BoxComponent$",
+		fields: ["BoxExtent", "BodyInstance.CollisionProfileName"]
+	});
+// result.exports[0].chain  -> the objects the values were inherited through
+// result.exports[0].fields -> { path, source, value, depth, owner }
+```
+
+Each field has a `source`. `saved` values name the object that saved them. The rest are not in any
+package: `class_default` is the native class default, and `native_constructor` means the chain ends
+at a default subobject whose native constructor may have set the value (a trigger box's extent, a
+character's capsule size). Those are reported, never guessed.
+
+`queryPlacedVolumes` lists the box, sphere and capsule components of actors placed in maps with
+their world transform, scaled size and bounds. Transforms compose through `AttachParent` with
+Unreal's rules: absolute location, rotation and scale flags, the matrix path when a scale is
+negative, capsule radius scaled by the smaller of X and Y. What saved packages cannot answer stays
+visible:
+
+- A native default subobject often saves no `AttachParent`. It is listed under `unresolved` unless
+  `nativeSubobjectsAttachToRoot` says to treat it as attached to the actor's root.
+- Socket attachments, and parents saved in another package, are `unresolved`.
+- `extent.source` is `native_constructor` when the size shown is the component class default and a
+  native constructor may have changed it.
+- A project's native shape subclasses are unknown to saved packages; name them in `nativeVolumeClasses`.
+
 ## License
 
 MIT. Unreal Engine is a trademark of Epic Games, Inc. This project is not affiliated with or

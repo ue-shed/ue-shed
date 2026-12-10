@@ -957,7 +957,7 @@ fn where_clauses_match(
     true
 }
 
-fn asset_property_stream(decoded: &DecodedAsset) -> Option<&PropertyStream> {
+pub(crate) fn asset_property_stream(decoded: &DecodedAsset) -> Option<&PropertyStream> {
     match decoded {
         DecodedAsset::DataTable(v) => Some(&v.properties),
         DecodedAsset::CurveTable(v) => Some(&v.properties),

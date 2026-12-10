@@ -23,19 +23,19 @@ pub struct SavedWorldVector {
 }
 
 impl SavedWorldVector {
-    const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         x: 0.0,
         y: 0.0,
         z: 0.0,
     };
 
-    const ONE: Self = Self {
+    pub(crate) const ONE: Self = Self {
         x: 1.0,
         y: 1.0,
         z: 1.0,
     };
 
-    fn component_mul(self, other: Self) -> Self {
+    pub(crate) fn component_mul(self, other: Self) -> Self {
         Self {
             x: self.x * other.x,
             y: self.y * other.y,
@@ -43,7 +43,7 @@ impl SavedWorldVector {
         }
     }
 
-    fn add(self, other: Self) -> Self {
+    pub(crate) fn add(self, other: Self) -> Self {
         Self {
             x: self.x + other.x,
             y: self.y + other.y,
@@ -51,7 +51,7 @@ impl SavedWorldVector {
         }
     }
 
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 }
@@ -90,13 +90,13 @@ pub struct SavedWorldRotator {
 }
 
 impl SavedWorldRotator {
-    const ZERO: Self = Self {
+    pub(crate) const ZERO: Self = Self {
         pitch: 0.0,
         yaw: 0.0,
         roll: 0.0,
     };
 
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.pitch.is_finite() && self.yaw.is_finite() && self.roll.is_finite()
     }
 }
@@ -684,7 +684,7 @@ pub struct SavedWorldQuaternion {
 }
 
 impl SavedWorldQuaternion {
-    fn from_rotator(rotator: SavedWorldRotator) -> Self {
+    pub(crate) fn from_rotator(rotator: SavedWorldRotator) -> Self {
         let to_radians = std::f64::consts::PI / 360.0;
         let (pitch_sin, pitch_cos) = (rotator.pitch * to_radians).sin_cos();
         let (yaw_sin, yaw_cos) = (rotator.yaw * to_radians).sin_cos();
@@ -697,7 +697,7 @@ impl SavedWorldQuaternion {
         }
     }
 
-    fn multiply(self, other: Self) -> Self {
+    pub(crate) fn multiply(self, other: Self) -> Self {
         Self {
             x: self.w * other.x + self.x * other.w + self.y * other.z - self.z * other.y,
             y: self.w * other.y - self.x * other.z + self.y * other.w + self.z * other.x,
@@ -706,11 +706,11 @@ impl SavedWorldQuaternion {
         }
     }
 
-    fn is_finite(self) -> bool {
+    pub(crate) fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite() && self.w.is_finite()
     }
 
-    fn rotate(self, value: SavedWorldVector) -> SavedWorldVector {
+    pub(crate) fn rotate(self, value: SavedWorldVector) -> SavedWorldVector {
         // Equivalent to Unreal's FQuat::RotateVector, without materializing an intermediate
         // quaternion. Saved FRotators create normalized quaternions.
         let q = SavedWorldVector {

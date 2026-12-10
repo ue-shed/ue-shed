@@ -256,6 +256,47 @@
 			]
 		},
 		{
+			"name": "Engine",
+			"root": "engine_source",
+			"headers": [
+				"Runtime/Engine/Classes/Components/PrimitiveComponent.h",
+				"Runtime/Engine/Classes/Components/MeshComponent.h",
+				"Runtime/Engine/Classes/Components/StaticMeshComponent.h",
+				"Runtime/Engine/Classes/Components/InstancedStaticMeshComponent.h",
+				"Runtime/Engine/Classes/Components/HierarchicalInstancedStaticMeshComponent.h"
+			],
+			"sources": [
+				"Runtime/Engine/Private/Components/StaticMeshComponent.cpp",
+				"Runtime/Engine/Private/Rendering/ColorVertexBuffer.cpp",
+				"Runtime/Engine/Public/StaticMeshVertexData.h",
+				"Runtime/Engine/Private/InstancedStaticMesh.cpp",
+				"Runtime/Engine/Private/HierarchicalInstancedStaticMesh.cpp",
+				"Runtime/Core/Public/Containers/Array.h",
+				"Runtime/Engine/Private/EngineUtils.cpp",
+				"Runtime/Core/Public/UObject/FortniteMainBranchObjectVersions.inl",
+				"Runtime/Core/Public/UObject/RenderingObjectVersion.h",
+				"Runtime/Core/Public/UObject/EditorObjectVersion.h",
+				"Runtime/Core/Public/UObject/MobileObjectVersion.h",
+				"Runtime/Core/Public/UObject/ReleaseObjectVersion.h",
+				"Runtime/Core/Private/UObject/DevObjectVersion.cpp",
+				"Runtime/Core/Private/Misc/EngineVersion.cpp"
+			],
+			"include_types": [
+				"UPrimitiveComponent",
+				"UMeshComponent",
+				"UStaticMeshComponent",
+				"UInstancedStaticMeshComponent",
+				"UHierarchicalInstancedStaticMeshComponent"
+			]
+		},
+		{
+			"name": "Foliage",
+			"root": "engine_source",
+			"headers": ["Runtime/Foliage/Public/FoliageInstancedStaticMeshComponent.h"],
+			"sources": [],
+			"include_types": ["UFoliageInstancedStaticMeshComponent"]
+		},
+		{
 			"name": "Core",
 			"root": "engine_source",
 			"headers": [

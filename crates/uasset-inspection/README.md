@@ -30,6 +30,14 @@ root-motion settings retain saved provenance. Missing properties and unsupported
 explicit coverage gaps; no CDO defaults, poses, external packages, or compressed tracks are evaluated.
 `animation::project_animations` accepts an already decoded package for library callers.
 
+`mesh_components::inspect_mesh_components_bytes` summarizes saved static mesh components from the
+native records `UStaticMeshComponent`, `UInstancedStaticMeshComponent` and
+`UHierarchicalInstancedStaticMeshComponent` serialize: instance, custom data and cluster node
+counts, and per-LOD override colour and painted vertex counts. Findings follow the engine's rules:
+colours that don't match the host-supplied mesh LOD vertex count (the map check's warning, and the
+renderer ignores them), colours for a LOD the mesh lacks, painted vertices cached for a different
+colour count, and a single painted vertex the editor discards on save.
+
 `authoring::inspect_authoring_bytes` returns the saved-file authoring contract 2.1 snapshot
 for exactly one DataTable or Composite DataTable. `authoring::project_authoring_table` accepts
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,

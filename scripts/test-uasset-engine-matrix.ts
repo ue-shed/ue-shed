@@ -365,7 +365,11 @@ for (const engine of engines) {
 		assert.ok(isJsonString(oracle.producer), "missing oracle producer");
 		assert.ok(oracle.producer.startsWith(`Unreal ${engine.version}.`), "wrong oracle engine");
 		if (!retainedRoot) {
-			for (const filename of ["native-coverage.json", "blueprint-review.json"])
+			for (const filename of [
+				"native-coverage.json",
+				"blueprint-review.json",
+				"mesh-components.json"
+			])
 				cpSync(
 					join(evidence, filename),
 					join(fixture, "FixtureExpected/parser-targets", filename)
@@ -389,7 +393,16 @@ for (const engine of engines) {
 		run(
 			join(root, "native-parity.log"),
 			"cargo",
-			["test", "--locked", "-p", "uasset-inspection", "--test", "native_coverage"],
+			[
+				"test",
+				"--locked",
+				"-p",
+				"uasset-inspection",
+				"--test",
+				"native_coverage",
+				"--test",
+				"mesh_components"
+			],
 			environment
 		);
 		run(

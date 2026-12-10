@@ -1,4 +1,5 @@
 mod coverage_layouts;
+mod mesh_component_layouts;
 mod native_layouts;
 mod object_tail_layouts;
 mod pin_type_layouts;
@@ -233,6 +234,7 @@ pub fn generate(
 
     coverage_layouts::derive(&native_sources, &mut native_layouts)?;
     object_tail_layouts::derive(&native_sources, &mut native_layouts)?;
+    mesh_component_layouts::derive(&native_sources, &mut native_layouts)?;
 
     let paths = reflected
         .iter()

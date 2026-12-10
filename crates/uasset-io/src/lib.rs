@@ -9,6 +9,7 @@ mod direct_executor;
 mod legacy;
 mod legacy_diff;
 mod legacy_index;
+mod legacy_mesh_audit;
 mod legacy_query;
 mod package_text_columns;
 mod point_reader;

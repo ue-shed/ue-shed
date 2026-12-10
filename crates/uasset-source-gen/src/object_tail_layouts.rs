@@ -3,7 +3,7 @@ use super::{GeneratorError, Token};
 use std::collections::BTreeMap;
 use uasset_parser::native::NativeLayout as L;
 
-fn require(tokens: &[Token], fragments: &[&str]) -> Result<(), GeneratorError> {
+pub(super) fn require(tokens: &[Token], fragments: &[&str]) -> Result<(), GeneratorError> {
     let source = tokens
         .iter()
         .map(|token| token.text.as_str())
@@ -18,7 +18,7 @@ fn require(tokens: &[Token], fragments: &[&str]) -> Result<(), GeneratorError> {
             .join(" ");
         let offset = source[cursor..].find(&expected).ok_or_else(|| {
             GeneratorError::new(format!(
-                "actor/component serialization changed; missing ordered fragment {fragment}"
+                "serialization changed; missing ordered fragment {fragment}"
             ))
         })?;
         cursor += offset + expected.len();

@@ -44,6 +44,13 @@ cargo run -p uasset-io -- protocol < request.json
 portable inspection library. Exit 0 means complete saved evidence; exit 6 means partial coverage.
 This diagnostic CLI command accepts bounded file/stdin bytes. It does not add a protocol operation.
 
+`uasset mesh-components <package> [--mesh-vertices <mesh>=<lod0>[,<lod1>...]]` emits schema-1
+static mesh component summaries: saved per-instance transform counts, custom data values and
+cluster nodes for instanced and hierarchical components, and per-LOD override vertex colour and
+painted vertex counts with findings from the editor's colour rules. The mesh's vertex counts aren't
+in the component's package; pass them to check colours against the mesh. A component that keeps
+its archetype's instances reports no count and a coverage gap. Exit 0 is complete, 6 partial.
+
 DataTable authoring and typed inspection now delegate to `uasset-inspection::authoring` and
 `uasset-inspection::saved_inspection`. `protocol_result` re-exports their existing wire models.
 IO owns file reads, cancellation tokens and failure mapping; portable projection calls receive

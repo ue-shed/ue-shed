@@ -1,5 +1,5 @@
 import { Argument, Command, Flag } from "effect/cli";
-import { optionalFlag, readerFields } from "./options.js";
+import { optionalFlag, optionalValue, readerFields } from "./options.js";
 import { lazyWorkflow } from "../lazy-workflows.js";
 
 const runAuditTextures = lazyWorkflow(
@@ -10,6 +10,11 @@ const runAuditTextures = lazyWorkflow(
 const runAuditCookedTextures = lazyWorkflow(
 	() => import("../workflows/audit.js"),
 	(module) => module.runAuditCookedTextures
+);
+
+const runAuditSprites = lazyWorkflow(
+	() => import("../workflows/audit.js"),
+	(module) => module.runAuditSprites
 );
 
 const auditTexturesCommand = Command.make(
@@ -48,7 +53,32 @@ const auditCookedTexturesCommand = Command.make(
 	)
 );
 
+const auditSpritesCommand = Command.make(
+	"sprites",
+	{
+		projectRoot: Argument.String("project-root"),
+		noSpriteResize: Flag.Boolean("no-sprite-resize").pipe(
+			Flag.withDescription(
+				"The project sets bResizeSpriteDataToMatchTextures=False, so Unreal keeps old rectangles."
+			),
+			Flag.optional
+		),
+		reader: optionalFlag("reader")
+	},
+	({ projectRoot, noSpriteResize, reader }) =>
+		runAuditSprites({
+			_tag: "AuditSprites",
+			projectRoot,
+			noSpriteResize: optionalValue(noSpriteResize) ?? false,
+			...readerFields(reader)
+		})
+).pipe(
+	Command.withDescription(
+		"Find Paper2D sprites whose texture changed size since their rectangle was set."
+	)
+);
+
 export const auditCommand = Command.make("audit").pipe(
 	Command.withDescription("Run saved-asset audits."),
-	Command.withSubcommands([auditTexturesCommand, auditCookedTexturesCommand])
+	Command.withSubcommands([auditTexturesCommand, auditCookedTexturesCommand, auditSpritesCommand])
 );

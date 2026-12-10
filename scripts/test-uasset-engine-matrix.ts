@@ -461,7 +461,8 @@ for (const engine of engines) {
 			[
 				join(repositoryRoot, "node_modules", "vitest", "vitest.mjs"),
 				"run",
-				"packages/asset-audits/src/cooked-texture.integration.test.ts"
+				"packages/asset-audits/src/cooked-texture.integration.test.ts",
+				"packages/asset-audits/src/paper-sprite.integration.test.ts"
 			],
 			{ ...environment, UE_SHED_TEXTURE_AUDIT_PROJECT: fixture }
 		);

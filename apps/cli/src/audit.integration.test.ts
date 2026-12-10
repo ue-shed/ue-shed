@@ -64,3 +64,34 @@ describe.skipIf(!reader)("ue-shed audit cooked-textures", () => {
 		]);
 	});
 });
+
+describe.skipIf(!reader)("ue-shed audit sprites", () => {
+	it("lists the sprites Unreal rescales when their sheet changed size", async () => {
+		const run = async (extra: readonly string[]) =>
+			// SAFETY: the command prints one PaperSpriteAuditReport as JSON.
+			JSON.parse(
+				await runSuccessfulCli([
+					"audit",
+					"sprites",
+					fixture.root,
+					...extra,
+					"--reader",
+					reader!
+				])
+			) as {
+				readonly coverage: { readonly sprites: number };
+				readonly sprites: readonly { readonly status: string; readonly coverage: string }[];
+			};
+		const rescaled = await run([]);
+		expect(rescaled.coverage.sprites).toBe(3);
+		expect(rescaled.sprites.map((sprite) => `${sprite.status} ${sprite.coverage}`)).toEqual([
+			"rescaled_on_load sub_rect",
+			"rescaled_on_load whole"
+		]);
+		const kept = await run(["--no-sprite-resize"]);
+		expect(kept.sprites.map((sprite) => sprite.status)).toEqual([
+			"stale_rectangle",
+			"stale_rectangle"
+		]);
+	});
+});

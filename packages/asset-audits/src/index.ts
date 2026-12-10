@@ -4,6 +4,7 @@ export * from "./query.js";
 export * from "./texture.js";
 export * from "./cooked-texture.js";
 export * from "./cooked-texture-audit.js";
+export * from "./paper-sprite.js";
 export * from "./live.js";
 
 export * from "./investigation.js";

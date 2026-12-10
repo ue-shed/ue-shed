@@ -220,6 +220,7 @@ export const CliCommand = Schema.TaggedUnion({
 	},
 	AuditTextures: { ...Project, ruleFile: Schema.String, ...Reader },
 	AuditCookedTextures: { ...Project, policyFile: Schema.String, ...Reader },
+	AuditSprites: { ...Project, noSpriteResize: Schema.Boolean, ...Reader },
 	AuthoringTables: { ...Project, ...Reader },
 	AuthoringRelationships: { ...Project, ...Reader },
 	AuthoringJoin: {

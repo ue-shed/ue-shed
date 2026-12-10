@@ -5,6 +5,7 @@ import type { CliCommand } from "../command-model.js";
 
 type AuditTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditTextures" }>;
 type AuditCookedTexturesCommand = Extract<CliCommand, { readonly _tag: "AuditCookedTextures" }>;
+type AuditSpritesCommand = Extract<CliCommand, { readonly _tag: "AuditSprites" }>;
 
 export const runAuditTextures = Effect.fn("Cli.workflow.audit_textures")(
 	(command: AuditTexturesCommand) =>
@@ -42,6 +43,23 @@ export const runAuditCookedTextures = Effect.fn("Cli.workflow.audit_cooked_textu
 				const report = yield* auditCookedTextures({
 					projectRoot: command.projectRoot,
 					policy
+				}).pipe(Effect.provide(readerLayer(command.reader)));
+				return yield* printJson(report);
+			})
+		)
+);
+
+export const runAuditSprites = Effect.fn("Cli.workflow.audit_sprites")(
+	(command: AuditSpritesCommand) =>
+		observeCliOperation(
+			command._tag,
+			Effect.gen(function* () {
+				const { auditPaperSprites } = yield* Effect.promise(
+					() => import("@ue-shed/asset-audits")
+				);
+				const report = yield* auditPaperSprites({
+					projectRoot: command.projectRoot,
+					resizeSpriteData: !command.noSpriteResize
 				}).pipe(Effect.provide(readerLayer(command.reader)));
 				return yield* printJson(report);
 			})

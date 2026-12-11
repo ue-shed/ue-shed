@@ -70,6 +70,12 @@ schema-v3 source and compiled artifacts bind npm tarball, wire-contract, module,
 and engine-build provenance. Variants coexist below `variants/<version>/<pv2-identity>` and have
 exact per-variant leases.
 
+A compiled variant keeps only its extracted files: its archive is not stored, and every check
+compares the extracted files with the SHA-256 digests recorded when they were extracted. Compiled
+variants cached by earlier releases with their archive are reused as they are; the archive is
+removed the next time the variant is leased. A source variant keeps its archive, because compiled
+builds are made from it.
+
 ## CLI
 
 Host-cache operations are grouped by destination:

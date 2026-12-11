@@ -2004,3 +2004,192 @@ it.effect("rejects archive traversal and link entries without publishing", () =>
 		)
 	)
 );
+
+/** Serves `assets` by file name over loopback HTTP and records every requested path. */
+function serveAssets(assets: ReadonlyMap<string, Uint8Array>) {
+	const requested: string[] = [];
+	const server = createServer((incoming, response) => {
+		const path = incoming.url?.slice(1) ?? "";
+		requested.push(path);
+		const body = assets.get(path);
+		if (body === undefined) {
+			response.writeHead(404);
+			response.end();
+			return;
+		}
+		response.writeHead(200, { "content-length": body.byteLength });
+		response.end(body);
+	});
+	return Effect.acquireRelease(
+		Effect.callback<number>((resume) => {
+			server.listen(0, "127.0.0.1", () => resume(Effect.succeed(listeningPort(server))));
+			return Effect.sync(() => server.close());
+		}),
+		() =>
+			Effect.callback<void>((resume) => {
+				server.close(() => resume(Effect.void));
+			})
+	).pipe(
+		Effect.map((port) => ({
+			baseUrl: `http://127.0.0.1:${port}/`,
+			requested
+		}))
+	);
+}
+
+/** A source release and one compiled variant of it, served over HTTP. */
+function servedCompiledRelease() {
+	return Effect.gen(function* () {
+		const source = yield* Effect.promise(() => fixture());
+		const compiled = yield* Effect.promise(() =>
+			compiledFixture(source, { buildId: "47537391", schemaVersion: 3 })
+		);
+		const names = variantPluginReleaseAssetNames(source.releaseVersion, compiled.artifact);
+		const archive = yield* Effect.promise(() => readFile(compiled.archivePath));
+		const served = yield* serveAssets(
+			new Map<string, Uint8Array>([
+				[names.artifact, archive],
+				[names.manifest, compiled.manifestBytes]
+			])
+		);
+		const cacheRoot = join(source.root, "launch-cache");
+		/** One Launch Unreal: a fresh layer, as a new process would build, installing the variant. */
+		const launch = Effect.scoped(
+			Effect.flatMap(PluginDistribution, (distribution) =>
+				distribution.install({
+					artifact: compiled.artifact,
+					networkPolicy: "online",
+					pluginIds: ["UEShedCameras"],
+					releaseVersion: source.releaseVersion
+				})
+			)
+		).pipe(
+			Effect.provide(
+				liveLayer(httpPluginReleaseSourceLayer({ baseUrl: served.baseUrl }), cacheRoot)
+			)
+		);
+		const downloads = () => served.requested.filter((path) => path === names.artifact).length;
+		return { archive, cacheRoot, compiled, downloads, launch, source };
+	});
+}
+
+const cleanRoots = Effect.promise(async () => {
+	while (roots.length > 0) await rm(roots.pop()!, { force: true, recursive: true });
+});
+
+it.effect(
+	"drops a compiled archive once extracted and reuses the build without downloading it again",
+	() =>
+		Effect.gen(function* () {
+			const { cacheRoot, downloads, launch } = yield* servedCompiledRelease();
+			const first = yield* launch;
+			expect(first.cacheHit).toBe(false);
+			expect(downloads()).toBe(1);
+			const entries = yield* Effect.promise(() => readdir(first.cachePath));
+			expect(entries).not.toContain("plugins.tar.gz");
+			expect(entries).toEqual(
+				expect.arrayContaining([".ue-shed-distribution.json", "content"])
+			);
+			const metadata = yield* Effect.promise(async () =>
+				JSON.parse(
+					await readFile(join(first.cachePath, ".ue-shed-distribution.json"), "utf8")
+				)
+			);
+			expect(Object.keys(metadata.files)).toContain(
+				"Plugins/UEShedCore/Binaries/Win64/UnrealEditor-UEShedCore.dll"
+			);
+			// The download staging holding the archive is gone too.
+			expect(
+				(yield* Effect.promise(() => readdir(cacheRoot))).filter((name) =>
+					name.startsWith(".")
+				)
+			).toEqual([]);
+
+			const second = yield* launch;
+			expect(second.cacheHit).toBe(true);
+			expect(second.variantIdentity).toBe(first.variantIdentity);
+			expect(downloads()).toBe(1);
+			const verified = yield* Effect.flatMap(PluginStore, (store) =>
+				store.verify({
+					releaseVersion: second.releaseVersion,
+					variantIdentity: second.variantIdentity
+				})
+			).pipe(Effect.provide(pluginStoreLayer({ cacheRoot })));
+			expect(verified.artifactKind).toBe("compiled");
+		}).pipe(Effect.scoped, Effect.ensuring(cleanRoots))
+);
+
+it.effect("detects a changed, missing or added file in a compiled build without its archive", () =>
+	Effect.gen(function* () {
+		const { cacheRoot, launch } = yield* servedCompiledRelease();
+		const binary = "Plugins/UEShedCore/Binaries/Win64/UnrealEditor-UEShedCore.dll";
+		const tamperings: ReadonlyArray<(content: string) => Promise<void>> = [
+			(content) => writeFile(join(content, binary), "tampered\n"),
+			(content) => rm(join(content, binary)),
+			(content) => writeFile(join(content, "Plugins/UEShedCore/Extra.dll"), "extra\n")
+		];
+		for (const tamper of tamperings) {
+			const installed = yield* launch;
+			yield* Effect.promise(() => tamper(join(installed.cachePath, "content")));
+			const error = yield* Effect.flip(launch);
+			expect(error).toBeInstanceOf(CorruptCacheEntry);
+			yield* Effect.flatMap(PluginStore, (store) =>
+				store.prune({
+					releaseVersion: installed.releaseVersion,
+					variantIdentity: installed.variantIdentity
+				})
+			).pipe(Effect.provide(pluginStoreLayer({ cacheRoot })));
+		}
+	}).pipe(Effect.scoped, Effect.ensuring(cleanRoots))
+);
+
+it.effect("drops the archive of a compiled build cached with one, without downloading", () =>
+	Effect.gen(function* () {
+		const { archive, downloads, launch } = yield* servedCompiledRelease();
+		const first = yield* launch;
+		const artifactPath = join(first.cachePath, "plugins.tar.gz");
+		const metadataPath = join(first.cachePath, ".ue-shed-distribution.json");
+		// The layout earlier releases wrote: the same record, with the archive kept beside it.
+		yield* Effect.promise(() => writeFile(artifactPath, archive));
+		const record = yield* Effect.promise(() => readFile(metadataPath, "utf8"));
+
+		const second = yield* launch;
+		expect(second.cacheHit).toBe(true);
+		expect(downloads()).toBe(1);
+		expect(yield* Effect.promise(() => readdir(first.cachePath))).not.toContain(
+			"plugins.tar.gz"
+		);
+		expect(yield* Effect.promise(() => readFile(metadataPath, "utf8"))).toBe(record);
+
+		const third = yield* launch;
+		expect(third.cacheHit).toBe(true);
+		expect(downloads()).toBe(1);
+	}).pipe(Effect.scoped, Effect.ensuring(cleanRoots))
+);
+
+it.effect("keeps a source variant's archive, the input compiled builds are made from", () =>
+	Effect.gen(function* () {
+		const source = yield* Effect.promise(() => fixture());
+		const cacheRoot = join(source.root, "source-archive-cache");
+		const layer = liveLayer(
+			localPluginReleaseSourceLayer({ directory: source.root }),
+			cacheRoot
+		);
+		const installed = yield* Effect.scoped(
+			Effect.flatMap(PluginDistribution, (distribution) =>
+				distribution.install(request(source.releaseVersion))
+			)
+		).pipe(Effect.provide(layer));
+		const artifactPath = join(installed.cachePath, "plugins.tar.gz");
+		expect(yield* Effect.promise(() => readFile(artifactPath))).toEqual(source.archive);
+		yield* Effect.promise(() => rm(artifactPath));
+		const error = yield* Effect.scoped(
+			Effect.flatMap(PluginDistribution, (distribution) =>
+				distribution
+					.install({ ...request(source.releaseVersion), networkPolicy: "cache-only" })
+					.pipe(Effect.flip)
+			)
+		).pipe(Effect.provide(layer));
+		expect(error).toBeInstanceOf(CorruptCacheEntry);
+	}).pipe(Effect.ensuring(cleanRoots))
+);

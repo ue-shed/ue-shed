@@ -183,6 +183,15 @@ for (const phase of ["candidates", "scan"] as const) {
 						(yield* service.search({ query: "", pageSize: 50, findingsOnly: false }))
 							.status
 					).toBe("ready");
+					yield* Ref.set(generation, 3);
+					expect((yield* service.record(textureObjectPath)).status).toBe("not_ready");
+					expect(
+						(yield* service.investigationSave({ query: "", findingsOnly: false }))
+							.status
+					).toBe("failed");
+					expect((yield* service.previewOffline(textureObjectPath)).status).toBe(
+						"unavailable"
+					);
 				}).pipe(
 					Effect.provide(
 						WorkbenchAssetAuditsLive.pipe(
@@ -361,6 +370,64 @@ it.effect("reports live preview unavailable when Remote Control fails", () =>
 	)
 );
 
+it.effect("does not dispatch saved previews when the shell switches during project lookup", () =>
+	Effect.gen(function* () {
+		const started = yield* Deferred.make<void>();
+		const release = yield* Deferred.make<void>();
+		let selected = projectSummary;
+		let pause = false;
+		const current = Effect.gen(function* () {
+			const project = selected;
+			if (pause) {
+				yield* Deferred.succeed(started, undefined);
+				yield* Deferred.await(release);
+			}
+			return { status: "ready" as const, project };
+		});
+		const project = makeWorkbenchProjectTestLayer({
+			current,
+			choose: current,
+			candidates: () => Effect.succeed(projectIndex),
+			inputAtlas: Effect.die("unused"),
+			savedProject: Effect.die("unused"),
+			savedTables: Effect.die("unused")
+		});
+		const scanner = makeTextureAuditTestLayer({
+			scan: () => Effect.die("unused"),
+			scanFromProjectIndex: () => Effect.succeed({ ...emptyReport, records: [textureRecord] })
+		});
+		yield* Effect.gen(function* () {
+			const service = yield* WorkbenchAssetAudits;
+			expect((yield* service.configuredRefresh(false)).status).toBe("completed");
+			pause = true;
+			const preview = yield* Effect.forkChild(service.previewOffline(textureObjectPath));
+			yield* Deferred.await(started);
+			selected = { ...projectSummary, projectRoot: "C:/OtherProject" };
+			pause = false;
+			yield* Deferred.succeed(release, undefined);
+			expect(yield* Fiber.join(preview)).toMatchObject({
+				status: "unavailable",
+				reason: "offline_unavailable"
+			});
+		}).pipe(
+			Effect.provide(
+				WorkbenchAssetAuditsLive.pipe(
+					Layer.provide(
+						Layer.mergeAll(
+							project,
+							scanner,
+							configuration,
+							dialogLayer({}),
+							offlinePreviewLayer,
+							makeRemoteControlClientTestLayer(() => Effect.die("unused"))
+						)
+					)
+				)
+			)
+		);
+	})
+);
+
 it.effect("prioritizes the selected texture and audit findings in one saved-preview batch", () => {
 	const requests: Array<string> = [];
 	return Effect.gen(function* () {
@@ -395,7 +462,16 @@ it.effect("prioritizes the selected texture and audit findings in one saved-prev
 											severity: "warning" as const
 										}
 									],
-									records: [textureRecord, warningTextureRecord]
+									records: [textureRecord, warningTextureRecord].map(
+										(record) => ({
+											...record,
+											get dimensions(): typeof record.dimensions {
+												throw new Error(
+													"Preview planning must only read compact texture facts"
+												);
+											}
+										})
+									)
 								})
 						}),
 						dialogLayer({}),

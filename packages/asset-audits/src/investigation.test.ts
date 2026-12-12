@@ -88,6 +88,62 @@ it("exports all matching textures and findings using the captured rules", async 
 	expect(model.export({ findingsOnly: false, query: "absent" }).records).toEqual([]);
 });
 
+it("looks up preview files and captures presets without reading comparison or filter evidence", async () => {
+	const original = report.records[0]!;
+	const first = {
+		...original,
+		get dimensions(): typeof original.dimensions {
+			throw new Error("Preview and preset lookups must not inspect dimensions");
+		}
+	};
+	const model = textureAuditQuery({
+		...report,
+		records: [first, { ...original, filePath: "duplicate.uasset" }]
+	});
+	expect(model.lookup(original.objectPath)?.filePath).toBe(original.filePath);
+	expect(model.lookup("absent")).toBeUndefined();
+	const preset = await Effect.runPromise(
+		textureInvestigationPreset(model, {
+			findingsOnly: false,
+			query: "",
+			selection: { kind: "maximumDimension", key: "257-512" }
+		})
+	);
+	expect(preset.rules).toEqual(report.ruleSet);
+});
+
+it("shares cohort metrics across selections while ranking peers for the selected path", () => {
+	const missing = { status: "unavailable", reason: "not_serialized" } as const;
+	const records = report.records.slice(0, 9).map((record, index) => ({
+		...record,
+		dimensions:
+			index === 8 ? missing : available({ width: index < 6 ? 256 : 1024, height: 128 }),
+		packageFileBytes: index === 8 ? missing : record.packageFileBytes
+	}));
+	const query = textureAuditQuery({
+		...report,
+		records: records.toReversed(),
+		findings: report.findings.slice(5, 6)
+	});
+	const group = (index: number) => query.record(paths[index]!)?.comparisons[0];
+	const first = group(0);
+	expect(first?.maximumDimension).toMatchObject({
+		availableCount: 8,
+		median: 256,
+		percentile: 75
+	});
+	expect(first?.peers.map((peer) => peer.objectPath)).toEqual([paths[5], ...paths.slice(1, 5)]);
+	expect(group(6)?.peers.map((peer) => peer.objectPath)).toEqual([
+		paths[5],
+		...paths.slice(0, 4)
+	]);
+	expect(group(8)).toMatchObject({
+		maximumDimension: { status: "unavailable", availableCount: 8 },
+		packageFileBytes: { status: "unavailable", availableCount: 8 }
+	});
+	expect(group(0)).toEqual(first);
+});
+
 it("fails clearly for legacy reports without retained rules and rejects unknown preset versions", async () => {
 	const { ruleSet: _rules, ...legacy } = report;
 	await expect(

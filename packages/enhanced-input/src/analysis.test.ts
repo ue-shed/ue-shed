@@ -12,6 +12,7 @@ import {
 	report,
 	trigger
 } from "./analysis.test-support.js";
+import { indexBlueprintActions } from "./blueprint-uses.js";
 import {
 	coActivationForPlatform,
 	coActivationFromConfigAssets,
@@ -189,6 +190,57 @@ describe("co-activation sources", () => {
 });
 
 describe("conflict classes", () => {
+	it("skips membership lookups when the selected contexts have no contested key", () => {
+		const set = {
+			id: "active",
+			label: "Active",
+			source: "host_document" as const,
+			origin: "test",
+			get contexts(): never {
+				throw new Error("There is no pair to classify");
+			}
+		};
+		const analysis = classifyInputConflicts(scenario, [set], {
+			contexts: [path("IMC_Gameplay")]
+		});
+		expect(analysis.classified).toBe(true);
+		expect(analysis.keys).toEqual([]);
+		expect(analysis.coActivationSets[0]).toBe(set);
+	});
+
+	it("keeps the first priority per package and evaluates repeated set IDs in order", () => {
+		const pair = report({
+			actions: [action("IA_A", { consumeInput: true }), action("IA_B")],
+			contexts: [
+				context("IMC_A", [mapping("IA_A", "E")]),
+				context("IMC_B", [mapping("IA_B", "E")])
+			]
+		});
+		const set = (priority: number | null) => ({
+			id: "same",
+			label: "Controls",
+			origin: "test",
+			source: "host_document" as const,
+			contexts: [
+				{ context: "Class'/Game/Input/IMC_A.IMC_A'", priority },
+				{ context: "/Game/Input/IMC_A", priority: 20 },
+				{ context: path("IMC_B"), priority: 1 }
+			]
+		});
+		const first = set(null);
+		const analysis = classifyInputConflicts(pair, [first, set(3), first]);
+		expect(
+			analysis.keys[0]?.conflicts.map(({ classification, priorities }) => [
+				classification,
+				priorities
+			])
+		).toEqual([
+			["ambiguous_priority", [null, 1]],
+			["shadowed", [3, 1]],
+			["ambiguous_priority", [null, 1]]
+		]);
+	});
+
 	it("claims only contested keys without a co-activation source", () => {
 		const analysis = classifyInputConflicts(scenario, []);
 		expect(analysis.classified).toBe(false);
@@ -376,6 +428,60 @@ describe("conflict classes", () => {
 });
 
 describe("usage", () => {
+	it("resolves exact paths before package aliases and keeps node classes local to a Blueprint", () => {
+		const first = path("IA_First");
+		const last = "/Game/Input/IA_First.IA_Second";
+		const actions = indexBlueprintActions(new Set([first, last]));
+		const ref = (targetPath: string) => ({
+			ownerPath: "Node",
+			propertyPath: "InputAction",
+			targetPath
+		});
+		const references = [ref(first), ref("/Game/Input/IA_First")];
+		expect(actions.packageNames()).toEqual(["/Game/Input/IA_First"]);
+		const uses = actions.uses("BP_A", [
+			...references,
+			{ ownerPath: "Node", propertyPath: "class", targetPath: "K2Node_EnhancedInputAction" }
+		]);
+		expect(uses.map(({ action, kind }) => [action, kind])).toEqual([
+			[first, "event_node"],
+			[last, "event_node"]
+		]);
+		expect(actions.uses("BP_B", references).map((use) => use.kind)).toEqual([
+			"reference",
+			"reference"
+		]);
+	});
+
+	it("preserves repeated incoming edges and Blueprint references while excluding self references", () => {
+		const chord = trigger("InputTriggerChordAction", [
+			{ name: "ChordAction", kind: "object", value: path("IA_Target") }
+		]);
+		const input = report({
+			actions: [
+				action("IA_Target", { triggers: [chord] }),
+				action("IA_Source", { triggers: [chord, chord] })
+			],
+			contexts: [context("IMC_A", [mapping("IA_Bound", "E", [chord])])]
+		});
+		const use = {
+			action: path("IA_Target"),
+			blueprint: "BP_A",
+			ownerPath: "Node",
+			propertyPath: "InputAction",
+			kind: "reference" as const
+		};
+		const refs = [use, { ...use, blueprint: "BP_B" }, use];
+		const usage = inputActionUsage(input, { blueprintUses: refs });
+		expect(usage.actions[0]?.referencedBy.map((edge) => edge.from)).toEqual([
+			path("IA_Source"),
+			path("IA_Source"),
+			path("IA_Bound")
+		]);
+		expect(usage.actions[0]?.blueprints).toEqual(refs);
+		expect(usage.noKnownUse).toEqual([path("IA_Source")]);
+	});
+
 	it("reports no known use, unbound mappings and unresolved targets", () => {
 		const usage = inputActionUsage(scenario);
 		expect(usage.noKnownUse).toEqual([path("IA_Unused")]);

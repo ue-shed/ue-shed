@@ -120,6 +120,42 @@ A warm no-op publishes generation metadata while reusing the physical snapshots 
 writes and without decoding anything beyond the inventory. New files are synced and reread against
 their stored checksums before manifest publication.
 
+## Reusing a snapshot in another workspace
+
+Refresh the source index before exporting it. Transfer the resulting file through a trusted
+channel. Use the same project layout and scope on the destination. For example, for the
+project's own Content directory, run the first two commands on the source and the last two on
+the destination.
+
+```sh
+ue-shed project-index refresh <source-project> <source-cache>
+ue-shed project-index export <source-project> <snapshot-file> --cache <source-cache>
+ue-shed project-index seed <local-project> <snapshot-file> --cache <local-cache>
+ue-shed project-index refresh <local-project> <local-cache>
+```
+
+Seeding verifies the snapshot and makes the exported state immediately queryable. The first
+refresh lists the local content roots even if a watcher supplied only a few changed paths. A
+watcher cannot describe differences that predate its startup. After this refresh commits, the
+local inventory can support targeted refreshes. Older manifests without a verification marker
+or a local change journal also need this one-time listing.
+
+The listing reuses successful, current-profile headers with matching relative paths, sizes and
+modification times. A timestamp difference triggers a read even if the size is unchanged. The
+snapshot has no source plugin mount table, so a plugin-inclusive refresh reads plugin headers
+again to resolve dependencies under the local mounts. Unchanged project Content remains reusable.
+
+For Perforce, the [client modification-time option](https://help.perforce.com/helix-core/server-apps/cmdref/2025.2/Content/CmdRef/p4_client.html)
+affects how often these signatures match. Two clean clients synced to the same revisions with
+`modtime` can share timestamps. With `nomodtime`, each sync normally stamps files with its own
+sync time. Files with the `+m` type modifier preserve their timestamps in either case. Changing
+one client's setting leaves existing files untouched. UE Shed never changes workspace options.
+
+Compare the first refresh's `changedPackages` with `packageCount` to measure header reads.
+A matching depot revision alone cannot exclude local edits. Avoid copying timestamps onto
+existing files to force a match. If content may have changed while both size and timestamp were
+preserved, use a fresh index.
+
 ## Base and delta snapshots
 
 A small refresh writes only a delta. A delta is a complete snapshot of its own (rows, strings,

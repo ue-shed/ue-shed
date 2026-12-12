@@ -180,6 +180,12 @@ pub enum BundleListing {
 
 /// Snapshot helper used by the coordinator to compute deletions without exposing SQL.
 pub trait CatalogSnapshot: Catalog {
+    /// Has the committed inventory been reconciled with this workspace? A newly
+    /// imported snapshot predates any local watcher and needs one complete listing.
+    fn committed_inventory_is_local(&self) -> bool {
+        true
+    }
+
     fn committed_entries(&self) -> Result<Vec<CatalogSnapshotEntry>, CatalogError>;
 
     /// Calls `visit` with each committed entry in path order; an entry's position in this order
@@ -622,6 +628,9 @@ fn committed_plan<C: CatalogSnapshot, S: ProjectScanner>(
     if committed.project_id != project_id_for(project_root, scanner.scope()) {
         return Err("project_identity_changed");
     }
+    if !catalog.committed_inventory_is_local() {
+        return Err("unverified_local_inventory");
+    }
     if committed.mounts != mounts {
         return Err("mount_points_changed");
     }
@@ -963,11 +972,13 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
             0,
             Some(total_packages),
         );
+        let mounts = scanner.mount_points();
         // Compare against the committed entries as the Catalog visits them: nothing committed is
         // copied or held whole.
         let comparison = compare(
             catalog,
             &enumerated,
+            &mounts,
             total_packages,
             &mut changes,
             cancellation,
@@ -1003,7 +1014,6 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
                 None => changed_package_entries.push(row as u32),
             }
         }
-        let mounts = scanner.mount_points();
         stage_changes(
             catalog,
             scanner,
@@ -1187,11 +1197,17 @@ struct Comparison {
 fn compare<C: CatalogSnapshot>(
     catalog: &C,
     enumerated: &SignatureArena,
+    mounts: &[MountPoint],
     total_packages: u64,
     changes: &mut ChangeReport,
     cancellation: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<Comparison, CoordinatorError> {
+    // Dependency extraction uses the mounted package name. Portable snapshots carry
+    // no source mount table. Only Content/ has the same /Game/ mapping everywhere.
+    let mounts_verified = mounts.len() == 1
+        || (catalog.committed_inventory_is_local()
+            && matches!(catalog.status(), CatalogStatus::Ready { summary } if summary.mounts == mounts));
     let mut comparison = Comparison {
         reuse: Vec::with_capacity(enumerated.len()),
         package_count: 0,
@@ -1228,7 +1244,8 @@ fn compare<C: CatalogSnapshot>(
                 unchanged
                     && (kind == EntryKind::Sidecar
                         || (prior.header_profile_version == Some(INDEX_PROFILE_VERSION)
-                            && !prior.header_failure))
+                            && !prior.header_failure
+                            && (mounts_verified || prior.relative_path.starts_with("Content/"))))
             })
             .map(|prior| prior.handle);
         if reuse.is_none() && kind == EntryKind::Package {

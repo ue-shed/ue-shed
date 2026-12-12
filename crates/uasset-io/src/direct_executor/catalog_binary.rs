@@ -180,6 +180,10 @@ struct Manifest {
     previous_snapshot: Option<String>,
     previous_delta: Option<String>,
     summary: ManifestSummary,
+    /// A portable snapshot can be queried immediately, but a watcher's hints only
+    /// describe changes since it started watching this workspace.
+    #[serde(default)]
+    locally_verified: bool,
     /// The change journal position the generation's content was listed at, when its volumes
     /// keep one; absent from manifests written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5816,6 +5820,7 @@ impl Catalog for BinaryCatalog {
             previous_snapshot,
             previous_delta,
             summary: ManifestSummary::from_refresh(&summary, inventory),
+            locally_verified: true,
             change_journal,
         };
         if self.directory.join(MANIFEST_FILE).is_dir() {
@@ -6394,6 +6399,14 @@ impl DeltaVisits<'_> {
 }
 
 impl CatalogSnapshot for BinaryCatalog {
+    fn committed_inventory_is_local(&self) -> bool {
+        // An older manifest with a journal checkpoint also proves a local walk.
+        // Without either marker, an older seed is indistinguishable from a local index.
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.locally_verified || manifest.change_journal.is_some())
+    }
+
     fn committed_entries(&self) -> Result<Vec<CatalogSnapshotEntry>, CatalogError> {
         let mut entries = Vec::new();
         self.visit_committed_entries(&mut |entry| {

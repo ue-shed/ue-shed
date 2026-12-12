@@ -359,7 +359,9 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 						)
 					};
 				}
-				const { snapshot } = yield* Ref.get(audit);
+				// Reading project inventory may yield while the shell switches projects.
+				// Check the snapshot against both the initial and the current selection.
+				const snapshot = yield* currentSnapshot;
 				const model =
 					snapshot && matchesProject(currentProject, snapshot.source)
 						? snapshot.model

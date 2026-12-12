@@ -1,4 +1,4 @@
-import type { AuthoringTableSnapshot, AuthoringValue } from "@ue-shed/protocol";
+import type { AuthoringTableSnapshotV1, AuthoringValue } from "@ue-shed/protocol";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -22,9 +22,9 @@ import {
 } from "./index.js";
 
 function snapshot(
-	authority: AuthoringTableSnapshot["authority"],
+	authority: AuthoringTableSnapshotV1["authority"],
 	value: AuthoringValue = { kind: "int", value: "1" }
-): AuthoringTableSnapshot {
+): AuthoringTableSnapshotV1 {
 	return {
 		contract: { name: "unreal-authoring", version: { major: 1, minor: 0 } },
 		authority,
@@ -160,6 +160,61 @@ describe("draft command log", () => {
 		).toThrow(DraftBuildError);
 	});
 
+	it("rejects gaps in row orders and paste batches before they can become persisted nulls", () => {
+		const base = snapshot({ kind: "project_files", packageName: "/Game/Fixture/DT_Test" });
+		// A sparse array has a length but skips the missing slot in map and every.
+		const gap = <T>() => {
+			const items: T[] = [];
+			items.length = 1;
+			return items;
+		};
+		const command = envelope("move", "move", {
+			kind: "reorder_rows",
+			oldOrder: ["row:Alpha"],
+			newOrder: gap()
+		});
+		expect(() => foldTable(base, [command])).toThrow(DraftFoldError);
+		expect(() =>
+			buildSetCellCommandGroup({
+				session: createDraftSession("draft", [base], fingerprintTable),
+				tableObjectPath: base.table.objectPath,
+				groupId: "paste",
+				authoredAt: "now",
+				edits: gap(),
+				commandIds: ["edit"]
+			})
+		).toThrow(DraftBuildError);
+	});
+
+	it("replays local edits without indexing the rest of the table", () => {
+		const base = snapshot({ kind: "project_files", packageName: "/Game/Fixture/DT_Test" });
+		const alpha = base.table.rows[0]!;
+		let unrelatedReads = 0;
+		const rows = [
+			alpha,
+			...Array.from({ length: 100 }, (_, index) => ({
+				...alpha,
+				name: `Other${index}`,
+				get id() {
+					unrelatedReads++;
+					return `row:Other${index}`;
+				}
+			}))
+		];
+		const edits = ["1", "2"].map((from, index) =>
+			envelope(from, "edit", {
+				kind: "set_cell",
+				fieldName: "Count",
+				rowId: alpha.id,
+				oldValue: { kind: "int", value: from },
+				newValue: { kind: "int", value: String(index + 2) }
+			})
+		);
+		const result = foldTable({ ...base, table: { ...base.table, rows } }, edits);
+		expect(result.table.rows[0]?.fields[0]?.value).toEqual({ kind: "int", value: "3" });
+		expect(unrelatedReads).toBe(0);
+	});
+
 	it("keeps row identities and old-value checks across insert, reorder and removal", () => {
 		const base = snapshot({ kind: "project_files", packageName: "/Game/Fixture/DT_Test" });
 		const alpha = base.table.rows[0]!;
@@ -175,13 +230,14 @@ describe("draft command log", () => {
 		const commands = [
 			set("1", "2"),
 			envelope("add", "edit", { kind: "add_row", row: beta, atIndex: 0 }),
-			set("2", "3"),
+			// Reorder after enough lookups to exercise invalidation of the row index.
+			...Array.from({ length: 20 }, (_, i) => set(String(2 + i), String(3 + i))),
 			envelope("swap", "edit", {
 				kind: "reorder_rows",
 				oldOrder: [beta.id, alpha.id],
 				newOrder: [alpha.id, beta.id]
 			}),
-			set("3", "4"),
+			set("22", "4"),
 			envelope("remove", "edit", { kind: "remove_row", row: beta, atIndex: 1 }),
 			set("4", "1")
 		];

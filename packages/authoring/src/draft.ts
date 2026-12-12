@@ -156,19 +156,34 @@ function fail(command: CommandEnvelope, message: string): never {
 }
 
 /** Positions survive cell edits and renames. Discard the lookup when the row order changes. */
-function rowPositions(rows: readonly AuthoringRow[], commandCount: number) {
-	if (commandCount === 1) return (id: string) => rows.findIndex((row) => row.id === id);
-	const positions = new Map<string, number>();
-	for (const [index, row] of rows.entries()) {
-		if (!positions.has(row.id)) positions.set(row.id, index);
-	}
-	return (id: string) => positions.get(id) ?? -1;
+function rowPositions(rows: readonly AuthoringRow[]) {
+	// Indexing costs several full scans. Count actual rows visited so short runs of
+	// edits near the top of a large table stay cheap, even across structural changes.
+	let remaining = 4 * rows.length;
+	let positions: Map<string, number> | undefined;
+	return (id: string) => {
+		if (remaining > 0) {
+			const index = rows.findIndex((row) => row.id === id);
+			remaining -= index < 0 ? rows.length : index + 1;
+			return index;
+		}
+		if (!positions) {
+			positions = new Map();
+			for (const [index, row] of rows.entries()) {
+				if (!positions.has(row.id)) positions.set(row.id, index);
+			}
+		}
+		return positions.get(id) ?? -1;
+	};
 }
 
 function isRowPermutation(rows: readonly AuthoringRow[], order: readonly string[]): boolean {
 	if (order.length !== rows.length) return false;
 	const remaining = new Set(rows.map((row) => row.id));
-	return order.every((id) => remaining.delete(id));
+	for (const id of order) {
+		if (!remaining.delete(id)) return false;
+	}
+	return true;
 }
 
 export function foldTable(
@@ -185,7 +200,7 @@ export function foldTable(
 		const body = command.body;
 		switch (body.kind) {
 			case "set_cell": {
-				position ??= rowPositions(rows, commands.length);
+				position ??= rowPositions(rows);
 				const index = position(body.rowId);
 				const row = rows[index];
 				if (!row) fail(command, `Row ${body.rowId} does not exist`);
@@ -223,7 +238,7 @@ export function foldTable(
 				break;
 			}
 			case "rename_row": {
-				position ??= rowPositions(rows, commands.length);
+				position ??= rowPositions(rows);
 				const index = position(body.rowId);
 				const row = rows[index];
 				if (!row) fail(command, `Row ${body.rowId} does not exist`);
@@ -392,9 +407,17 @@ export function buildSetCellCommandGroup(
 	// remember only the values needed if the gesture visits a cell again.
 	const table = workingTable(metadata.session, metadata.tableObjectPath);
 	const schema = tableFields(table);
-	const position = rowPositions(table.table.rows, edits.length);
+	const position = rowPositions(table.table.rows);
 	const staged = new Map<AuthoringRow, Map<string, AuthoringValue>>();
-	return edits.map((edit, index) => {
+	return Array.from(edits, (edit, index) => {
+		if (edit === undefined) {
+			throw new DraftBuildError({
+				message: `Cell edit ${index + 1} is missing`,
+				recovery: "Supply a cell edit for every command identity.",
+				retrySafe: false,
+				nextStep: "fix_input"
+			});
+		}
 		const commandId = commandIds[index] ?? missingCommandId();
 		const row = table.table.rows[position(edit.rowId)];
 		if (!row) {

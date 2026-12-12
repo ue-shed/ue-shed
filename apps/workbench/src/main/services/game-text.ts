@@ -85,7 +85,13 @@ export const WorkbenchGameTextLive = Layer.effect(
 			project: {
 				current: project.current,
 				refresh: Effect.suspend(() => project.refresh()),
-				candidates: Effect.suspend(() => project.candidates("game_text")).pipe(
+				// Game Text reads packages through its own index. Only the project and
+				// committed generation are needed to fence publication of that scan.
+				candidates: Effect.suspend(() => project.candidateSummary("game_text")).pipe(
+					Effect.map(({ projectRoot, generation }) => ({
+						generation,
+						summary: { projectRoot }
+					})),
 					Effect.mapError(gameTextHostFailure)
 				),
 				progress: project.progress,

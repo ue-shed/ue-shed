@@ -236,6 +236,14 @@ directory open, query and close cost the same; the large fetch buffer was slower
 packages relative to a directory handle with `NtCreateFile` was about 7% slower than `File::open`
 with whole paths at 24 header workers.
 
+For Windows scans larger than the 4,096-package read-ahead window, up to half of the header
+workers time their own file opens. When at least three quarters take 1 ms or more, a helper
+opens the second half of that worker's next 16-package chunk while the worker reads the first.
+The worker checks again on each chunk. Fast opens and unavailable helpers use the direct path.
+At most 16 helpers hold up to eight extra files each. They allocate no header buffers or string
+dictionaries. The original worker reads each file and checks its signature through the same
+handle, then delivers records in order. No extra packages are claimed or skipped.
+
 Header workers encode records as they read them. Each keeps its own string dictionary and writes
 records with its own string ids, sending with each record the strings it first met there; staging
 gives those strings their shared ids in staging order and rewrites the record's ids. Shared ids

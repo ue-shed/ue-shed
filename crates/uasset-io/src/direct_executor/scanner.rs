@@ -1,6 +1,7 @@
 //! Filesystem-backed package discovery and Project Index scanning.
 
 mod discovery;
+mod open_ahead;
 mod plugins;
 
 use std::borrow::Cow;
@@ -64,6 +65,12 @@ pub(crate) struct FileSignature {
     pub(crate) modified_nanos: u64,
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
+}
+
+struct OpenPackage {
+    path: PathBuf,
+    file: File,
+    file_len: usize,
 }
 
 /// Filesystem adapter for the storage-neutral Project Index coordinator.
@@ -130,37 +137,8 @@ impl ProjectScanner for FilesystemProjectScanner {
         signature: &PackageSignature,
         cancellation: &CancellationToken,
     ) -> Result<HeaderObservation, CoordinatorError> {
-        let path = self.package_path(project_root, signature)?;
-        checkpoint(cancellation, "read")?;
-        let file_len = header_file_len(signature.size)?;
-        let mut file =
-            fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
-        let evidence = HEADER_SCRATCH.with_borrow_mut(|scratch| {
-            let evidence =
-                self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
-            release_large_scratch(scratch);
-            evidence
-        })?;
-        checkpoint(cancellation, "read")?;
-        let check = match fast_fs::file_signature(&file) {
-            Ok(Some((size, modified_nanos))) => {
-                let relative = observed_relative_path(project_root, signature, &path);
-                Ok(check_signature(signature, relative, size, modified_nanos))
-            }
-            Ok(None) => Ok(SignatureCheck::Missing),
-            Err(error) => Err(CoordinatorError::Unavailable {
-                message: format!(
-                    "could not verify package after header read: {} ({error})",
-                    signature.relative_path
-                ),
-            }),
-        };
-        drop(file);
-        checkpoint(cancellation, "read")?;
-        Ok(HeaderObservation {
-            evidence,
-            signature: check,
-        })
+        let opened = self.open_package(project_root, signature, cancellation)?;
+        self.observe_open_package(project_root, signature, opened, cancellation)
     }
 
     fn stream_header_evidence<P: EvidencePreparer>(
@@ -192,10 +170,19 @@ impl ProjectScanner for FilesystemProjectScanner {
         let window_chunks = HEADER_RESULT_BUFFER.div_ceil(HEADER_CHUNK);
         // One slot per chunk the window allows, so a send never waits for the consumer.
         let (sender, receiver) = sync_channel(window_chunks + worker_count);
+        let openers = open_ahead::Openers::new(worker_count, entries.len());
+        let open = |entry: u32| {
+            let signature = signatures.signature(entry as usize);
+            let opened = self.open_package(project_root, &signature, cancellation);
+            (signature, opened)
+        };
+        let observe = |signature: &PackageSignature, package| {
+            self.observe_open_package(project_root, signature, package, cancellation)
+        };
         let mut callback_error = None;
         std::thread::scope(|scope| {
-            for _ in 0..worker_count {
-                let cancellation = cancellation.clone();
+            for index in 0..worker_count {
+                let mut opens = openers.worker(index);
                 let sender = sender.clone();
                 let (claims, claimed, stop) = (&claims, &claimed, &stop);
                 scope.spawn(move || {
@@ -212,16 +199,14 @@ impl ProjectScanner for FilesystemProjectScanner {
                     while let Some(start) = claim_chunk(claims, claimed, entries.len()) {
                         let end = (start + HEADER_CHUNK).min(entries.len());
                         let mut results = Vec::with_capacity(end - start);
-                        for &entry in &entries[start..end] {
-                            if stop.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            // Only the packages in flight hold their signatures as strings.
-                            let signature = signatures.signature(entry as usize);
-                            let observed = self
-                                .read_header_observation(project_root, &signature, &cancellation)
+                        opens.for_each(&entries[start..end], stop, open, |(signature, opened)| {
+                            let observed = opened
+                                .and_then(|package| observe(&signature, package))
                                 .map(|observation| observation.prepare(preparer, &mut worker));
                             results.push((signature, observed));
+                        });
+                        if stop.load(Ordering::Relaxed) {
+                            return;
                         }
                         if sender.send((start, results)).is_err() {
                             return;
@@ -451,6 +436,63 @@ fn verify_directory(
 }
 
 impl FilesystemProjectScanner {
+    fn open_package(
+        &self,
+        project_root: &str,
+        signature: &PackageSignature,
+        cancellation: &CancellationToken,
+    ) -> Result<OpenPackage, CoordinatorError> {
+        let path = self.package_path(project_root, signature)?;
+        checkpoint(cancellation, "read")?;
+        let file_len = header_file_len(signature.size)?;
+        let file = fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
+        Ok(OpenPackage {
+            path,
+            file_len,
+            file,
+        })
+    }
+
+    fn observe_open_package(
+        &self,
+        project_root: &str,
+        signature: &PackageSignature,
+        opened: OpenPackage,
+        cancellation: &CancellationToken,
+    ) -> Result<HeaderObservation, CoordinatorError> {
+        let OpenPackage {
+            path,
+            mut file,
+            file_len,
+        } = opened;
+        let evidence = HEADER_SCRATCH.with_borrow_mut(|scratch| {
+            let evidence =
+                self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
+            release_large_scratch(scratch);
+            evidence
+        })?;
+        checkpoint(cancellation, "read")?;
+        let check = match fast_fs::file_signature(&file) {
+            Ok(Some((size, modified_nanos))) => {
+                let relative = observed_relative_path(project_root, signature, &path);
+                Ok(check_signature(signature, relative, size, modified_nanos))
+            }
+            Ok(None) => Ok(SignatureCheck::Missing),
+            Err(error) => Err(CoordinatorError::Unavailable {
+                message: format!(
+                    "could not verify package after header read: {} ({error})",
+                    signature.relative_path
+                ),
+            }),
+        };
+        drop(file);
+        checkpoint(cancellation, "read")?;
+        Ok(HeaderObservation {
+            evidence,
+            signature: check,
+        })
+    }
+
     fn package_path(
         &self,
         project_root: &str,

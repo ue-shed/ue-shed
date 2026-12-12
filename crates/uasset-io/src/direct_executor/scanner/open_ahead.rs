@@ -8,9 +8,15 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use super::HEADER_RESULT_BUFFER;
 
-/// Cached opens usually take tens of microseconds. Require at least three quarters
-/// of a worker's own opens to take a millisecond before overlapping the next chunk.
+/// Cached opens usually take tens of microseconds.
 const SLOW_OPEN: Duration = Duration::from_millis(1);
+
+/// A few millisecond-scale waits can dominate a chunk of otherwise cached files.
+/// Sample only the reader's own opens, so the threshold scales down when a helper
+/// takes half the chunk. One outlier never starts a pool.
+fn should_overlap(slow: usize, total: usize) -> bool {
+    slow >= 2 && slow >= total.div_ceil(4)
+}
 
 /// Only half the workers may request help. Each can have at most half of its current
 /// chunk open ahead, all within the existing ordered window.
@@ -81,7 +87,7 @@ impl Worker<'_> {
                 slow += usize::from(start.elapsed() >= SLOW_OPEN);
                 process(item);
             }
-            slow * 4 >= batch.len() * 3
+            should_overlap(slow, batch.len())
         };
         if self.slow
             && entries.len() > 1
@@ -112,6 +118,16 @@ mod tests {
             helpers: 1,
             pool: OnceLock::new(),
         }
+    }
+
+    #[test]
+    fn mixed_opens_start_and_sustain_overlap_but_isolated_stalls_do_not() {
+        assert!(!should_overlap(3, 16));
+        assert!(should_overlap(4, 16));
+        assert!(should_overlap(8, 16));
+        assert!(should_overlap(2, 8));
+        assert!(!should_overlap(1, 8));
+        assert!(!should_overlap(1, 4));
     }
 
     #[test]

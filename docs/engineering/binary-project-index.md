@@ -122,23 +122,52 @@ their stored checksums before manifest publication.
 
 ## Reusing a snapshot in another workspace
 
-Refresh the source index before exporting it. Transfer the resulting file through a trusted
-channel. Use the same project layout and scope on the destination. For example, for the
-project's own Content directory, run the first two commands on the source and the last two on
-the destination.
+Sharing is optional. The handoff is **one local `.catalog` file**. The host chooses whether to
+publish snapshots, where to store them, who can access them and which revision to fetch. UE Shed
+accepts a file path and needs no storage credentials or network service.
+
+### Export from the source workspace
+
+Refresh the source first. Export writes the committed generation, combining the base and any
+delta into a single portable snapshot. Transfer only the exported file. Leave the manifest,
+writer lock and change journal on the source machine.
 
 ```sh
-ue-shed project-index refresh <source-project> <source-cache>
-ue-shed project-index export <source-project> <snapshot-file> --cache <source-cache>
-ue-shed project-index seed <local-project> <snapshot-file> --cache <local-cache>
-ue-shed project-index refresh <local-project> <local-cache>
+ue-shed project-index refresh "$source_project" "$source_cache"
+ue-shed project-index export "$source_project" "$output_file" --cache "$source_cache" --format json
 ```
 
-Seeding verifies the snapshot and makes the exported state immediately queryable. The first
-refresh lists the local content roots even if a watcher supplied only a few changed paths. A
-watcher cannot describe differences that predate its startup. After this refresh commits, the
-local inventory can support targeted refreshes. Older manifests without a verification marker
-or a local change journal also need this one-time listing.
+### Consume a snapshot in the destination workspace
+
+The host verifies the source, selects a snapshot for the same project layout and scope, and
+finishes downloading or copying it to a local path before calling `seed`. The file checksums
+detect corruption. They cannot authenticate the publisher or identify the intended checkout.
+
+```sh
+ue-shed project-index seed "$project" "$snapshot_file" --cache "$cache" --format json
+ue-shed project-index refresh "$project" "$cache"
+```
+
+These commands cover the project's own `Content` directory.
+[TypeScript hosts](../../packages/unreal-assets/README.md#consume-a-project-index-snapshot)
+can also select the plugin-inclusive index by using `plugins: true` consistently.
+
+`seed` checks the snapshot format, checksums and index profile, then atomically installs a
+local generation. Queries can immediately see the **exported** state. Run `refresh` separately
+and use its completed summary and generation for queries about the **local** checkout. Check
+`completeness` and diagnostics before presenting a result as complete.
+
+If a snapshot is missing or rejected as corrupt or incompatible, the host can run `refresh`
+directly. An empty cache builds from local files. An existing index refreshes normally.
+Seeding refuses to replace a committed generation unless the caller explicitly requests
+`--force`.
+
+### What the first refresh can reuse
+
+The first refresh lists the local content roots even if a watcher supplied only a few changed
+paths. A watcher cannot describe differences that predate its startup. After this refresh
+commits, the local inventory can support targeted refreshes. Older manifests without a
+verification marker or a local change journal also need this one-time listing.
 
 The listing reuses successful, current-profile headers with matching relative paths, sizes and
 modification times. A timestamp difference triggers a read even if the size is unchanged. The

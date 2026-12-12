@@ -230,6 +230,13 @@ describe("AuthoringSessionService", () => {
 				"/Game/Fixture/DT_Test.DT_Test"
 			]);
 			expect(review.tables.every((table) => table.changes.length === 1)).toBe(true);
+			await Effect.runPromise(service.undo("multi"));
+			const undone = await Effect.runPromise(service.review("multi"));
+			expect(undone.tables.map((table) => table.changes.length)).toEqual([0, 1]);
+			expect(undone.commandGroups.at(-1)).toMatchObject({
+				active: false,
+				tableObjectPaths: [otherPath]
+			});
 		} finally {
 			await rm(root, { force: true, recursive: true });
 		}

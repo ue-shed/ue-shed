@@ -183,6 +183,15 @@ for (const phase of ["candidates", "scan"] as const) {
 						(yield* service.search({ query: "", pageSize: 50, findingsOnly: false }))
 							.status
 					).toBe("ready");
+					yield* Ref.set(generation, 3);
+					expect((yield* service.record(textureObjectPath)).status).toBe("not_ready");
+					expect(
+						(yield* service.investigationSave({ query: "", findingsOnly: false }))
+							.status
+					).toBe("failed");
+					expect((yield* service.previewOffline(textureObjectPath)).status).toBe(
+						"unavailable"
+					);
 				}).pipe(
 					Effect.provide(
 						WorkbenchAssetAuditsLive.pipe(
@@ -395,7 +404,16 @@ it.effect("prioritizes the selected texture and audit findings in one saved-prev
 											severity: "warning" as const
 										}
 									],
-									records: [textureRecord, warningTextureRecord]
+									records: [textureRecord, warningTextureRecord].map(
+										(record) => ({
+											...record,
+											get dimensions(): typeof record.dimensions {
+												throw new Error(
+													"Preview planning must only read compact texture facts"
+												);
+											}
+										})
+									)
 								})
 						}),
 						dialogLayer({}),

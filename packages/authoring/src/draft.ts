@@ -4,48 +4,17 @@ import {
 	AuthoringTableSnapshot as AuthoringTableSnapshotSchema,
 	ErrorGuidanceFields,
 	type AuthoringFieldValue,
-	type AuthoringOperationError,
 	type AuthoringCommand,
 	type AuthoringRow,
 	type AuthoringTableSnapshot,
-	type AuthoringTypeDescriptor,
 	type AuthoringValue,
 	type ErrorNextStep
 } from "@ue-shed/protocol";
 import { type Brand, Effect, Schema } from "effect";
+import { authoringValueCompatibility, sameAuthoringValue, tableFields } from "./values.js";
 
+export { authoringValueCompatibility } from "./values.js";
 export type { AuthoringCommand } from "@ue-shed/protocol";
-
-export interface CommandEnvelope {
-	readonly id: string;
-	readonly groupId: string;
-	readonly authoredAt: string;
-	readonly author?: string | undefined;
-	readonly tableObjectPath: string;
-	readonly baseFingerprint: string;
-	readonly body: AuthoringCommand;
-}
-
-export interface ApplyReceipt {
-	readonly operationId: string;
-	readonly appliedAt: string;
-	readonly tableObjectPaths: readonly string[];
-	readonly status: "committed" | "rolled_back" | "rejected" | "indeterminate";
-	readonly errors?: readonly AuthoringOperationError[];
-}
-
-export interface SaveReceipt {
-	readonly requestId: string;
-	readonly savedAt: string;
-	readonly status: "complete" | "partial" | "failed";
-	readonly packages: readonly {
-		readonly objectPath: string;
-		readonly packageName: string;
-		readonly status: "saved" | "failed";
-		readonly retrySafe: boolean;
-		readonly message?: string | undefined;
-	}[];
-}
 
 const CommandEnvelopeSchema = Schema.Struct({
 	author: Schema.optional(Schema.String),
@@ -67,24 +36,20 @@ const ApplyReceiptsSchema = Schema.Array(
 	})
 );
 
-const DraftSessionV1Schema = Schema.Struct({
+const draftFields = {
 	applyReceipts: ApplyReceiptsSchema,
 	awaitingSave: Schema.Array(Schema.String),
 	base: Schema.Record(Schema.String, AuthoringTableSnapshotSchema),
 	commands: Schema.Array(CommandEnvelopeSchema),
 	fingerprints: Schema.Record(Schema.String, Schema.String),
 	id: Schema.String,
-	undoPointer: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-	version: Schema.Literal(1)
-});
+	undoPointer: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
+};
+
+const DraftSessionV1Schema = Schema.Struct({ ...draftFields, version: Schema.Literal(1) });
 
 export const DraftSessionSchema = Schema.Struct({
-	applyReceipts: ApplyReceiptsSchema,
-	awaitingSave: Schema.Array(Schema.String),
-	base: Schema.Record(Schema.String, AuthoringTableSnapshotSchema),
-	commands: Schema.Array(CommandEnvelopeSchema),
-	fingerprints: Schema.Record(Schema.String, Schema.String),
-	id: Schema.String,
+	...draftFields,
 	saveReceipts: Schema.Array(
 		Schema.Struct({
 			packages: Schema.Array(
@@ -101,10 +66,12 @@ export const DraftSessionSchema = Schema.Struct({
 			status: Schema.Literals(["complete", "partial", "failed"])
 		})
 	),
-	undoPointer: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 	version: Schema.Literal(2)
 });
 export type DraftSession = Schema.Schema.Type<typeof DraftSessionSchema>;
+export type CommandEnvelope = DraftSession["commands"][number];
+export type ApplyReceipt = DraftSession["applyReceipts"][number];
+export type SaveReceipt = DraftSession["saveReceipts"][number];
 
 const decodePersistedDraftSession = Schema.decodeUnknownEffect(
 	Schema.Union([DraftSessionV1Schema, DraftSessionSchema])
@@ -188,24 +155,29 @@ function fail(command: CommandEnvelope, message: string): never {
 	});
 }
 
-function replaceField(
-	fields: readonly AuthoringFieldValue[],
-	fieldName: string,
-	value: AuthoringValue,
-	command: CommandEnvelope
-): readonly AuthoringFieldValue[] {
-	const index = fields.findIndex((field) => field.name === fieldName);
-	if (index === -1) {
-		return fail(command, `Field ${fieldName} does not exist`);
+/** Positions survive cell edits and renames. Discard the lookup when the row order changes. */
+function rowPositions(rows: readonly AuthoringRow[], commandCount: number) {
+	if (commandCount === 1) return (id: string) => rows.findIndex((row) => row.id === id);
+	const positions = new Map<string, number>();
+	for (const [index, row] of rows.entries()) {
+		if (!positions.has(row.id)) positions.set(row.id, index);
 	}
-	return fields.map((field, current) => (current === index ? { ...field, value } : field));
+	return (id: string) => positions.get(id) ?? -1;
+}
+
+function isRowPermutation(rows: readonly AuthoringRow[], order: readonly string[]): boolean {
+	if (order.length !== rows.length) return false;
+	const remaining = new Set(rows.map((row) => row.id));
+	return order.every((id) => remaining.delete(id));
 }
 
 export function foldTable(
 	base: AuthoringTableSnapshot,
 	commands: readonly CommandEnvelope[]
 ): AuthoringTableSnapshot {
+	if (commands.length === 0) return base;
 	let rows = [...base.table.rows];
+	let position: ReturnType<typeof rowPositions> | undefined;
 	for (const command of commands) {
 		if (command.tableObjectPath !== base.table.objectPath) {
 			continue;
@@ -213,11 +185,13 @@ export function foldTable(
 		const body = command.body;
 		switch (body.kind) {
 			case "set_cell": {
-				const index = rows.findIndex((row) => row.id === body.rowId);
-				if (index === -1) fail(command, `Row ${body.rowId} does not exist`);
-				const row = rows[index]!;
-				const current = row.fields.find((field) => field.name === body.fieldName);
-				if (!current || JSON.stringify(current.value) !== JSON.stringify(body.oldValue)) {
+				position ??= rowPositions(rows, commands.length);
+				const index = position(body.rowId);
+				const row = rows[index];
+				if (!row) fail(command, `Row ${body.rowId} does not exist`);
+				const fieldIndex = row.fields.findIndex((field) => field.name === body.fieldName);
+				const current = row.fields[fieldIndex];
+				if (!current || !sameAuthoringValue(current.value, body.oldValue)) {
 					fail(
 						command,
 						`Field ${body.fieldName} no longer matches its recorded old value`
@@ -225,7 +199,7 @@ export function foldTable(
 				}
 				rows[index] = {
 					...row,
-					fields: replaceField(row.fields, body.fieldName, body.newValue, command)
+					fields: row.fields.with(fieldIndex, { ...current, value: body.newValue })
 				};
 				break;
 			}
@@ -236,6 +210,7 @@ export function foldTable(
 				if (body.atIndex < 0 || body.atIndex > rows.length)
 					fail(command, "Add index is invalid");
 				rows.splice(body.atIndex, 0, body.row);
+				position = undefined;
 				break;
 			}
 			case "remove_row": {
@@ -244,35 +219,43 @@ export function foldTable(
 				if (index !== body.atIndex)
 					fail(command, `Row ${body.row.id} moved before removal`);
 				rows.splice(index, 1);
+				position = undefined;
 				break;
 			}
 			case "rename_row": {
-				const index = rows.findIndex((row) => row.id === body.rowId);
-				if (index === -1) fail(command, `Row ${body.rowId} does not exist`);
-				if (rows[index]!.name !== body.oldName) {
+				position ??= rowPositions(rows, commands.length);
+				const index = position(body.rowId);
+				const row = rows[index];
+				if (!row) fail(command, `Row ${body.rowId} does not exist`);
+				if (row.name !== body.oldName) {
 					fail(command, `Row ${body.rowId} no longer has its recorded old name`);
 				}
 				if (rows.some((row) => row.name === body.newName)) {
 					fail(command, `Row ${body.newName} already exists`);
 				}
-				rows[index] = { ...rows[index]!, name: body.newName };
+				rows[index] = { ...row, name: body.newName };
 				break;
 			}
 			case "reorder_rows": {
-				if (JSON.stringify(rows.map((row) => row.id)) !== JSON.stringify(body.oldOrder)) {
+				if (
+					rows.length !== body.oldOrder.length ||
+					rows.some((row, index) => row.id !== body.oldOrder[index])
+				) {
 					fail(command, "Rows no longer match the recorded old order");
 				}
-				const current = rows.map((row) => row.id).toSorted();
-				const requested = [...body.newOrder].toSorted();
-				if (JSON.stringify(current) !== JSON.stringify(requested)) {
+				if (!isRowPermutation(rows, body.newOrder)) {
 					fail(command, "Reorder must be a permutation of current row identities");
 				}
 				const byId = new Map(rows.map((row) => [row.id, row]));
-				rows = body.newOrder.map((id) => byId.get(id)!);
+				rows = body.newOrder.map(
+					(id) => byId.get(id) ?? fail(command, `Row ${id} does not exist`)
+				);
+				position = undefined;
 				break;
 			}
 		}
 	}
+	// Narrow the snapshot version so each table keeps its corresponding contract and schema.
 	if ("producer" in base) {
 		return { ...base, table: { ...base.table, rows } };
 	}
@@ -316,7 +299,12 @@ export function redo(session: DraftSession): DraftSession {
 export function workingTable(session: DraftSession, objectPath: string): AuthoringTableSnapshot {
 	const base = session.base[objectPath];
 	if (!base) throw new Error(`Session has no base snapshot for ${objectPath}`);
-	return foldTable(base, session.commands.slice(0, session.undoPointer));
+	return foldTable(
+		base,
+		session.undoPointer === session.commands.length
+			? session.commands
+			: session.commands.slice(0, session.undoPointer)
+	);
 }
 
 export function createDraftSession(
@@ -343,17 +331,13 @@ export function createDraftSession(
 	};
 }
 
-export function buildSetCellCommand(args: {
-	readonly session: DraftSession;
-	readonly tableObjectPath: string;
-	readonly rowName: string;
-	readonly fieldName: string;
-	readonly value: AuthoringValue;
-	readonly commandId: string;
-	readonly groupId: string;
-	readonly authoredAt: string;
-	readonly author?: string;
-}): CommandEnvelope {
+export function buildSetCellCommand(
+	args: RowCommandMetadata & {
+		readonly rowName: string;
+		readonly fieldName: string;
+		readonly value: AuthoringValue;
+	}
+): CommandEnvelope {
 	const table = workingTable(args.session, args.tableObjectPath);
 	const row = table.table.rows.find((candidate) => candidate.name === args.rowName);
 	if (!row) {
@@ -371,59 +355,48 @@ export function buildSetCellCommand(args: {
 			"Refresh the session and choose a field declared by the table schema."
 		);
 	}
-	validateCellEdit(table, field, args.value);
-	return {
-		authoredAt: args.authoredAt,
-		baseFingerprint: baseFingerprint(args.session, args.tableObjectPath),
-		body: {
-			fieldName: args.fieldName,
-			kind: "set_cell",
-			newValue: args.value,
-			oldValue: field.value,
-			rowId: row.id
-		},
-		groupId: args.groupId,
-		id: args.commandId,
-		tableObjectPath: args.tableObjectPath,
-		...(args.author === undefined ? undefined : { author: args.author })
-	};
+	validateCellEdit(tableFields(table), field, args.value);
+	return rowEnvelope(args, {
+		fieldName: args.fieldName,
+		kind: "set_cell",
+		newValue: args.value,
+		oldValue: field.value,
+		rowId: row.id
+	});
 }
 
-export function buildSetCellCommandGroup(args: {
-	readonly session: DraftSession;
-	readonly tableObjectPath: string;
-	readonly edits: readonly {
-		readonly rowId: string;
-		readonly fieldName: string;
-		readonly value: AuthoringValue;
-	}[];
-	readonly commandIds: readonly string[];
-	readonly groupId: string;
-	readonly authoredAt: string;
-	readonly author?: string;
-}): readonly CommandEnvelope[] {
-	if (args.edits.length !== args.commandIds.length) {
-		throw new DraftBuildError({
-			message: "Every cell edit requires one command identity",
-			recovery: "Pass exactly one command identity for each cell edit.",
-			retrySafe: false,
-			nextStep: "fix_input"
-		});
+function missingCommandId(): never {
+	throw new DraftBuildError({
+		message: "Every cell edit requires one command identity",
+		recovery: "Pass exactly one command identity for each cell edit.",
+		retrySafe: false,
+		nextStep: "fix_input"
+	});
+}
+
+export function buildSetCellCommandGroup(
+	args: Omit<RowCommandMetadata, "commandId"> & {
+		readonly edits: readonly {
+			readonly rowId: string;
+			readonly fieldName: string;
+			readonly value: AuthoringValue;
+		}[];
+		readonly commandIds: readonly string[];
 	}
-	let staged = args.session;
-	const commands: CommandEnvelope[] = [];
-	for (const [index, edit] of args.edits.entries()) {
-		const commandId = args.commandIds[index];
-		if (commandId === undefined) {
-			throw new DraftBuildError({
-				message: "Every cell edit requires one command identity",
-				recovery: "Pass exactly one command identity for each cell edit.",
-				retrySafe: false,
-				nextStep: "fix_input"
-			});
-		}
-		const table = workingTable(staged, args.tableObjectPath);
-		const row = table.table.rows.find((candidate) => candidate.id === edit.rowId);
+): readonly CommandEnvelope[] {
+	const { edits, commandIds, ...metadata } = args;
+	if (edits.length !== commandIds.length) missingCommandId();
+	if (edits.length === 0) return [];
+
+	// A cell gesture cannot change row identity or field layout. Replay history once and
+	// remember only the values needed if the gesture visits a cell again.
+	const table = workingTable(metadata.session, metadata.tableObjectPath);
+	const schema = tableFields(table);
+	const position = rowPositions(table.table.rows, edits.length);
+	const staged = new Map<AuthoringRow, Map<string, AuthoringValue>>();
+	return edits.map((edit, index) => {
+		const commandId = commandIds[index] ?? missingCommandId();
+		const row = table.table.rows[position(edit.rowId)];
 		if (!row) {
 			return rowIntentError(
 				"row_not_found",
@@ -439,26 +412,22 @@ export function buildSetCellCommandGroup(args: {
 				"Refresh the session and retry the complete gesture against declared fields."
 			);
 		}
-		validateCellEdit(table, field, edit.value);
-		const command: CommandEnvelope = {
-			authoredAt: args.authoredAt,
-			baseFingerprint: baseFingerprint(args.session, args.tableObjectPath),
-			body: {
+		const values = staged.get(row) ?? new Map<string, AuthoringValue>();
+		const oldValue = values.get(field.name) ?? field.value;
+		validateCellEdit(schema, { name: field.name, value: oldValue }, edit.value);
+		values.set(field.name, edit.value);
+		staged.set(row, values);
+		return rowEnvelope(
+			{ ...metadata, commandId },
+			{
 				fieldName: edit.fieldName,
 				kind: "set_cell",
 				newValue: edit.value,
-				oldValue: field.value,
+				oldValue,
 				rowId: edit.rowId
-			},
-			groupId: args.groupId,
-			id: commandId,
-			tableObjectPath: args.tableObjectPath,
-			...(args.author === undefined ? undefined : { author: args.author })
-		};
-		commands.push(command);
-		staged = appendCommandGroup(staged, [command]);
-	}
-	return commands;
+			}
+		);
+	});
 }
 
 interface RowCommandMetadata {
@@ -492,97 +461,12 @@ function baseFingerprint(session: DraftSession, tableObjectPath: string): string
 	return fingerprint;
 }
 
-export function authoringValueCompatibility(
-	value: AuthoringValue,
-	type: AuthoringTypeDescriptor,
-	path: string
-): string | undefined {
-	switch (type.kind) {
-		case "scalar":
-			if (value.kind !== type.valueKind) return `${path} requires ${type.valueKind}`;
-			if (value.kind === "int" && !/^-?\d+$/.test(value.value)) {
-				return `${path} requires an exact signed integer`;
-			}
-			if (value.kind === "uint" && !/^\d+$/.test(value.value)) {
-				return `${path} requires an exact unsigned integer`;
-			}
-			if (
-				value.kind === "guid" &&
-				!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.value)
-			) {
-				return `${path} requires a canonical GUID`;
-			}
-			return undefined;
-		case "enum":
-			if (value.kind !== "enum") return `${path} requires an enum value`;
-			return type.options.some((option) => option.name === value.value)
-				? undefined
-				: `${path} is not one of the declared enum options`;
-		case "reference":
-			return value.kind === type.valueKind ? undefined : `${path} requires ${type.valueKind}`;
-		case "vector":
-			return value.kind === "vector" ? undefined : `${path} requires a vector`;
-		case "array":
-		case "set": {
-			if (value.kind !== type.kind) return `${path} requires ${type.kind}`;
-			for (const [index, item] of value.values.entries()) {
-				const mismatch = authoringValueCompatibility(
-					item,
-					type.element,
-					`${path}[${index}]`
-				);
-				if (mismatch !== undefined) return mismatch;
-			}
-			return undefined;
-		}
-		case "map": {
-			if (value.kind !== "map") return `${path} requires a map`;
-			for (const [index, entry] of value.entries.entries()) {
-				const keyMismatch = authoringValueCompatibility(
-					entry.key,
-					type.key,
-					`${path}.key[${index}]`
-				);
-				if (keyMismatch !== undefined) return keyMismatch;
-				const entryMismatch = authoringValueCompatibility(
-					entry.value,
-					type.value,
-					`${path}.value[${index}]`
-				);
-				if (entryMismatch !== undefined) return entryMismatch;
-			}
-			return undefined;
-		}
-		case "struct": {
-			if (value.kind !== "struct") return `${path} requires a struct`;
-			for (const descriptor of type.fields) {
-				const field = value.fields.find((candidate) => candidate.name === descriptor.name);
-				if (!field) {
-					if (descriptor.presence === "required") {
-						return `${path}.${descriptor.name} is required`;
-					}
-					continue;
-				}
-				const mismatch = authoringValueCompatibility(
-					field.value,
-					descriptor.type,
-					`${path}.${descriptor.name}`
-				);
-				if (mismatch !== undefined) return mismatch;
-			}
-			return undefined;
-		}
-		case "unsupported":
-			return `${path} uses unsupported type ${type.typeName}`;
-	}
-}
-
 function validateCellEdit(
-	table: AuthoringTableSnapshot,
-	field: AuthoringFieldValue,
+	schema: ReturnType<typeof tableFields>,
+	field: Pick<AuthoringFieldValue, "name" | "value">,
 	value: AuthoringValue
 ): void {
-	if (!("schema" in table.table) || table.table.schema.status !== "available") {
+	if (!schema) {
 		if (field.value.kind === "unsupported") {
 			return rowIntentError(
 				"unsupported_edit",
@@ -599,7 +483,7 @@ function validateCellEdit(
 		}
 		return;
 	}
-	const descriptor = table.table.schema.fields.find((candidate) => candidate.name === field.name);
+	const descriptor = schema.byName.get(field.name);
 	if (!descriptor) {
 		return rowIntentError(
 			"missing_field",
@@ -781,11 +665,7 @@ export function buildReorderRowsCommand(
 	const table = workingTable(args.session, args.tableObjectPath);
 	const oldOrder = table.table.rows.map((row) => row.id);
 	const requested = [...args.rowIds];
-	if (
-		requested.length !== oldOrder.length ||
-		new Set(requested).size !== requested.length ||
-		requested.some((rowId) => !oldOrder.includes(rowId))
-	) {
+	if (!isRowPermutation(table.table.rows, requested)) {
 		return rowIntentError(
 			"invalid_row_order",
 			"Reorder must name every current row identity exactly once",

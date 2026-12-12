@@ -50,7 +50,7 @@ export function textureInvestigationPreset(
 	model: TextureAuditQuery,
 	query: TextureInvestigationQuery
 ): Effect.Effect<TextureInvestigationPreset, InvestigationError> {
-	const rules = model.export(query).ruleSet;
+	const rules = model.ruleSet;
 	return rules === undefined
 		? Effect.fail(
 				new InvestigationError({

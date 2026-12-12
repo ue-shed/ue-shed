@@ -107,7 +107,9 @@ pub(crate) struct CatalogWriteCounts {
     pub(crate) staged_evidence_rows: u64,
     pub(crate) committed_evidence_rows: u64,
     pub(crate) removed_evidence_rows: u64,
-    pub(crate) evidence_write_duration: Duration,
+    /// Time staging rows during the header phase, separate from snapshot publication.
+    pub(crate) staging_duration: Duration,
+    pub(crate) snapshot_write_duration: Duration,
     /// Bytes of the snapshot file the commit wrote (none for a reused generation).
     pub(crate) written_bytes: u64,
     /// Whether the commit wrote a delta rather than a base.
@@ -5602,7 +5604,7 @@ impl Catalog for BinaryCatalog {
         staging.stage_record(committed, &entry.signature, meta)?;
         drop(cached);
         self.writes.staged_evidence_rows += 1;
-        self.writes.evidence_write_duration += started.elapsed();
+        self.writes.staging_duration += started.elapsed();
         Ok(())
     }
     fn evidence_preparer(&mut self, token: &StagingToken) -> Result<BinaryPreparer, CatalogError> {
@@ -5658,7 +5660,7 @@ impl Catalog for BinaryCatalog {
         staging.stage_record(committed, signature, meta)?;
         drop(cached);
         self.writes.staged_evidence_rows += 1;
-        self.writes.evidence_write_duration += started.elapsed();
+        self.writes.staging_duration += started.elapsed();
         Ok(())
     }
     fn release_prepared(
@@ -5778,7 +5780,7 @@ impl Catalog for BinaryCatalog {
                 self.writes.removed_evidence_rows = summary.removed_packages;
                 self.writes.written_bytes = written.header.file_len()?;
                 self.writes.delta = mode == WriteMode::Delta;
-                self.writes.evidence_write_duration += started.elapsed();
+                self.writes.snapshot_write_duration = started.elapsed();
                 let previous = self.manifest.as_ref();
                 let (physical, delta) = match (mode, previous) {
                     (WriteMode::Delta, Some(current)) => {

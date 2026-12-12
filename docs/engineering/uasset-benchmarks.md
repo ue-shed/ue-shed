@@ -64,18 +64,20 @@ pnpm benchmark:project-index -- --project <unreal-project-root> --output test-re
 ```
 
 This records `project_index.cold_build` and `project_index.warm_noop` without embedding the supplied
-project path or asset identities in the evidence. Cold builds the SQLite Catalog, executes the same
+project path or asset identities in the evidence. Cold builds the binary Catalog, executes the same
 bounded map/class/prefix/suffix/name workload used by Workbench domains, folds candidate headers,
-and performs targeted Enhanced Input decode. Warm reuses the Catalog and rewrites zero evidence,
-but still enumerates and stats Content to prove the Generation is current. Filesystem caches are not
-dropped, so "cold" means an absent application Catalog rather than an artificial cold disk.
+and performs targeted Enhanced Input decode. Warm reuses the Catalog and rewrites zero evidence.
+It checks for changes through the filesystem journal when available and falls back to a walk.
+Cold starts with an empty application Catalog. The operating system may still have files cached.
 
 Evidence schema v4 separates enumeration, comparison, header processing, direct Catalog evidence
 writes, commit/index publication, bounded queries, TypeScript folding, and targeted decode.
-`headerProcessingExcludingEvidenceWritesMs` subtracts measured Catalog-write time from the
-coordinator's header phase; it is an attribution aid, not a claim that all remaining time is parser
-CPU. Use the storage split and commit timing together before deciding whether another Catalog
-adapter deserves a controlled comparison.
+`headerProcessingExcludingEvidenceWritesMs` subtracts only the time spent staging rows
+(`staging_ms`) from the coordinator's header phase. The remainder includes filesystem access,
+parsing, scheduling and waits. `evidenceWriteMs` includes both staging and snapshot writes during
+commit, so it overlaps two phases. When comparing an older worker that omits `staging_ms`, the
+benchmark retains its previous estimate by subtracting all evidence writes. That estimate can
+understate header time by the cost of writing the snapshot.
 
 The command builds `@ue-shed/unreal-assets` and the locked release `uasset-io` reader before
 measurement, then records `readerBuild: "performed"`; setup time is excluded from every sample. Use

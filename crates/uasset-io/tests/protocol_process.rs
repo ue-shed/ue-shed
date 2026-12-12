@@ -1328,6 +1328,13 @@ fn project_index_refresh_emits_bounded_summary_without_inventory() {
     assert!(events.iter().any(|event| {
         event.get("kind") == Some(&serde_json::json!("diagnostic"))
             && event.get("code") == Some(&serde_json::json!("project_index_metrics"))
+            && event["message"].as_str().is_some_and(|message| {
+                message.split_whitespace().any(|field| {
+                    field
+                        .strip_prefix("staging_ms=")
+                        .is_some_and(|ms| ms.parse::<u64>().is_ok())
+                })
+            })
     }));
     assert_eq!(events.last().unwrap()["kind"], "completed");
 

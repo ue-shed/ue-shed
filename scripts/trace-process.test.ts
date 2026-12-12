@@ -5,12 +5,22 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
+import { readSpans, tracePreloadOption } from "./gate-runner.ts";
 import { cargoAttributes } from "./process-trace.ts";
-import { readSpans } from "./time-gate.ts";
 import { describeSubprocess, parentedEnvironment } from "./trace-process.ts";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
-const preload = pathToFileURL(join(repositoryRoot, "scripts", "trace-process.ts")).href;
+
+void test("the gate preload keeps tsx startup silent", () => {
+	const result = spawnSync(process.execPath, ["--import", "tsx", "scripts/gate-trace.ts"], {
+		cwd: repositoryRoot,
+		env: { ...process.env, NODE_OPTIONS: tracePreloadOption },
+		encoding: "utf8",
+		windowsHide: true
+	});
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stderr, "");
+});
 
 void test("subprocess names look through cmd shims and skip Node, pnpm and build services", () => {
 	assert.deepEqual(describeSubprocess("git", ["worktree", "add", "x"]), {
@@ -104,7 +114,7 @@ void test("traced Node processes record spans for their non-Node subprocesses ex
 			cwd: repositoryRoot,
 			env: {
 				...process.env,
-				NODE_OPTIONS: `--import=${preload}`,
+				NODE_OPTIONS: tracePreloadOption,
 				TRACEPARENT: "",
 				UE_SHED_TRACE_FILE: spansFile
 			},
@@ -159,7 +169,7 @@ void test("explicit spans from another copy of the tracing modules still suppres
 			cwd: repositoryRoot,
 			env: {
 				...process.env,
-				NODE_OPTIONS: `--import=${preload}`,
+				NODE_OPTIONS: tracePreloadOption,
 				TRACEPARENT: "",
 				UE_SHED_TRACE_FILE: spansFile
 			},
@@ -210,7 +220,7 @@ void test("children join the innermost active span even through an environment c
 			cwd: repositoryRoot,
 			env: {
 				...process.env,
-				NODE_OPTIONS: `--import=${preload}`,
+				NODE_OPTIONS: tracePreloadOption,
 				TRACEPARENT: "",
 				UE_SHED_TRACE_FILE: spansFile
 			},
@@ -253,7 +263,7 @@ void test("an async child belongs to the span active when it was launched", () =
 			cwd: repositoryRoot,
 			env: {
 				...process.env,
-				NODE_OPTIONS: `--import=${preload}`,
+				NODE_OPTIONS: tracePreloadOption,
 				TRACEPARENT: "",
 				UE_SHED_TRACE_FILE: spansFile
 			},

@@ -187,77 +187,99 @@ function classifyOrdered(options: {
 			};
 }
 
-function priorityIn(set: CoActivationSet, contextPath: string): number | null | undefined {
-	const identity = contextIdentity(contextPath);
-	const member = set.contexts.find(
-		(candidate) => contextIdentity(candidate.context) === identity
-	);
-	return member === undefined ? undefined : member.priority;
+/** Index by set position so repeated IDs remain distinct and results follow source order. */
+function indexMemberships(sets: readonly CoActivationSet[]) {
+	const byContext = new Map<string, Map<number, number | null>>();
+	for (const [index, set] of sets.entries()) {
+		for (const member of set.contexts) {
+			const identity = contextIdentity(member.context);
+			const priorities = byContext.get(identity) ?? new Map<number, number | null>();
+			// First occurrence wins, including an explicitly unknown priority.
+			if (!priorities.has(index)) priorities.set(index, member.priority);
+			byContext.set(identity, priorities);
+		}
+	}
+	return (claim: AtlasClaim) => ({
+		claim,
+		priorities: byContext.get(contextIdentity(claim.contextPath))
+	});
 }
 
-function classifyPair(
+function classifySharedKey(
+	pair: Pick<InputConflict, "key" | "claims" | "priorities"> & { readonly setId: string },
+	actions: ReadonlyMap<string, InputActionRecord>
+): InputConflict {
+	const [left, right] = pair.claims;
+	const [leftPriority, rightPriority] = pair.priorities;
+	if (leftPriority !== null && rightPriority !== null && leftPriority !== rightPriority) {
+		const leftHigher = leftPriority > rightPriority;
+		return classifyOrdered({
+			key: pair.key,
+			setId: pair.setId,
+			higher: leftHigher ? left : right,
+			lower: leftHigher ? right : left,
+			priorities: leftHigher ? [leftPriority, rightPriority] : [rightPriority, leftPriority],
+			actions
+		});
+	}
+	const qualified = qualification(left, right, actions);
+	return {
+		key: pair.key,
+		classification: qualified === undefined ? "ambiguous_priority" : "qualified",
+		setId: pair.setId,
+		claims: pair.claims,
+		priorities: pair.priorities,
+		reason:
+			qualified ??
+			(leftPriority === null || rightPriority === null
+				? "The set does not state a priority for both contexts."
+				: "Both contexts share one priority.")
+	};
+}
+
+function conflictsForKey(
 	key: string,
-	left: AtlasClaim,
-	right: AtlasClaim,
+	claims: readonly AtlasClaim[],
 	sets: readonly CoActivationSet[],
+	membership: ReturnType<typeof indexMemberships>,
 	actions: ReadonlyMap<string, InputActionRecord>
 ): InputConflict[] {
-	const shared = sets.flatMap((set) => {
-		const leftPriority = priorityIn(set, left.contextPath);
-		const rightPriority = priorityIn(set, right.contextPath);
-		return leftPriority === undefined || rightPriority === undefined
-			? []
-			: [{ set, leftPriority, rightPriority }];
-	});
-	if (shared.length === 0) {
-		return [
-			{
-				key,
-				classification: "cross_context",
-				setId: null,
-				claims: [left, right],
-				priorities: [null, null],
-				reason: "No co-activation set holds both contexts."
+	const conflicts: InputConflict[] = [];
+	const indexed = claims.map(membership);
+	for (const [i, left] of indexed.entries()) {
+		for (let j = i + 1; j < indexed.length; j++) {
+			const right = indexed[j]!;
+			if (left.claim.contextPath === right.claim.contextPath) continue;
+			let shared = false;
+			for (const [index, leftPriority] of left.priorities ?? []) {
+				const rightPriority = right.priorities?.get(index);
+				if (rightPriority === undefined) continue;
+				shared = true;
+				conflicts.push(
+					classifySharedKey(
+						{
+							key,
+							setId: sets[index]!.id,
+							claims: [left.claim, right.claim],
+							priorities: [leftPriority, rightPriority]
+						},
+						actions
+					)
+				);
 			}
-		];
+			if (!shared) {
+				conflicts.push({
+					key,
+					classification: "cross_context",
+					setId: null,
+					claims: [left.claim, right.claim],
+					priorities: [null, null],
+					reason: "No co-activation set holds both contexts."
+				});
+			}
+		}
 	}
-	return shared.map(({ set, leftPriority, rightPriority }): InputConflict => {
-		if (leftPriority !== null && rightPriority !== null && leftPriority !== rightPriority) {
-			const leftHigher = leftPriority > rightPriority;
-			return classifyOrdered({
-				key,
-				setId: set.id,
-				higher: leftHigher ? left : right,
-				lower: leftHigher ? right : left,
-				priorities: leftHigher
-					? [leftPriority, rightPriority]
-					: [rightPriority, leftPriority],
-				actions
-			});
-		}
-		const qualified = qualification(left, right, actions);
-		if (qualified !== undefined) {
-			return {
-				key,
-				classification: "qualified",
-				setId: set.id,
-				claims: [left, right],
-				priorities: [leftPriority, rightPriority],
-				reason: qualified
-			};
-		}
-		return {
-			key,
-			classification: "ambiguous_priority",
-			setId: set.id,
-			claims: [left, right],
-			priorities: [leftPriority, rightPriority],
-			reason:
-				leftPriority === null || rightPriority === null
-					? "The set does not state a priority for both contexts."
-					: "Both contexts share one priority."
-		};
-	});
+	return conflicts;
 }
 
 /**
@@ -270,24 +292,22 @@ export function classifyInputConflicts(
 	options?: { readonly contexts?: readonly string[] }
 ): InputConflictAnalysis {
 	const atlas = buildInputAtlas(report, options);
-	const actions = new Map(report.actions.map((action) => [String(action.objectPath), action]));
 	const classified = sets.length > 0;
+	const index =
+		classified && atlas.contestedKeys.length > 0
+			? {
+					membership: indexMemberships(sets),
+					actions: new Map(
+						report.actions.map((action) => [String(action.objectPath), action])
+					)
+				}
+			: undefined;
 	const keys = atlas.keys
 		.filter((entry) => entry.contested)
 		.map((entry): InputConflictKey => {
-			const conflicts: InputConflict[] = [];
-			if (classified) {
-				for (let left = 0; left < entry.claims.length; left += 1) {
-					for (let right = left + 1; right < entry.claims.length; right += 1) {
-						const leftClaim = entry.claims[left]!;
-						const rightClaim = entry.claims[right]!;
-						if (leftClaim.contextPath === rightClaim.contextPath) continue;
-						conflicts.push(
-							...classifyPair(entry.key, leftClaim, rightClaim, sets, actions)
-						);
-					}
-				}
-			}
+			const conflicts = index
+				? conflictsForKey(entry.key, entry.claims, sets, index.membership, index.actions)
+				: [];
 			const classes = INPUT_CONFLICT_CLASSES.filter((name) =>
 				conflicts.some((conflict) => conflict.classification === name)
 			);

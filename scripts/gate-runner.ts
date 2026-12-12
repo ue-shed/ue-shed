@@ -16,7 +16,6 @@ import {
 } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { formatTraceparent, nowUs, startSpan, type Span, type SpanRecord } from "./gate-trace.ts";
 import {
 	isJsonNumber,
@@ -29,6 +28,7 @@ import {
 import { cargoAttributes } from "./process-trace.ts";
 
 const repositoryRoot = resolve(import.meta.dirname, "..");
+export const tracePreloadOption = `--import=${new URL("./trace-preload.mjs", import.meta.url).href}`;
 
 export interface Step {
 	readonly name: string;
@@ -269,7 +269,6 @@ export function startGateSession({
 	const spansFile = join(outputDirectory, "spans.jsonl");
 	delete process.env.TRACEPARENT;
 	process.env.UE_SHED_TRACE_FILE = spansFile;
-	const preload = `--import=${pathToFileURL(join(repositoryRoot, "scripts", "trace-process.ts")).href}`;
 	const commit = spawnSync("git", ["rev-parse", "--short", "HEAD"], {
 		cwd: repositoryRoot,
 		encoding: "utf8"
@@ -291,7 +290,7 @@ export function startGateSession({
 			return {
 				...base,
 				UE_SHED_TRACE_FILE: spansFile,
-				NODE_OPTIONS: [base.NODE_OPTIONS, preload].filter(Boolean).join(" "),
+				NODE_OPTIONS: [base.NODE_OPTIONS, tracePreloadOption].filter(Boolean).join(" "),
 				PATH: [join(cwd, "node_modules", ".bin"), base.PATH ?? ""].join(delimiter)
 			};
 		},

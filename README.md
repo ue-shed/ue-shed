@@ -85,6 +85,11 @@ Workbench. Queries never rescan the project: run `refresh` explicitly, then use 
 committed Generation through the CLI's status-bound page request. A stale cursor or Generation is a
 typed failure; `rebuild` is the recovery operation for an incompatible or damaged Catalog.
 
+If your host already distributes a Project Index, it can [seed a local cache from a portable
+snapshot](docs/engineering/binary-project-index.md#reusing-a-snapshot-in-another-workspace).
+The host supplies a local `.catalog` file to `seed`, then runs `refresh` against the checkout.
+Projects without a snapshot can start with `refresh` as usual.
+
 To add a maintained Data Authoring interface to a Solid/Vite host, follow the
 [adoption guide](extensions/data-authoring/ADOPTING.md) and its
 [machine-readable manifest](extensions/data-authoring/adoption.manifest.json). To build a trusted

@@ -17,6 +17,7 @@ import {
 import { AssetReader, isHeaderScanEntry, type AssetReaderError } from "@ue-shed/unreal-assets";
 import { blueprintReferences } from "@ue-shed/unreal-assets/saved-review";
 import { type Brand, Context, Effect, Layer, Schema } from "effect";
+import { reportBlueprintActions } from "./blueprint-uses.js";
 import {
 	coActivationFromDefaultContexts,
 	CoActivationDocument,
@@ -37,9 +38,7 @@ import {
 import type { EnhancedInputReport } from "./schema.js";
 import {
 	blueprintCoverageComplete,
-	blueprintInputActionUses,
 	blueprintInputCandidatePaths,
-	inputActionPackageNames,
 	type BlueprintInputActionUse,
 	type BlueprintPartialRead,
 	type BlueprintUseCoverage
@@ -275,8 +274,8 @@ export interface BlueprintUseScan {
 export const scanBlueprintInputActionUses = Effect.fn("EnhancedInput.scanBlueprintInputActionUses")(
 	function* (report: EnhancedInputReport, options: BlueprintUseScanOptions) {
 		const reader = yield* AssetReader;
-		const actions = new Set(report.actions.map((action) => String(action.objectPath)));
-		const names = inputActionPackageNames(report);
+		const actions = reportBlueprintActions(report);
+		const names = actions.packageNames();
 		if (names.length === 0) {
 			return {
 				uses: [],
@@ -333,10 +332,9 @@ export const scanBlueprintInputActionUses = Effect.fn("EnhancedInput.scanBluepri
 						return {
 							status: "read" as const,
 							partial,
-							uses: blueprintInputActionUses(
+							uses: actions.uses(
 								read.blueprint.object_path,
-								blueprintReferences(read),
-								actions
+								blueprintReferences(read)
 							)
 						};
 					}),

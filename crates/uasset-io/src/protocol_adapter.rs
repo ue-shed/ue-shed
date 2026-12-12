@@ -1331,7 +1331,7 @@ fn emit_project_index_telemetry(
             json!({
                 "code": "project_index_metrics",
                 "message": format!(
-					"rebuild={} generation={} packages={} maps={} changed={} removed={} staged_rows={} committed_rows={} removed_rows={} evidence_write_ms={} storage_bytes={} duration_ms={} enumerating_ms={} comparing_ms={} reading_headers_ms={} committing_ms={} written_bytes={} delta={} targeted={} walked_because={} journal={}",
+                    "rebuild={} generation={} packages={} maps={} changed={} removed={} staged_rows={} committed_rows={} removed_rows={} evidence_write_ms={} storage_bytes={} duration_ms={} enumerating_ms={} comparing_ms={} reading_headers_ms={} committing_ms={} written_bytes={} delta={} targeted={} walked_because={} journal={} staging_ms={}",
                     output.rebuild,
                     output.summary.generation,
                     output.summary.package_count,
@@ -1340,8 +1340,8 @@ fn emit_project_index_telemetry(
                     output.summary.removed_packages,
                     output.write_counts.staged_evidence_rows,
                     output.write_counts.committed_evidence_rows,
-					output.write_counts.removed_evidence_rows,
-					output.write_counts.evidence_write_ms,
+                    output.write_counts.removed_evidence_rows,
+                    output.write_counts.evidence_write_ms,
                     output.storage_bytes,
                     output.duration_ms,
                     output.phase_timings.enumerating_ms,
@@ -1352,7 +1352,8 @@ fn emit_project_index_telemetry(
                     u8::from(output.write_counts.delta),
                     u8::from(output.targeted),
                     output.walked_because.unwrap_or("none"),
-                    u8::from(output.journal)
+                    u8::from(output.journal),
+                    output.write_counts.staging_ms
                 ),
                 "severity": "info"
             }),

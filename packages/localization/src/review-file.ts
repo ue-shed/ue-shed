@@ -1,5 +1,5 @@
 import { type Brand, Result, Schema } from "effect";
-import { evidenceArchiveEntries, shippedEvidenceTranslation } from "./change-set-review.js";
+import { localizationEvidenceLine } from "./change-set-review.js";
 import {
 	CultureCode,
 	LocalizationErrorGuidanceFields as ErrorGuidanceFields,
@@ -20,24 +20,12 @@ export function localizationEvidenceFingerprint(
 	culture: CultureCode,
 	identity: LocalizationIdentity
 ): string | undefined {
-	const same = (item: LocalizationIdentity) =>
-		item.namespace === identity.namespace && item.key === identity.key;
-	const source =
-		evidence.manifest.status === "read"
-			? evidence.manifest.value.entries.find(same)?.source.Text
-			: undefined;
 	const files = evidence.cultures.find((item) => item.culture === culture);
-	if (source === undefined || files === undefined) return undefined;
-	const po =
-		files.po.status === "read"
-			? files.po.value.entries.filter(
-					(entry) => entry.identity !== null && same(entry.identity)
-				)
-			: [];
-	return localizationReviewFingerprint(
-		source,
-		shippedEvidenceTranslation(evidenceArchiveEntries(files.archive, identity), po)
-	);
+	if (!files) return undefined;
+	const line = localizationEvidenceLine(evidence.manifest, files, identity);
+	return line.source === undefined
+		? undefined
+		: localizationReviewFingerprint(line.source, line.currentTranslation);
 }
 
 /** Review progress Unreal does not store. `machine_translated` records how the text was made. */

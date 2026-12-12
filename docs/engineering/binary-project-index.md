@@ -85,6 +85,12 @@ and checked whole; only what the page carries changes. Without `fields` a page i
 `MemoryCatalog` projects the same way, and the mutation sequence compares unions and projections
 with it on every page, plain and dictionary, across bases, deltas and compaction.
 
+The Catalog retains the full indexed name table for search. Header pages omit serialized names
+that either the Rust or JavaScript reader considers blank before assigning dictionary IDs or
+applying the 64-name limit per header. Requested names take priority. If more than 64 names
+match in a package, its header carries the first 64 matches in stored order. This also applies
+to existing snapshots.
+
 A page's records sit in compressed blocks spread over the records section. A page groups its
 record windows into batches of up to 64 distinct blocks (4 MiB decoded), reads each batch's
 blocks with one read per run of blocks stored back to back, and decodes them on several threads.
@@ -113,6 +119,71 @@ locking; parsing and inspection retain their existing Rust requirement.
 A warm no-op publishes generation metadata while reusing the physical snapshots with no evidence
 writes and without decoding anything beyond the inventory. New files are synced and reread against
 their stored checksums before manifest publication.
+
+## Reusing a snapshot in another workspace
+
+Sharing is optional. The handoff is **one local `.catalog` file**. The host chooses whether to
+publish snapshots, where to store them, who can access them and which revision to fetch. UE Shed
+accepts a file path and needs no storage credentials or network service.
+
+### Export from the source workspace
+
+Refresh the source first. Export writes the committed generation, combining the base and any
+delta into a single portable snapshot. Transfer only the exported file. Leave the manifest,
+writer lock and change journal on the source machine.
+
+```sh
+ue-shed project-index refresh "$source_project" "$source_cache"
+ue-shed project-index export "$source_project" "$output_file" --cache "$source_cache" --format json
+```
+
+### Consume a snapshot in the destination workspace
+
+The host verifies the source, selects a snapshot for the same project layout and scope, and
+finishes downloading or copying it to a local path before calling `seed`. The file checksums
+detect corruption. They cannot authenticate the publisher or identify the intended checkout.
+
+```sh
+ue-shed project-index seed "$project" "$snapshot_file" --cache "$cache" --format json
+ue-shed project-index refresh "$project" "$cache"
+```
+
+These commands cover the project's own `Content` directory.
+[TypeScript hosts](../../packages/unreal-assets/README.md#consume-a-project-index-snapshot)
+can also select the plugin-inclusive index by using `plugins: true` consistently.
+
+`seed` checks the snapshot format, checksums and index profile, then atomically installs a
+local generation. Queries can immediately see the **exported** state. Run `refresh` separately
+and use its completed summary and generation for queries about the **local** checkout. Check
+`completeness` and diagnostics before presenting a result as complete.
+
+If a snapshot is missing or rejected as corrupt or incompatible, the host can run `refresh`
+directly. An empty cache builds from local files. An existing index refreshes normally.
+Seeding refuses to replace a committed generation unless the caller explicitly requests
+`--force`.
+
+### What the first refresh can reuse
+
+The first refresh lists the local content roots even if a watcher supplied only a few changed
+paths. A watcher cannot describe differences that predate its startup. After this refresh
+commits, the local inventory can support targeted refreshes. Older manifests without a
+verification marker or a local change journal also need this one-time listing.
+
+The listing reuses successful, current-profile headers with matching relative paths, sizes and
+modification times. A timestamp difference triggers a read even if the size is unchanged. The
+snapshot has no source plugin mount table, so a plugin-inclusive refresh reads plugin headers
+again to resolve dependencies under the local mounts. Unchanged project Content remains reusable.
+
+For Perforce, the [client modification-time option](https://help.perforce.com/helix-core/server-apps/cmdref/2025.2/Content/CmdRef/p4_client.html)
+affects how often these signatures match. Two clean clients synced to the same revisions with
+`modtime` can share timestamps. With `nomodtime`, each sync normally stamps files with its own
+sync time. Files with the `+m` type modifier preserve their timestamps in either case. Changing
+one client's setting leaves existing files untouched. UE Shed never changes workspace options.
+
+Compare the first refresh's `changedPackages` with `packageCount` to measure header reads.
+A matching depot revision alone cannot exclude local edits. Avoid copying timestamps onto
+existing files to force a match. If content may have changed while both size and timestamp were
+preserved, use a fresh index.
 
 ## Base and delta snapshots
 
@@ -193,6 +264,15 @@ handles opened relative to their parent measured the same as `std::fs::read_dir`
 directory open, query and close cost the same; the large fetch buffer was slower), and opening
 packages relative to a directory handle with `NtCreateFile` was about 7% slower than `File::open`
 with whole paths at 24 header workers.
+
+For Windows scans larger than the 4,096-package read-ahead window, up to half of the header
+workers time their own file opens. When at least four of 16 take 1 ms or more, a helper opens
+the second half of that worker's next chunk while the worker reads the first. The worker keeps
+using the helper while at least two of its eight opens meet the same threshold. A mix of cached
+and slow files can therefore use helpers. Fast opens and unavailable helpers use the direct path.
+At most 16 helpers hold up to eight extra files each. They allocate no header buffers or string
+dictionaries. The original worker reads each file and checks its signature through the same
+handle, then delivers records in order. No extra packages are claimed or skipped.
 
 Header workers encode records as they read them. Each keeps its own string dictionary and writes
 records with its own string ids, sending with each record the strings it first met there; staging

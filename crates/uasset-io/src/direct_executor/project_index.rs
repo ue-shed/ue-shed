@@ -49,11 +49,19 @@ pub enum RefreshEvent {
     },
 }
 
-/// Evidence and the signature observed immediately after reading it. Keep signature failures
+/// Only a changed package needs to send a second owned path back to the coordinator.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignatureCheck {
+    Unchanged,
+    Changed(PackageSignature),
+    Missing,
+}
+
+/// Evidence and the signature check immediately after reading it. Keep signature failures
 /// separate: the coordinator propagates these, while header failures become partial evidence.
 pub struct HeaderObservation<E = HeaderEvidence> {
     pub evidence: E,
-    pub signature: Result<Option<PackageSignature>, CoordinatorError>,
+    pub signature: Result<SignatureCheck, CoordinatorError>,
 }
 
 impl HeaderObservation {
@@ -94,12 +102,13 @@ pub trait ProjectScanner {
         cancellation: &CancellationToken,
     ) -> Result<SignatureArena, CoordinatorError>;
 
-    fn read_header_evidence(
+    /// Read the header and verify the signature against the file that supplied its bytes.
+    fn read_header_observation(
         &self,
         project_root: &str,
         signature: &PackageSignature,
         cancellation: &CancellationToken,
-    ) -> Result<HeaderEvidence, CoordinatorError>;
+    ) -> Result<HeaderObservation, CoordinatorError>;
 
     /// Stream the headers of the `entries` of `signatures` (row ids, in path order) with their
     /// post-read signatures in that order, each prepared by `preparer` on the thread that read
@@ -118,20 +127,13 @@ pub trait ProjectScanner {
         let mut worker = preparer.worker();
         for &entry in entries {
             let signature = signatures.signature(entry as usize);
-            let observed = observe_header(self, project_root, &signature, cancellation)
+            let observed = self
+                .read_header_observation(project_root, &signature, cancellation)
                 .map(|observation| observation.prepare(preparer, &mut worker));
             on_header(&signature, observed)?;
         }
         Ok(())
     }
-
-    fn reread_signature(
-        &self,
-        project_root: &str,
-        relative_path: &str,
-        kind: EntryKind,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<PackageSignature>, CoordinatorError>;
 
     /// The package and sidecar entries on disk whose bundle stem (path without its last
     /// extension) is one of `stems`, in path order, exactly as `enumerate` would list them; or
@@ -165,29 +167,6 @@ pub trait ProjectScanner {
         let _ = (project_root, relative_path);
         false
     }
-
-    /// A package's evidence and the signature observed right after reading it. The default reads
-    /// the evidence and then rereads the signature; a filesystem adapter may take both from one
-    /// open file.
-    fn read_header_observation(
-        &self,
-        project_root: &str,
-        signature: &PackageSignature,
-        cancellation: &CancellationToken,
-    ) -> Result<HeaderObservation, CoordinatorError> {
-        let evidence = self.read_header_evidence(project_root, signature, cancellation)?;
-        checkpoint(cancellation, "read")?;
-        let signature = self.reread_signature(
-            project_root,
-            &signature.relative_path,
-            signature.kind,
-            cancellation,
-        );
-        Ok(HeaderObservation {
-            evidence,
-            signature,
-        })
-    }
 }
 
 /// What a targeted refresh found for its hinted bundles.
@@ -199,17 +178,14 @@ pub enum BundleListing {
     Walk(&'static str),
 }
 
-pub(crate) fn observe_header<S: ProjectScanner + ?Sized>(
-    scanner: &S,
-    project_root: &str,
-    signature: &PackageSignature,
-    cancellation: &CancellationToken,
-) -> Result<HeaderObservation, CoordinatorError> {
-    scanner.read_header_observation(project_root, signature, cancellation)
-}
-
 /// Snapshot helper used by the coordinator to compute deletions without exposing SQL.
 pub trait CatalogSnapshot: Catalog {
+    /// Has the committed inventory been reconciled with this workspace? A newly
+    /// imported snapshot predates any local watcher and needs one complete listing.
+    fn committed_inventory_is_local(&self) -> bool {
+        true
+    }
+
     fn committed_entries(&self) -> Result<Vec<CatalogSnapshotEntry>, CatalogError>;
 
     /// Calls `visit` with each committed entry in path order; an entry's position in this order
@@ -652,6 +628,9 @@ fn committed_plan<C: CatalogSnapshot, S: ProjectScanner>(
     if committed.project_id != project_id_for(project_root, scanner.scope()) {
         return Err("project_identity_changed");
     }
+    if !catalog.committed_inventory_is_local() {
+        return Err("unverified_local_inventory");
+    }
     if committed.mounts != mounts {
         return Err("mount_points_changed");
     }
@@ -993,11 +972,13 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
             0,
             Some(total_packages),
         );
+        let mounts = scanner.mount_points();
         // Compare against the committed entries as the Catalog visits them: nothing committed is
         // copied or held whole.
         let comparison = compare(
             catalog,
             &enumerated,
+            &mounts,
             total_packages,
             &mut changes,
             cancellation,
@@ -1033,7 +1014,6 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
                 None => changed_package_entries.push(row as u32),
             }
         }
-        let mounts = scanner.mount_points();
         stage_changes(
             catalog,
             scanner,
@@ -1217,11 +1197,17 @@ struct Comparison {
 fn compare<C: CatalogSnapshot>(
     catalog: &C,
     enumerated: &SignatureArena,
+    mounts: &[MountPoint],
     total_packages: u64,
     changes: &mut ChangeReport,
     cancellation: &CancellationToken,
     on_progress: &mut dyn FnMut(u64),
 ) -> Result<Comparison, CoordinatorError> {
+    // Dependency extraction uses the mounted package name. Portable snapshots carry
+    // no source mount table. Only Content/ has the same /Game/ mapping everywhere.
+    let mounts_verified = mounts.len() == 1
+        || (catalog.committed_inventory_is_local()
+            && matches!(catalog.status(), CatalogStatus::Ready { summary } if summary.mounts == mounts));
     let mut comparison = Comparison {
         reuse: Vec::with_capacity(enumerated.len()),
         package_count: 0,
@@ -1258,7 +1244,8 @@ fn compare<C: CatalogSnapshot>(
                 unchanged
                     && (kind == EntryKind::Sidecar
                         || (prior.header_profile_version == Some(INDEX_PROFILE_VERSION)
-                            && !prior.header_failure))
+                            && !prior.header_failure
+                            && (mounts_verified || prior.relative_path.starts_with("Content/"))))
             })
             .map(|prior| prior.handle);
         if reuse.is_none() && kind == EntryKind::Package {
@@ -1350,7 +1337,8 @@ fn stage_with_initial_header<'s, S: ProjectScanner, P: EvidencePreparer>(
     for _ in 0..MAX_SIGNATURE_REVALIDATION_ATTEMPTS {
         checkpoint(cancellation, "inspection")?;
         let result = next_header.take().unwrap_or_else(|| {
-            observe_header(scanner, project_root, &current, cancellation)
+            scanner
+                .read_header_observation(project_root, &current, cancellation)
                 .map(|observation| observation.prepare(preparer, worker))
         });
         let (header, revalidated) = match result {
@@ -1385,12 +1373,12 @@ fn stage_with_initial_header<'s, S: ProjectScanner, P: EvidencePreparer>(
         };
         checkpoint(cancellation, "read")?;
         match revalidated? {
-            Some(next) if next == *current => return Ok((current, header)),
-            Some(next) => {
+            SignatureCheck::Unchanged => return Ok((current, header)),
+            SignatureCheck::Changed(next) => {
                 release(header)?;
                 current = Cow::Owned(next);
             }
-            None => {
+            SignatureCheck::Missing => {
                 push_diagnostic(
                     diagnostics,
                     "signature_missing",

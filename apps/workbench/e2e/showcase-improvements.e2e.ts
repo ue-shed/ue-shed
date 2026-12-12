@@ -197,16 +197,22 @@ test("keeps reviewed and saved Game Text rules across tabs, navigation, and pres
 		await page.getByRole("button", { name: "Edit rules", exact: true }).click();
 		await expect(maximum).toHaveValue("64");
 		await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
-		expect(JSON.parse(await readFile(rulePath, "utf8")).rules[0].maximumCharacters).toBe(10);
+		const promptBudget = (maximumCharacters: number) =>
+			expect.objectContaining({
+				kind: "character_budget",
+				id: "fixture.prompt.characters",
+				maximumCharacters
+			});
+		expect(JSON.parse(await readFile(rulePath, "utf8")).rules).toContainEqual(promptBudget(10));
 		const toolbar = page.getByRole("region", { name: "Investigation files" });
 		await workbench.gameTextPreset("Save preset");
 		await expect(toolbar.getByRole("status")).toContainText("Saved preset:");
-		expect(
-			JSON.parse(await readFile(presetPath, "utf8")).rules.rules[0].maximumCharacters
-		).toBe(64);
+		expect(JSON.parse(await readFile(presetPath, "utf8")).rules.rules).toContainEqual(
+			promptBudget(64)
+		);
 		await page.getByRole("button", { name: "Save", exact: true }).click();
 		await expect(page.getByText("Rule file saved.", { exact: true })).toBeVisible();
-		expect(JSON.parse(await readFile(rulePath, "utf8")).rules[0].maximumCharacters).toBe(64);
+		expect(JSON.parse(await readFile(rulePath, "utf8")).rules).toContainEqual(promptBudget(64));
 		await page.getByRole("button", { name: "Close rules", exact: true }).click();
 		await page.getByRole("button", { name: "Edit rules", exact: true }).click();
 		await expect(maximum).toHaveValue("64");
@@ -357,26 +363,31 @@ for (const route of ["Game Text", "Texture Audit"] as const) {
 					expect(csv).toContain("Press ");
 				} else expect(csv).toContain('"metadata"');
 				if (route === "Game Text") {
-					const rules = JSON.parse(
-						await readFile(
-							resolve(
-								"../../fixtures/unreal-project/FixtureSource/Text/quality-rules.json"
-							),
-							"utf8"
-						)
+					const rulePath = resolve(
+						"../../fixtures/unreal-project/FixtureSource/Text/quality-rules.json"
 					);
-					await writeFile(
-						presetPath,
-						JSON.stringify({
-							...preset,
-							query: {
-								...preset.query,
-								mode: "quality",
-								qualityFilter: "character_budget"
-							},
-							rules
-						})
-					);
+					await application.evaluate(({ dialog }, path) => {
+						dialog.showOpenDialog = async () => ({
+							canceled: false,
+							filePaths: [path]
+						});
+					}, rulePath);
+					await page.getByRole("tab", { name: /^Quality checks/ }).click();
+					await page.getByRole("button", { name: "Choose a rules file…" }).click();
+					await page.getByRole("button", { name: /^Character limits/ }).click();
+					await application.evaluate(({ dialog }, path) => {
+						dialog.showSaveDialog = async () => ({ canceled: false, filePath: path });
+						dialog.showOpenDialog = async () => ({
+							canceled: false,
+							filePaths: [path]
+						});
+					}, presetPath);
+					await presetAction("Save preset");
+					await expect(toolbar.getByRole("status")).toContainText("Saved preset:");
+					await page.getByRole("button", { name: /^All findings/ }).click();
+					await expect(
+						page.getByRole("button", { name: /^All findings/, pressed: true })
+					).toBeVisible();
 					await presetAction("Open preset");
 					await expect(
 						page.getByRole("button", { name: /^Character limits/, pressed: true })

@@ -5640,11 +5640,10 @@ impl Catalog for BinaryCatalog {
                     committed,
                 )?;
                 absorb_strings(dictionary, &mut staging.remaps, &prepared)?;
-                let record = prepared
-                    .bytes
-                    .get(..prepared.record_len)
-                    .ok_or_else(|| corrupt("truncated prepared record"))?;
-                staging.record.extend_from_slice(record);
+                // absorb_strings checked the record boundary and consumed the dictionary
+                // suffix. Remap the worker's record in place instead of copying it.
+                staging.record = prepared.bytes;
+                staging.record.truncate(prepared.record_len);
                 remap_record_ids(
                     &mut staging.record,
                     prepared.ids_at,

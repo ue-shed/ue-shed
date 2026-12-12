@@ -49,11 +49,19 @@ pub enum RefreshEvent {
     },
 }
 
-/// Evidence and the signature observed immediately after reading it. Keep signature failures
+/// Only a changed package needs to send a second owned path back to the coordinator.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignatureCheck {
+    Unchanged,
+    Changed(PackageSignature),
+    Missing,
+}
+
+/// Evidence and the signature check immediately after reading it. Keep signature failures
 /// separate: the coordinator propagates these, while header failures become partial evidence.
 pub struct HeaderObservation<E = HeaderEvidence> {
     pub evidence: E,
-    pub signature: Result<Option<PackageSignature>, CoordinatorError>,
+    pub signature: Result<SignatureCheck, CoordinatorError>,
 }
 
 impl HeaderObservation {
@@ -94,12 +102,13 @@ pub trait ProjectScanner {
         cancellation: &CancellationToken,
     ) -> Result<SignatureArena, CoordinatorError>;
 
-    fn read_header_evidence(
+    /// Read the header and verify the signature against the file that supplied its bytes.
+    fn read_header_observation(
         &self,
         project_root: &str,
         signature: &PackageSignature,
         cancellation: &CancellationToken,
-    ) -> Result<HeaderEvidence, CoordinatorError>;
+    ) -> Result<HeaderObservation, CoordinatorError>;
 
     /// Stream the headers of the `entries` of `signatures` (row ids, in path order) with their
     /// post-read signatures in that order, each prepared by `preparer` on the thread that read
@@ -118,20 +127,13 @@ pub trait ProjectScanner {
         let mut worker = preparer.worker();
         for &entry in entries {
             let signature = signatures.signature(entry as usize);
-            let observed = observe_header(self, project_root, &signature, cancellation)
+            let observed = self
+                .read_header_observation(project_root, &signature, cancellation)
                 .map(|observation| observation.prepare(preparer, &mut worker));
             on_header(&signature, observed)?;
         }
         Ok(())
     }
-
-    fn reread_signature(
-        &self,
-        project_root: &str,
-        relative_path: &str,
-        kind: EntryKind,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<PackageSignature>, CoordinatorError>;
 
     /// The package and sidecar entries on disk whose bundle stem (path without its last
     /// extension) is one of `stems`, in path order, exactly as `enumerate` would list them; or
@@ -165,29 +167,6 @@ pub trait ProjectScanner {
         let _ = (project_root, relative_path);
         false
     }
-
-    /// A package's evidence and the signature observed right after reading it. The default reads
-    /// the evidence and then rereads the signature; a filesystem adapter may take both from one
-    /// open file.
-    fn read_header_observation(
-        &self,
-        project_root: &str,
-        signature: &PackageSignature,
-        cancellation: &CancellationToken,
-    ) -> Result<HeaderObservation, CoordinatorError> {
-        let evidence = self.read_header_evidence(project_root, signature, cancellation)?;
-        checkpoint(cancellation, "read")?;
-        let signature = self.reread_signature(
-            project_root,
-            &signature.relative_path,
-            signature.kind,
-            cancellation,
-        );
-        Ok(HeaderObservation {
-            evidence,
-            signature,
-        })
-    }
 }
 
 /// What a targeted refresh found for its hinted bundles.
@@ -197,15 +176,6 @@ pub enum BundleListing {
     Entries(Vec<PackageSignature>),
     /// The bundles cannot be listed alone; the refresh walks the project instead.
     Walk(&'static str),
-}
-
-pub(crate) fn observe_header<S: ProjectScanner + ?Sized>(
-    scanner: &S,
-    project_root: &str,
-    signature: &PackageSignature,
-    cancellation: &CancellationToken,
-) -> Result<HeaderObservation, CoordinatorError> {
-    scanner.read_header_observation(project_root, signature, cancellation)
 }
 
 /// Snapshot helper used by the coordinator to compute deletions without exposing SQL.
@@ -1350,7 +1320,8 @@ fn stage_with_initial_header<'s, S: ProjectScanner, P: EvidencePreparer>(
     for _ in 0..MAX_SIGNATURE_REVALIDATION_ATTEMPTS {
         checkpoint(cancellation, "inspection")?;
         let result = next_header.take().unwrap_or_else(|| {
-            observe_header(scanner, project_root, &current, cancellation)
+            scanner
+                .read_header_observation(project_root, &current, cancellation)
                 .map(|observation| observation.prepare(preparer, worker))
         });
         let (header, revalidated) = match result {
@@ -1385,12 +1356,12 @@ fn stage_with_initial_header<'s, S: ProjectScanner, P: EvidencePreparer>(
         };
         checkpoint(cancellation, "read")?;
         match revalidated? {
-            Some(next) if next == *current => return Ok((current, header)),
-            Some(next) => {
+            SignatureCheck::Unchanged => return Ok((current, header)),
+            SignatureCheck::Changed(next) => {
                 release(header)?;
                 current = Cow::Owned(next);
             }
-            None => {
+            SignatureCheck::Missing => {
                 push_diagnostic(
                     diagnostics,
                     "signature_missing",

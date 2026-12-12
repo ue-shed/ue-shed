@@ -7,6 +7,7 @@ import { Schema } from "effect";
 import { deviceOf, objectName, parameterLabel, type AtlasInstancedDetail } from "./atlas.js";
 import { modifierLabel, triggerLabel } from "./atlas.js";
 import type { InputConflictAnalysis } from "./conflicts.js";
+import { groupBy } from "./group-by.js";
 import {
 	EnhancedInputReport,
 	type InputInstancedObjectRef,
@@ -241,9 +242,7 @@ export function inputControlSheetMarkdown(document: InputControlSheetExport): st
 			: "No co-activation set was supplied, so only contested keys are marked.",
 		""
 	];
-	const contexts = [...new Set(document.rows.map((row) => row.context))];
-	for (const context of contexts) {
-		const rows = document.rows.filter((row) => row.context === context);
+	for (const [context, rows] of groupBy(document.rows, (row) => row.context)) {
 		const description = rows[0]?.contextDescription;
 		lines.push(`## ${objectName(context)}`, "");
 		if (description) lines.push(cell(description), "");

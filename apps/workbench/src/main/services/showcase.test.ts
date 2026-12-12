@@ -69,7 +69,8 @@ const readyProject = makeWorkbenchProjectTestLayer({
 	savedProject: Effect.suspend(() => Effect.die("not used")),
 	savedTables: Effect.suspend(() => Effect.die("not used")),
 	candidates: () => Effect.die("Home must not hydrate candidates"),
-	count: () => Effect.succeed(0)
+	candidateSummary: () =>
+		Effect.succeed({ projectRoot: "C:/FixtureProject", generation: 0, count: 0 })
 });
 
 const unconfiguredProject = makeWorkbenchProjectTestLayer({

@@ -205,27 +205,15 @@ export const makeHost = Effect.fn("Test.GameText.productionHost")(function* (
 		inputAtlas: Effect.suspend(() => Effect.die("Not used")),
 		savedTables: Effect.suspend(() => Effect.die("Not used")),
 		savedProject: Effect.sync(() => ({ maps: [], projectRoot: fixture.projectRoot })),
-		candidates: () =>
+		candidateSummary: () =>
 			Ref.get(generation).pipe(
 				Effect.map((generation) => ({
 					generation,
-					assets: [],
-					failures: [],
-					summary: {
-						cacheHits: 0,
-						depth: "header" as const,
-						diagnostics: [],
-						emittedAssets: 0,
-						failedAssets: 0,
-						partialAssets: 0,
-						projectRoot: fixture.projectRoot,
-						roots: [],
-						scannedAssets: 0,
-						schema_version: 8 as const,
-						skippedAssets: 0
-					}
+					projectRoot: fixture.projectRoot,
+					count: 0
 				}))
-			)
+			),
+		candidates: () => Effect.die("Game Text owns its index and should not load package headers")
 	});
 	const adapters = Layer.mergeAll(
 		makeLocalFilesTestLayer(),

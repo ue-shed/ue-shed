@@ -58,13 +58,26 @@ test("Game Text browses indexed translations with the list beside the selected l
 	await expect(search).toBeFocused();
 	expect((await search.boundingBox())?.width).toBeGreaterThanOrEqual(150);
 	await search.fill("Continue");
-	const row = results.locator("button[data-row]").filter({ hasText: "Continue" }).first();
+	// Three fixture lines match "Continue", including two with identical rich text.
+	const row = results.getByRole("button", { name: /Fixture\.StringTable\.PromptContinue/u });
+	const translatedRow = results.getByRole("button", {
+		name: /Fixture\.Localization\.Table\.RichText/u
+	});
 	await expect(row).toBeVisible();
 	await row.click();
 	const detail = page.getByRole("complementary", { name: "Text focus" });
 	await expect(detail.getByRole("heading", { name: "Continue", exact: true })).toBeVisible();
 	await expect(row).toBeVisible();
-	await detail.getByRole("button", { name: "Next line", exact: true }).click();
+	// Exercise both directions without assuming the translated line is adjacent.
+	const next = detail.getByRole("button", { name: "Next line", exact: true });
+	const previous = detail.getByRole("button", { name: "Previous line", exact: true });
+	const [away, backToPrompt] = (await next.isEnabled()) ? [next, previous] : [previous, next];
+	await away.click();
+	await expect(row).not.toHaveAttribute("aria-current", "true");
+	await backToPrompt.click();
+	await expect(row).toHaveAttribute("aria-current", "true");
+	await translatedRow.click();
+	await expect(translatedRow).toHaveAttribute("aria-current", "true");
 	const translatedHeading = detail.getByRole("heading", { name: "<Em>Continue</>", exact: true });
 	await expect(translatedHeading).toBeVisible();
 	await expect(

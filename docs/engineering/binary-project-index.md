@@ -85,6 +85,12 @@ and checked whole; only what the page carries changes. Without `fields` a page i
 `MemoryCatalog` projects the same way, and the mutation sequence compares unions and projections
 with it on every page, plain and dictionary, across bases, deltas and compaction.
 
+The Catalog retains the full indexed name table for search. Header pages omit serialized names
+that either the Rust or JavaScript reader considers blank before assigning dictionary IDs or
+applying the 64-name limit per header. Requested names take priority. If more than 64 names
+match in a package, its header carries the first 64 matches in stored order. This also applies
+to existing snapshots.
+
 A page's records sit in compressed blocks spread over the records section. A page groups its
 record windows into batches of up to 64 distinct blocks (4 MiB decoded), reads each batch's
 blocks with one read per run of blocks stored back to back, and decodes them on several threads.

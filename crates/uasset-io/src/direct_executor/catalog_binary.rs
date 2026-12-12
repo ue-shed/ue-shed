@@ -977,7 +977,7 @@ struct HeaderView<'b> {
     dependencies: &'b [u8],
 }
 impl HeaderView<'_> {
-    fn ids(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    fn ids(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
         bytes
             .as_chunks::<4>()
             .0
@@ -987,7 +987,7 @@ impl HeaderView<'_> {
     fn class_ids(&self) -> impl Iterator<Item = u32> + '_ {
         Self::ids(self.classes)
     }
-    fn name_ids(&self) -> impl Iterator<Item = u32> + '_ {
+    fn name_ids(&self) -> impl Iterator<Item = u32> + Clone + '_ {
         Self::ids(self.names)
     }
     fn dependency_ids(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
@@ -5296,39 +5296,12 @@ impl BinaryCatalog {
                     } else {
                         Vec::new()
                     },
-                    serialized_names: match fields.serialized_names {
-                        NameField::All => {
-                            let matched_count = if matched.is_empty() {
-                                0
-                            } else {
-                                header
-                                    .name_ids()
-                                    .filter(|id| matched.contains(&strings.get(*id as usize)))
-                                    .count()
-                            };
-                            let mut non_matched =
-                                PROJECT_INDEX_MAX_PAGE_NAMES.saturating_sub(matched_count);
-                            let mut out = Vec::with_capacity(PROJECT_INDEX_MAX_PAGE_NAMES);
-                            for id in header.name_ids() {
-                                if out.len() >= PROJECT_INDEX_MAX_PAGE_NAMES {
-                                    break;
-                                }
-                                if matched.contains(&strings.get(id as usize)) {
-                                    out.push(page_id(id));
-                                } else if non_matched > 0 {
-                                    non_matched -= 1;
-                                    out.push(page_id(id));
-                                }
-                            }
-                            out
-                        }
-                        NameField::Matched => header
-                            .name_ids()
-                            .filter(|id| matched.contains(&strings.get(*id as usize)))
-                            .map(&mut page_id)
-                            .collect(),
-                        NameField::Omitted => Vec::new(),
-                    },
+                    serialized_names: fields.serialized_names.select(
+                        header.name_ids(),
+                        &matched,
+                        |id| strings.get(id as usize),
+                        page_id,
+                    ),
                 }
             },
         )?;
@@ -6333,19 +6306,12 @@ impl BinaryCatalog {
                     } else {
                         Vec::new()
                     },
-                    serialized_names: match fields.serialized_names {
-                        NameField::All => select_page_names(header.name_ids().map(text), &matched)
-                            .into_iter()
-                            .map(str::to_owned)
-                            .collect(),
-                        NameField::Matched => header
-                            .name_ids()
-                            .map(text)
-                            .filter(|name| matched.contains(name))
-                            .map(str::to_owned)
-                            .collect(),
-                        NameField::Omitted => Vec::new(),
-                    },
+                    serialized_names: fields.serialized_names.select(
+                        header.name_ids(),
+                        &matched,
+                        text,
+                        |id| text(id).to_owned(),
+                    ),
                 }
             },
         )?;
@@ -8229,6 +8195,100 @@ mod tests {
             },
             QueryKind::SerializedNames { values: vec![] },
         ]
+    }
+
+    #[test]
+    fn header_pages_skip_blank_names_before_reserving_matches_and_interning() {
+        use crate::direct_executor::catalog_conformance::{
+            FakeScanner, collect_projected_pages, header, package,
+        };
+        let mut writer = custom_catalog();
+        let path = "Content/Names.uasset";
+        let mut scanner = FakeScanner::default();
+        let mut evidence = header(
+            "/Game/Names",
+            &["/Script/Test.Widget"],
+            &["", " \t", "\u{85}", "\u{a0}\u{feff}\n", "None", " Padded "],
+        );
+        let ordinary = (0..PROJECT_INDEX_MAX_PAGE_NAMES)
+            .map(|i| format!("Name{i:02}"))
+            .collect::<Vec<_>>();
+        evidence.serialized_names.extend(ordinary.clone());
+        evidence.serialized_names.push("TextProperty".into());
+        scanner.entries.push(package(path, 1, 1));
+        scanner.headers.insert(path.into(), evidence);
+        refresh(
+            &mut writer,
+            &scanner,
+            FIXTURE_PROJECT_ROOT,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let generation = writer.committed_generation().unwrap();
+        let reader = BinaryCatalog::open_for_query(
+            writer.cleanup_root.as_ref().unwrap(),
+            &fixture_project_id(),
+        )
+        .unwrap();
+
+        let check = |kind: QueryKind, names: NameField, expected: &[String]| {
+            let fields = HeaderFields {
+                serialized_names: names,
+                ..HeaderFields::ALL
+            };
+            let plain = collect_projected_pages(&reader, generation, kind.clone(), 1, fields);
+            let shared = collect_shared_pages(&reader, generation, kind, 1, fields);
+            assert_eq!(shared, plain);
+            let [
+                QueryItem::Header {
+                    serialized_names, ..
+                },
+            ] = plain.as_slice()
+            else {
+                panic!("expected one matching header");
+            };
+            assert_eq!(serialized_names, expected);
+        };
+        // Each filter fits the request contract, but their union matches 65 names.
+        let union = QueryKind::Union {
+            filters: vec![
+                QueryKind::SerializedNames {
+                    values: ordinary.clone(),
+                },
+                QueryKind::SerializedNames {
+                    values: vec!["TextProperty".into()],
+                },
+            ],
+        };
+        check(union.clone(), NameField::Matched, &ordinary);
+        check(union, NameField::All, &ordinary);
+
+        let mut first = vec!["None".to_owned(), " Padded ".to_owned()];
+        first.extend(ordinary);
+        first.truncate(PROJECT_INDEX_MAX_PAGE_NAMES);
+        check(
+            QueryKind::ExactClasses {
+                values: vec!["/Script/Test.Widget".into()],
+            },
+            NameField::All,
+            &first,
+        );
+        // A blank entry in an existing catalog remains searchable, but cannot occupy a
+        // response slot or displace a requested name beyond the first 64 entries.
+        let filter = QueryKind::SerializedNames {
+            values: vec![" \t".into(), "TextProperty".into()],
+        };
+        *first.last_mut().unwrap() = "TextProperty".into();
+        check(filter.clone(), NameField::All, &first);
+        check(filter, NameField::Matched, &["TextProperty".into()]);
+        check(
+            QueryKind::SerializedNames {
+                values: vec![" \t".into()],
+            },
+            NameField::Matched,
+            &[],
+        );
     }
 
     /// Every dictionary page of a query, expanded to plain items. Each page names exactly the

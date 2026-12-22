@@ -907,12 +907,10 @@ fn projection(
         DeliveryOrder::AsFinished
     } else if emit.is_some() {
         // Streamed results leave memory as they are consumed; reading far ahead would hold them.
-        DeliveryOrder::ByPath { look_ahead: 0 }
+        DeliveryOrder::ByPath
     } else {
         // Collected results all stay until the end, so no worker waits for a slow package.
-        DeliveryOrder::ByPath {
-            look_ahead: paths.len(),
-        }
+        DeliveryOrder::ByPathReadingOn
     };
     let mut results = Vec::new();
     let mut diagnostics = Vec::new();
@@ -1062,8 +1060,8 @@ fn projection(
                 if kind.reads_selected_exports() {
                     return Ok(SELECTED_EXPORTS_BUDGET_BYTES);
                 }
-                if let Some(sizes) = &listed_sizes {
-                    return Ok(sizes[index]);
+                if let Some(size) = listed_sizes.as_ref().and_then(|sizes| sizes[index]) {
+                    return Ok(size);
                 }
                 // Unknown sizes reserve the largest size and keep the worker's read diagnostic.
                 Ok(fs::metadata(path).map_or_else(
@@ -1629,13 +1627,21 @@ fn staging_failure(message: String) -> Failure {
 enum DeliveryOrder {
     /// Each result as it is finished: a slow package delays only its own.
     AsFinished,
-    /// Path order. Finished results wait for a slow package before them, and at most
-    /// `look_ahead` packages past it (and at least two per worker) are read meanwhile.
-    ByPath { look_ahead: usize },
+    /// Path order. A slow package also holds back the packages read after it, so finished
+    /// results waiting for it stay within the jobs in flight.
+    ByPath,
+    /// Path order, reading on past a slow package: any number of finished results wait for it.
+    ByPathReadingOn,
 }
 
-/// At most two jobs per worker in flight, or as many as `order` allows, refilled before
-/// consumption. In path order a refill waits for the next result to leave the reorder buffer.
+/// Jobs per worker in flight when reading on. Most packages are skipped after a short header read,
+/// and a worker must not run out before the next one is scheduled; a worker looking for a job that
+/// fits the byte budget searches no further than these.
+const READING_ON_JOBS: usize = 16;
+
+/// At most two jobs per worker in flight ([`READING_ON_JOBS`] when reading on), refilled before
+/// consumption: when a result is finished, or for [`DeliveryOrder::ByPath`] when the next one
+/// leaves the reorder buffer.
 fn project_paths_bounded<T: Send>(
     package_sizes: &[u64],
     worker_count: usize,
@@ -1647,13 +1653,13 @@ fn project_paths_bounded<T: Send>(
 ) -> Result<(), Failure> {
     let path_count = package_sizes.len();
     let worker_count = worker_count.min(path_count.max(1));
-    let (ordered, look_ahead) = match order {
-        DeliveryOrder::AsFinished => (false, 0),
-        DeliveryOrder::ByPath { look_ahead } => (true, look_ahead),
-    };
-    let window = look_ahead.max(worker_count * 2);
+    let window = worker_count
+        * match order {
+            DeliveryOrder::AsFinished | DeliveryOrder::ByPath => 2,
+            DeliveryOrder::ByPathReadingOn => READING_ON_JOBS,
+        };
     let jobs = JobQueue::new(package_sizes, maximum_bytes, window);
-    let (finished, receive_result) = mpsc::sync_channel(worker_count * 2);
+    let (finished, receive_result) = mpsc::sync_channel(window);
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             let jobs = &jobs;
@@ -1693,35 +1699,32 @@ fn project_paths_bounded<T: Send>(
         let receive_result = &close_guard.receive_result;
         let result = (|| {
             let mut scheduled = 0;
-            for index in 0..window.min(path_count) {
-                reader_memory::scheduled(index);
-                jobs.push(index);
-                scheduled += 1;
-            }
-            if !ordered {
-                for _ in 0..path_count {
-                    checkpoint(cancellation, "inspection")?;
-                    let (index, result) = receive_projection_result(receive_result, cancellation)?;
-                    if scheduled < path_count {
-                        reader_memory::scheduled(scheduled);
-                        jobs.push(scheduled);
-                        scheduled += 1;
-                    }
-                    consume(index, result)?;
+            let mut schedule_next = || {
+                if scheduled < path_count {
+                    reader_memory::scheduled(scheduled);
+                    jobs.push(scheduled);
+                    scheduled += 1;
                 }
-                return Ok(());
+            };
+            for _ in 0..window {
+                schedule_next();
             }
             let mut pending = BTreeMap::new();
             let mut next = 0;
-            while next < path_count {
+            for _ in 0..path_count {
                 checkpoint(cancellation, "inspection")?;
                 let (index, result) = receive_projection_result(receive_result, cancellation)?;
+                if !matches!(order, DeliveryOrder::ByPath) {
+                    schedule_next();
+                }
+                if matches!(order, DeliveryOrder::AsFinished) {
+                    consume(index, result)?;
+                    continue;
+                }
                 pending.insert(index, result);
                 while let Some(result) = pending.remove(&next) {
-                    if scheduled < path_count {
-                        reader_memory::scheduled(scheduled);
-                        jobs.push(scheduled);
-                        scheduled += 1;
+                    if matches!(order, DeliveryOrder::ByPath) {
+                        schedule_next();
                     }
                     consume(next, result)?;
                     next += 1;
@@ -3907,7 +3910,8 @@ mod tests {
     fn projection_refills_before_a_consumer_waits_for_more_work() {
         for order in [
             super::DeliveryOrder::AsFinished,
-            super::DeliveryOrder::ByPath { look_ahead: 0 },
+            super::DeliveryOrder::ByPath,
+            super::DeliveryOrder::ByPathReadingOn,
         ] {
             let (started, receive) = std::sync::mpsc::channel();
             let cancellation = CancellationToken::new();
@@ -3959,9 +3963,7 @@ mod tests {
             2,
             256,
             &CancellationToken::new(),
-            super::DeliveryOrder::ByPath {
-                look_ahead: PACKAGES,
-            },
+            super::DeliveryOrder::ByPathReadingOn,
             &|index| {
                 if index == 0 {
                     let start = std::time::Instant::now();

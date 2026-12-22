@@ -412,7 +412,7 @@ mod tests {
         let token = CancellationToken::new();
         let (mut packages, mut sidecars) = (Vec::new(), Vec::new());
         visit_scan_files(&content, &token, &mut |entry, path| {
-            let file = (path.clone(), entry.metadata().unwrap().len());
+            let file = (path.clone(), Some(entry.metadata().unwrap().len()));
             if is_package_path(&path) {
                 packages.push(file);
             } else if is_sidecar_path(&path) {
@@ -465,6 +465,41 @@ mod tests {
         let error =
             enumerate_with_limits(&project.0.to_string_lossy(), &cancelled, 8, 1).unwrap_err();
         assert_eq!(error.code, "cancelled");
+    }
+
+    /// A folder that can be listed but not entered: its files are named, their sizes are not.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_size_cannot_be_read_is_still_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = TemporaryProject::new();
+        let content = project.0.join("Content");
+        let closed = content.join("Closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::write(content.join("Open.uasset"), [1, 2, 3]).unwrap();
+        fs::write(closed.join("Hidden.uasset"), [1, 2, 3]).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o400)).unwrap();
+        // A user the permission does not bind (root) reads the size anyway.
+        let bound = fs::metadata(closed.join("Hidden.uasset")).is_err();
+        let listed = super::super::discover_files(
+            std::slice::from_ref(&content),
+            false,
+            &CancellationToken::new(),
+        );
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        let listed = listed
+            .unwrap()
+            .packages
+            .into_iter()
+            .map(|file| (file.path, file.size))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            [
+                (closed.join("Hidden.uasset"), (!bound).then_some(3)),
+                (content.join("Open.uasset"), Some(3)),
+            ]
+        );
     }
 
     #[cfg(unix)]

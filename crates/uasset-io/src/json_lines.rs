@@ -1,79 +1,213 @@
 //! Line-delimited JSON output for scans that report many results.
 
 use std::io::{self, Write};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use rayon::prelude::*;
 use serde::Serialize;
 
-/// Rendered text one batch aims for: enough that every core has work, small beside the results.
-const BATCH_BYTES: usize = 16 * 1024 * 1024;
+/// Items in each of the first blocks, before any line has shown its length.
+const FIRST_BLOCK_ITEMS: usize = 8;
+/// Text a block aims for.
+const BLOCK_BYTES: usize = 256 * 1024;
+/// A renderer hands its text over once it holds this much, or one longer line.
+const PIECE_BYTES: usize = 1024 * 1024;
+/// Text that may wait for the output before renderers stop working ahead of it. One line can be
+/// hundreds of megabytes (a full-depth scan of large meshes), so a smaller limit leaves most
+/// renderers waiting behind a few of those. Rendered items are freed, which offsets most of it.
+const AHEAD_BYTES: usize = 1024 * 1024 * 1024;
 
 /// Renders `items` with `line` on every core and writes them to `output` in order. Items are
-/// dropped as they are rendered. Batches are sized by the text the last one gave, however long a
-/// line is, and at most three of them are held: one rendering, one waiting and one being written.
+/// dropped as they are rendered. However long the lines are, the text that waits for `output` stays
+/// within [`AHEAD_BYTES`] and one more piece a renderer.
 ///
 /// # Errors
 ///
 /// Returns the first rendering or writing error; nothing after it is written.
 pub(crate) fn write_lines<T: Send>(
-    output: &mut (impl Write + Send),
+    output: &mut impl Write,
     items: Vec<T>,
     line: impl Fn(T, &mut Vec<u8>) -> serde_json::Result<()> + Sync,
 ) -> io::Result<()> {
-    let tasks = rayon::current_num_threads() * 2;
-    let render = |items: Vec<T>| {
-        let block_items = items.len().div_ceil(tasks);
-        items
-            .into_par_iter()
-            .chunks(block_items)
-            .map(|items| {
-                let mut block = Vec::new();
-                for item in items {
-                    line(item, &mut block)?;
+    let limits = Limits {
+        renderers: std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get),
+        piece_bytes: PIECE_BYTES,
+        ahead_bytes: AHEAD_BYTES,
+    };
+    write_lines_within(limits, output, items, line)
+}
+
+struct Limits {
+    renderers: usize,
+    piece_bytes: usize,
+    ahead_bytes: usize,
+}
+
+type Piece = serde_json::Result<Vec<u8>>;
+
+/// What the renderers and the writer share. Blocks are numbered in the order they are taken, which
+/// is the order they are written.
+struct State<I> {
+    items: I,
+    block_items: usize,
+    taken: usize,
+    /// Where each taken block's text will be read; `None` once every item is taken.
+    blocks: Option<Sender<Receiver<Piece>>>,
+    /// The block being written, and how much of it has been.
+    writing: usize,
+    written: usize,
+    /// Text handed over and not yet written.
+    waiting: usize,
+    /// Writing ended, so nothing more is needed.
+    stopped: bool,
+}
+
+struct Shared<I> {
+    state: Mutex<State<I>>,
+    changed: Condvar,
+    limits: Limits,
+}
+
+impl<I> Shared<I> {
+    fn state(&self) -> MutexGuard<'_, State<I>> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands over text of `block`, `sent` bytes of it so far, and waits until there is room for
+    /// more. The block being written has room once all of its text is written, so the output is
+    /// never left waiting for a renderer that waits for it. `false` once writing ended.
+    fn hand_over(&self, pieces: &Sender<Piece>, text: Vec<u8>, block: usize, sent: usize) -> bool {
+        self.state().waiting += text.len();
+        if pieces.send(Ok(text)).is_err() {
+            return false;
+        }
+        let mut state = self.state();
+        while !state.stopped
+            && state.waiting >= self.limits.ahead_bytes
+            && (state.writing, state.written) != (block, sent)
+        {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        !state.stopped
+    }
+}
+
+impl<I: Iterator> Shared<I> {
+    /// The next block: its number, its items and where its text goes.
+    fn take_block(&self) -> Option<(usize, Vec<I::Item>, Sender<Piece>)> {
+        let mut state = self.state();
+        let count = state.block_items;
+        let items = state.items.by_ref().take(count).collect::<Vec<_>>();
+        if items.is_empty() {
+            state.blocks = None;
+            return None;
+        }
+        let (pieces, read) = channel();
+        state.blocks.as_ref()?.send(read).ok()?;
+        let block = state.taken;
+        state.taken += 1;
+        Some((block, items, pieces))
+    }
+
+    /// Renders blocks until none are left or writing ended.
+    fn render(&self, line: &impl Fn(I::Item, &mut Vec<u8>) -> serde_json::Result<()>) {
+        while let Some((block, items, pieces)) = self.take_block() {
+            let (count, mut sent) = (items.len(), 0);
+            let mut text = Vec::new();
+            for item in items {
+                if let Err(error) = line(item, &mut text) {
+                    let _ = pieces.send(Err(error));
+                    return;
                 }
-                Ok(block)
-            })
-            .collect::<io::Result<Vec<_>>>()
+                if text.len() >= self.limits.piece_bytes {
+                    sent += text.len();
+                    if !self.hand_over(&pieces, std::mem::take(&mut text), block, sent) {
+                        return;
+                    }
+                }
+            }
+            sent += text.len();
+            self.state().block_items = items_per_block(count, sent);
+            if !self.hand_over(&pieces, text, block, sent) {
+                return;
+            }
+        }
+    }
+
+    /// Writes every block's text in order.
+    fn write(&self, output: &mut impl Write, blocks: Receiver<Receiver<Piece>>) -> io::Result<()> {
+        for (block, pieces) in blocks.into_iter().enumerate() {
+            {
+                let mut state = self.state();
+                (state.writing, state.written) = (block, 0);
+            }
+            self.changed.notify_all();
+            for text in pieces {
+                let text = text?;
+                output.write_all(&text)?;
+                let mut state = self.state();
+                state.written += text.len();
+                state.waiting -= text.len();
+                drop(state);
+                self.changed.notify_all();
+            }
+        }
+        output.flush()
+    }
+}
+
+/// Ends the renderers when writing ends, whether it finished, failed or panicked.
+struct StopOnDrop<'a, I>(&'a Shared<I>);
+
+impl<I> Drop for StopOnDrop<'_, I> {
+    fn drop(&mut self) {
+        self.0.state().stopped = true;
+        self.0.changed.notify_all();
+    }
+}
+
+fn write_lines_within<T: Send>(
+    limits: Limits,
+    output: &mut impl Write,
+    items: Vec<T>,
+    line: impl Fn(T, &mut Vec<u8>) -> serde_json::Result<()> + Sync,
+) -> io::Result<()> {
+    if items.is_empty() {
+        return output.flush();
+    }
+    let renderers = limits
+        .renderers
+        .min(items.len().div_ceil(FIRST_BLOCK_ITEMS));
+    let (blocks, rendered) = channel();
+    let shared = Shared {
+        state: Mutex::new(State {
+            items: items.into_iter(),
+            block_items: FIRST_BLOCK_ITEMS,
+            taken: 0,
+            blocks: Some(blocks),
+            writing: 0,
+            written: 0,
+            waiting: 0,
+            stopped: false,
+        }),
+        changed: Condvar::new(),
+        limits,
     };
     std::thread::scope(|scope| {
-        let (rendered, receive) = sync_channel::<Vec<Vec<u8>>>(1);
-        let writer = scope.spawn(move || {
-            for block in receive.into_iter().flatten() {
-                output.write_all(&block)?;
-            }
-            output.flush()
-        });
-        let mut items = items.into_iter();
-        let mut batch_items = tasks;
-        let rendering = loop {
-            let batch = items.by_ref().take(batch_items).collect::<Vec<_>>();
-            if batch.is_empty() {
-                break Ok(());
-            }
-            let blocks = match render(batch) {
-                Ok(blocks) => blocks,
-                Err(error) => break Err(error),
-            };
-            let bytes = blocks.iter().map(Vec::len).sum::<usize>();
-            batch_items = next_batch_items(batch_items, bytes);
-            // The writer stops receiving only when it failed, which it reports below.
-            if rendered.send(blocks).is_err() {
-                break Ok(());
-            }
-        };
-        drop(rendered);
-        let written = writer
-            .join()
-            .unwrap_or_else(|_| Err(io::Error::other("the output writer stopped")));
-        rendering.and(written)
+        for _ in 0..renderers {
+            scope.spawn(|| shared.render(&line));
+        }
+        let _stop = StopOnDrop(&shared);
+        shared.write(output, rendered)
     })
 }
 
-/// How many items the next batch takes, after `items` gave `bytes`. It grows stepwise, so short
-/// lines before long ones do not size a batch the long ones overfill.
-fn next_batch_items(items: usize, bytes: usize) -> usize {
-    (items.saturating_mul(BATCH_BYTES) / bytes.max(1)).clamp(1, items.saturating_mul(4))
+/// How many items like the last `items`, which gave `bytes`, make a block of [`BLOCK_BYTES`].
+fn items_per_block(items: usize, bytes: usize) -> usize {
+    (items.saturating_mul(BLOCK_BYTES) / bytes.max(1)).clamp(1, 4_096)
 }
 
 /// Appends `value` and a newline.
@@ -106,11 +240,13 @@ pub(crate) fn tagged_json_line<T: Serialize>(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
 
     #[test]
     fn lines_keep_their_order_in_small_and_large_outputs() {
-        for count in [0, 1, 257, 100_003] {
+        for count in [0, 1, FIRST_BLOCK_ITEMS + 1, 100_003] {
             let mut written = Vec::new();
             write_lines(&mut written, (0..count).collect(), |item: usize, out| {
                 json_line(out, &item)
@@ -124,16 +260,76 @@ mod tests {
         }
     }
 
+    /// Text waiting for a slow output stays within the limit, also when short lines turn into long
+    /// ones and with a limit that every piece exceeds.
     #[test]
-    fn a_batch_is_sized_by_its_text_whatever_the_length_of_its_lines() {
-        for line in [1, 600, 7_000, 300_000, BATCH_BYTES * 2] {
-            let mut items = 64;
-            for _ in 0..20 {
-                items = next_batch_items(items, items * line);
-            }
-            assert_eq!(items, (BATCH_BYTES / line).max(1), "{line} bytes a line");
+    fn text_waiting_for_the_output_is_bounded_when_lines_become_longer() {
+        const RENDERERS: usize = 4;
+        const PIECE: usize = 1_000;
+        const LONG: usize = 5_000;
+        struct Slow<'a> {
+            waiting: &'a AtomicUsize,
+            written: usize,
         }
-        assert_eq!(next_batch_items(64, 64), 256);
+        impl Write for Slow<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+                self.waiting.fetch_sub(bytes.len(), Ordering::SeqCst);
+                self.written += bytes.len();
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for ahead_bytes in [1, 40_000] {
+            let (waiting, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let lengths = [vec![10; 2_000], vec![LONG; 600]].concat();
+            let expected = lengths.iter().sum::<usize>();
+            let mut output = Slow {
+                waiting: &waiting,
+                written: 0,
+            };
+            let limits = Limits {
+                renderers: RENDERERS,
+                piece_bytes: PIECE,
+                ahead_bytes,
+            };
+            write_lines_within(limits, &mut output, lengths, |length, out| {
+                let now = waiting.fetch_add(length, Ordering::SeqCst) + length;
+                most.fetch_max(now, Ordering::SeqCst);
+                out.resize(out.len() + length, b'x');
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(output.written, expected);
+            let bound = ahead_bytes + RENDERERS * (PIECE + LONG);
+            let most = most.into_inner();
+            assert!(most <= bound, "{most} bytes waited, over {bound}");
+        }
+    }
+
+    #[test]
+    fn a_block_holds_fewer_lines_the_longer_they_are() {
+        assert_eq!(items_per_block(8, 8 * 512), BLOCK_BYTES / 512);
+        assert_eq!(items_per_block(400, 400 * 64 * 1024), 4);
+        assert_eq!(items_per_block(8, 8 * 1_500_000), 1);
+        assert_eq!(items_per_block(8, 0), 4_096);
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_rendered_ends_the_output_before_it() {
+        let mut written = Vec::new();
+        let error = write_lines(&mut written, (0..1_000).collect(), |item: usize, out| {
+            if item == 700 {
+                return Err(serde::ser::Error::custom("no such line"));
+            }
+            json_line(out, &item)
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("no such line"), "{error}");
+        assert!(written.starts_with(b"0\n1\n2\n"));
+        assert!(!String::from_utf8(written).unwrap().contains("701"));
     }
 
     #[test]
@@ -141,8 +337,9 @@ mod tests {
         struct Closed(usize);
         impl Write for Closed {
             fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                // The first block holds a few of the items, so there is always a second write.
                 self.0 += 1;
-                if self.0 > 2 {
+                if self.0 > 1 {
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
                 Ok(bytes.len())

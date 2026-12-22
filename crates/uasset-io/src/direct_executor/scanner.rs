@@ -924,10 +924,11 @@ pub(crate) fn discover_paths(
     Ok((paths(files.packages), paths(files.sidecars)))
 }
 
-/// A file and the size its directory listing gave, so nothing has to open or stat it to know.
+/// A file and its size as its directory was listed, so nothing has to look it up again. `None`
+/// when the size could not be read: the file is still listed, and reading it reports why.
 pub(crate) struct ListedFile {
     pub(crate) path: PathBuf,
-    pub(crate) size: u64,
+    pub(crate) size: Option<u64>,
 }
 
 #[derive(Default)]
@@ -948,7 +949,7 @@ pub(crate) fn discover_files(
         match fs::metadata(root) {
             Ok(metadata) if metadata.is_file() => found.packages.push(ListedFile {
                 path: root.clone(),
-                size: metadata.len(),
+                size: Some(metadata.len()),
             }),
             _ => list_files_below(root, include_sidecars, cancellation, &mut found)?,
         }
@@ -975,8 +976,10 @@ fn list_files_below(
     fast_fs::visit_dir_entries(directory, |entry| {
         let mut visit = || {
             checkpoint(cancellation, "discovery")?;
-            let failed = |error| discovery_failure(&entry.path(), error);
-            let files = match entry.kind().map_err(failed)? {
+            let kind = entry
+                .kind()
+                .map_err(|error| discovery_failure(&entry.path(), error))?;
+            let files = match kind {
                 fast_fs::DirEntryKind::Directory => {
                     directories.push(entry.path());
                     return Ok(());
@@ -993,10 +996,9 @@ fn list_files_below(
                     }
                 }
             };
-            let (size, _) = entry.signature().map_err(failed)?;
             files.push(ListedFile {
                 path: entry.path(),
-                size,
+                size: entry.signature().ok().map(|(size, _)| size),
             });
             Ok(())
         };

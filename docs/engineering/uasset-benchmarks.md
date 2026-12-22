@@ -511,18 +511,22 @@ What `uasset scan --projection text` did around the parser, on the UE 4.27 proje
   Collected results stay in memory until the end anyway, so workers now read on. Streamed and staged
   requests keep the short window, and all requests keep the 256 MiB limit on package bytes in work.
 - One thread rendered and printed 1.66 million lines, each with its own write. Lines are now rendered
-  on every core and written in blocks.
+  on every core and written in blocks. At most 1 GiB of text, and one piece more a core, waits for
+  the output.
 
 Wall time including reading the output through a pipe, warm files, medians of interleaved runs on the
 same machine as above. Output was byte-identical in every run.
 
 | Project         |  Before |  After | Ratio | Peak memory, before and after |
 | --------------- | ------: | -----: | ----: | ----------------------------: |
-| UE 5 project A  |  2.25 s | 0.74 s |  3.0x |              0.65 to 0.80 GiB |
-| UE 5 project B  |  6.14 s | 1.83 s |  3.4x |              1.33 to 1.69 GiB |
-| UE 4.27 project | 19.67 s | 5.29 s |  3.7x |              1.96 to 2.54 GiB |
+| UE 5 project A  |  2.51 s | 0.78 s |  3.2x |              0.64 to 0.83 GiB |
+| UE 5 project B  |  6.62 s | 1.81 s |  3.7x |              1.29 to 1.81 GiB |
+| UE 4.27 project | 20.00 s | 5.30 s |  3.8x |              1.80 to 2.54 GiB |
 
-Peak memory rises because more packages are decoded at the same time. Texture and generic scans share
-the listing and the block output, and their output is also unchanged. A full-depth scan of project A,
-which prints 23 GB, went from 263 s to 100 s. It still holds every result until the last package is
-read, 53 GB before and 49 GB after, so scan a project that size at full depth in parts.
+Peak memory rises because more packages are decoded, and more text is ready, at the same time.
+Texture and generic scans share the listing and the block output, and their output is also unchanged.
+
+A full-depth scan of project A, which prints 23 GB, went from 263 s to 132 s (one run each). It holds
+every result until the last package is read, about 50 GiB before and after, so scan a project that
+size at full depth in parts. Its lines reach 375 MB: with a limit of 256 MiB on waiting text most
+cores waited behind a few of them, and one folder printed in 2.4 s instead of 0.9 s.

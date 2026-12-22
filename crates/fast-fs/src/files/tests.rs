@@ -255,6 +255,34 @@ fn listing_fails_as_read_dir_does() {
 }
 
 #[test]
+fn listing_says_which_files_are_read_only() {
+    let directory = TemporaryDirectory::new("read-only");
+    let read_only = directory.0.join("ReadOnly.uasset");
+    let writable = directory.0.join("Writable.uasset");
+    fs::write(&read_only, [1, 2, 3]).unwrap();
+    fs::write(&writable, [4, 5]).unwrap();
+    let mut permissions = fs::metadata(&read_only).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&read_only, permissions).unwrap();
+    let mut listed = BTreeMap::new();
+    visit_dir_entries(&directory.0, |entry| {
+        let (size, modified_nanos, read_only) = entry.signature_and_read_only()?;
+        assert_eq!(entry.signature()?, (size, modified_nanos));
+        listed.insert(entry.file_name().to_owned(), read_only);
+        Ok(true)
+    })
+    .unwrap();
+    assert_eq!(
+        listed.get(std::ffi::OsStr::new("ReadOnly.uasset")),
+        Some(&true)
+    );
+    assert_eq!(
+        listed.get(std::ffi::OsStr::new("Writable.uasset")),
+        Some(&false)
+    );
+}
+
+#[test]
 fn file_signature_matches_metadata() {
     let directory = TemporaryDirectory::new("signature");
     populate(&directory.0);

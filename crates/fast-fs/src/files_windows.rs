@@ -23,7 +23,7 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_NO_MORE_FILES, STATUS_NO_SUCH_FILE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_READONLY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
     FILE_FLAGS_AND_ATTRIBUTES, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
@@ -268,6 +268,7 @@ fn read_entry(entry: &[u8], name: &mut Vec<u16>) -> Option<(Listed, usize)> {
             kind,
             size: u64::try_from(size).unwrap_or(0),
             modified_nanos: filetime_nanos(modified),
+            read_only: attributes & FILE_ATTRIBUTE_READONLY != 0,
         },
         next,
     ))

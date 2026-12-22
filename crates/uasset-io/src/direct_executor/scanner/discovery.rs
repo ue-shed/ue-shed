@@ -285,9 +285,10 @@ fn visit_entry(
             } else {
                 return Ok(true);
             };
-            // Windows listings carry size and modification time; do not reopen a file to stat it.
-            let (size, modified_nanos) = entry
-                .signature()
+            // Windows listings carry size, modification time and the read-only attribute; do not
+            // reopen a file to stat it.
+            let (size, modified_nanos, read_only) = entry
+                .signature_and_read_only()
                 .map_err(|error| discovery_failure(&entry.path(), error))?;
             let directory = *stored.get_or_insert_with(|| signatures.directory(prefix));
             signatures.push_named(
@@ -297,6 +298,9 @@ fn visit_entry(
                 size,
                 modified_nanos,
             );
+            if read_only {
+                signatures.mark_last_read_only();
+            }
         }
         // Symbolic links and junctions are not followed.
         DirEntryKind::Other => {}

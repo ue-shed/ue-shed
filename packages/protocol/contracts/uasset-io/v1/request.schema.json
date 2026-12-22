@@ -1301,6 +1301,77 @@
 			"required": ["cacheRoot", "kind", "query"],
 			"additionalProperties": false
 		},
+		"UAssetIoProjectIndexImportContract": {
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string",
+					"enum": ["uasset-io"]
+				},
+				"version": {
+					"type": "object",
+					"properties": {
+						"major": {
+							"type": "number",
+							"enum": [1]
+						},
+						"minor": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 29
+								}
+							]
+						}
+					},
+					"required": ["major", "minor"],
+					"additionalProperties": false
+				}
+			},
+			"required": ["name", "version"],
+			"additionalProperties": false
+		},
+		"UAssetIoProjectIndexImportOperation": {
+			"type": "object",
+			"properties": {
+				"kind": {
+					"type": "string",
+					"enum": ["project_index_import"]
+				},
+				"cacheRoot": {
+					"$ref": "#/$defs/UAssetIoNonEmptyString"
+				},
+				"projectRoot": {
+					"$ref": "#/$defs/UAssetIoNonEmptyString"
+				},
+				"plugins": {
+					"type": "boolean"
+				},
+				"changes": {
+					"type": "boolean"
+				},
+				"maximumChanges": {
+					"$ref": "#/$defs/UAssetIoProjectIndexMaximumChanges"
+				},
+				"snapshotPath": {
+					"$ref": "#/$defs/UAssetIoNonEmptyString"
+				},
+				"changedPathsFile": {
+					"$ref": "#/$defs/UAssetIoNonEmptyString"
+				},
+				"onlyReadOnly": {
+					"type": "boolean"
+				},
+				"force": {
+					"type": "boolean"
+				},
+				"changedPaths": {
+					"not": {}
+				}
+			},
+			"required": ["kind", "cacheRoot", "projectRoot", "snapshotPath", "changedPathsFile"],
+			"additionalProperties": false
+		},
 		"UAssetIoBlueprintComparisonContract": {
 			"type": "object",
 			"properties": {
@@ -5419,6 +5490,25 @@
 						},
 						"operation": {
 							"$ref": "#/$defs/UAssetIoProjectIndexProjectedQueryOperation"
+						}
+					},
+					"required": ["limits", "requestId", "contract", "operation"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"limits": {
+							"$ref": "#/$defs/UAssetIoResourceLimits"
+						},
+						"requestId": {
+							"$ref": "#/$defs/UAssetIoNonEmptyString"
+						},
+						"contract": {
+							"$ref": "#/$defs/UAssetIoProjectIndexImportContract"
+						},
+						"operation": {
+							"$ref": "#/$defs/UAssetIoProjectIndexImportOperation"
 						}
 					},
 					"required": ["limits", "requestId", "contract", "operation"],

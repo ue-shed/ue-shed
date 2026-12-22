@@ -1,0 +1,24 @@
+{
+	"contract": {
+		"name": "uasset-io",
+		"version": {
+			"major": 1,
+			"minor": 29
+		}
+	},
+	"limits": {
+		"maximumOutputBytes": 1048576,
+		"timeoutMs": 600000
+	},
+	"operation": {
+		"cacheRoot": "C:/Caches/project-index",
+		"changedPathsFile": "C:/Temp/project-index-import/changed.txt",
+		"changes": true,
+		"force": true,
+		"kind": "project_index_import",
+		"onlyReadOnly": true,
+		"projectRoot": "C:/project",
+		"snapshotPath": "C:/Shared/project-index.ueshz"
+	},
+	"requestId": "project-index-import-001"
+}

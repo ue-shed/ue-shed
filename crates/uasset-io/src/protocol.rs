@@ -175,6 +175,24 @@ pub enum Operation {
         /// v1.25: as on `project_index_refresh`.
         maximum_changes: Option<u32>,
     },
+    /// v1.29: seed the index from another workspace's exported snapshot (block format or compact
+    /// transfer file) and refresh it in one step, streaming a refresh's events. Every file of the
+    /// same path, kind and size that `changedPathsFile` does not list (and that is read-only, with
+    /// `onlyReadOnly`) keeps its seeded entry with the local modified time instead of being read
+    /// again. Nothing is published unless the refresh commits; a committed index is replaced only
+    /// with `force`.
+    ProjectIndexImport {
+        cache_root: String,
+        project_root: String,
+        plugins: bool,
+        changes: bool,
+        maximum_changes: Option<u32>,
+        snapshot_path: String,
+        /// A UTF-8 file of project-relative paths, one per line, that differ from the snapshot.
+        changed_paths_file: String,
+        only_read_only: bool,
+        force: bool,
+    },
     ProjectIndexQuery {
         cache_root: String,
         page_encoding: Option<ProjectIndexPageEncoding>,
@@ -231,6 +249,10 @@ impl<'de> Deserialize<'de> for Operation {
             changes: Option<bool>,
             maximum_changes: Option<Option<u32>>,
             changed_paths: Option<Option<Vec<String>>>,
+            snapshot_path: Option<String>,
+            changed_paths_file: Option<String>,
+            only_read_only: Option<bool>,
+            force: Option<bool>,
             page_encoding: Option<Option<ProjectIndexPageEncoding>>,
             query: Option<ProjectIndexQuery>,
         }
@@ -287,6 +309,14 @@ impl<'de> Deserialize<'de> for Operation {
                     Some("maximumChanges")
                 } else if self.changed_paths.is_some() {
                     Some("changedPaths")
+                } else if self.snapshot_path.is_some() {
+                    Some("snapshotPath")
+                } else if self.changed_paths_file.is_some() {
+                    Some("changedPathsFile")
+                } else if self.only_read_only.is_some() {
+                    Some("onlyReadOnly")
+                } else if self.force.is_some() {
+                    Some("force")
                 } else if self.page_encoding.is_some() {
                     Some("pageEncoding")
                 } else if self.query.is_some() {
@@ -374,6 +404,18 @@ impl<'de> Deserialize<'de> for Operation {
                         "changedPaths" => {
                             set_once(&mut s.changed_paths, map.next_value()?, "changedPaths")?
                         }
+                        "snapshotPath" => {
+                            set_once(&mut s.snapshot_path, map.next_value()?, "snapshotPath")?
+                        }
+                        "changedPathsFile" => set_once(
+                            &mut s.changed_paths_file,
+                            map.next_value()?,
+                            "changedPathsFile",
+                        )?,
+                        "onlyReadOnly" => {
+                            set_once(&mut s.only_read_only, map.next_value()?, "onlyReadOnly")?
+                        }
+                        "force" => set_once(&mut s.force, map.next_value()?, "force")?,
                         "pageEncoding" => {
                             set_once(&mut s.page_encoding, map.next_value()?, "pageEncoding")?
                         }
@@ -559,6 +601,29 @@ impl<'de> Deserialize<'de> for Operation {
                         changes: s.changes.take().unwrap_or(false),
                         maximum_changes: s.maximum_changes.take().flatten(),
                     },
+                    "project_index_import" => Operation::ProjectIndexImport {
+                        cache_root: s
+                            .cache_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("cacheRoot"))?,
+                        project_root: s
+                            .project_root
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("projectRoot"))?,
+                        plugins: s.plugins.take().unwrap_or(false),
+                        changes: s.changes.take().unwrap_or(false),
+                        maximum_changes: s.maximum_changes.take().flatten(),
+                        snapshot_path: s
+                            .snapshot_path
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("snapshotPath"))?,
+                        changed_paths_file: s
+                            .changed_paths_file
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("changedPathsFile"))?,
+                        only_read_only: s.only_read_only.take().unwrap_or(false),
+                        force: s.force.take().unwrap_or(false),
+                    },
                     "project_index_query" => Operation::ProjectIndexQuery {
                         cache_root: s
                             .cache_root
@@ -610,6 +675,7 @@ impl<'de> Deserialize<'de> for Operation {
                                 "project_index_status",
                                 "project_index_refresh",
                                 "project_index_rebuild",
+                                "project_index_import",
                                 "project_index_query",
                                 "project_index_count",
                             ],
@@ -1086,6 +1152,8 @@ pub enum OperationKind {
     ProjectIndexRefresh,
     #[serde(rename = "project_index_rebuild")]
     ProjectIndexRebuild,
+    #[serde(rename = "project_index_import")]
+    ProjectIndexImport,
     #[serde(rename = "project_index_query")]
     ProjectIndexQuery,
 }
@@ -1707,6 +1775,33 @@ fn validate_request(request: &Request) -> Result<(), ProtocolError> {
             }
             validate_non_empty(cache_root, "cacheRoot")?;
             validate_non_empty(project_root, "projectRoot")
+        }
+        Operation::ProjectIndexImport {
+            cache_root,
+            project_root,
+            maximum_changes,
+            snapshot_path,
+            changed_paths_file,
+            ..
+        } => {
+            if request.contract.version.minor < 29 {
+                return Err(ProtocolError(
+                    "project_index_import requires uasset-io v1.29".into(),
+                ));
+            }
+            if let Some(maximum) = maximum_changes
+                && (*maximum == 0
+                    || *maximum as usize
+                        > crate::direct_executor::PROJECT_INDEX_MAX_REPORTED_CHANGES_LIMIT)
+            {
+                return Err(ProtocolError(
+                    "maximumChanges must be between 1 and 1048576".into(),
+                ));
+            }
+            validate_non_empty(cache_root, "cacheRoot")?;
+            validate_non_empty(project_root, "projectRoot")?;
+            validate_non_empty(snapshot_path, "snapshotPath")?;
+            validate_non_empty(changed_paths_file, "changedPathsFile")
         }
         Operation::ProjectIndexQuery {
             cache_root, query, ..
@@ -2581,6 +2676,46 @@ mod game_text_contract_tests {
             serde_json::json!(vec!["Content/A.uasset"; MAX_CHANGED_PATHS + 1]);
         assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
         decode_event(include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/project-index-inventory-digest-summary-result-event.json")).unwrap();
+    }
+
+    #[test]
+    fn imports_need_minor_29_a_changed_path_file_and_no_changed_paths() {
+        use super::{Operation, decode_request};
+        const VALID: &[u8] = include_bytes!(
+            "../../../packages/protocol/contracts/uasset-io/v1/fixtures/valid/project-index-import-request.json"
+        );
+        let request = decode_request(VALID).unwrap();
+        assert_eq!(
+            request.operation,
+            Operation::ProjectIndexImport {
+                cache_root: "C:/Caches/project-index".into(),
+                project_root: "C:/project".into(),
+                plugins: false,
+                changes: true,
+                maximum_changes: None,
+                snapshot_path: "C:/Shared/project-index.ueshz".into(),
+                changed_paths_file: "C:/Temp/project-index-import/changed.txt".into(),
+                only_read_only: true,
+                force: true,
+            }
+        );
+        for invalid in [
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/project-index-import-request-old-minor.json").as_slice(),
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/project-index-import-request-changed-paths.json").as_slice(),
+            include_bytes!("../../../packages/protocol/contracts/uasset-io/v1/fixtures/invalid/project-index-import-request-no-changed-paths-file.json").as_slice(),
+        ] {
+            assert!(decode_request(invalid).is_err());
+        }
+        let mut value: serde_json::Value = serde_json::from_slice(VALID).unwrap();
+        value["operation"]["snapshotPath"] = serde_json::json!("  ");
+        assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
+        let mut value: serde_json::Value = serde_json::from_slice(VALID).unwrap();
+        value["operation"]["maximumChanges"] = serde_json::json!(0);
+        assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
+        // Other operations take none of the import's fields.
+        let mut value: serde_json::Value = serde_json::from_slice(VALID).unwrap();
+        value["operation"]["kind"] = serde_json::json!("project_index_refresh");
+        assert!(decode_request(&serde_json::to_vec(&value).unwrap()).is_err());
     }
 
     #[test]

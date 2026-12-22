@@ -672,6 +672,30 @@ pub trait Catalog {
         self.observe_unchanged(token, &relative_path.to_string())
     }
 
+    /// Whether the committed generation is a seed this Catalog installed and has not refreshed
+    /// yet, the only generation whose entries a host may vouch for. Adapters that cannot carry
+    /// vouched entries say no.
+    fn accepts_vouched_entries(&self) -> bool {
+        false
+    }
+
+    /// Carries the entry at `committed_index` (at `relative_path`) as
+    /// [`Catalog::observe_unchanged_committed`] does, but committed with the local
+    /// `modified_nanos`: the host vouched that the file matches the seeded entry. Fails unless
+    /// [`Catalog::accepts_vouched_entries`].
+    fn observe_vouched_committed(
+        &mut self,
+        token: &StagingToken,
+        relative_path: SplitPath<'_>,
+        committed_index: usize,
+        modified_nanos: u64,
+    ) -> Result<(), CatalogError> {
+        let _ = (token, relative_path, committed_index, modified_nanos);
+        Err(CatalogError::InvalidRequest {
+            message: "this Catalog cannot carry vouched entries".into(),
+        })
+    }
+
     /// Stage evidence for a new or changed entry.
     #[allow(dead_code)]
     fn stage_observed(

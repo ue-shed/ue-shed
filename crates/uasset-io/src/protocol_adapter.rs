@@ -628,6 +628,7 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::ProjectIndexStatus { .. } => "project_index_status",
         Operation::ProjectIndexRefresh { .. } => "project_index_refresh",
         Operation::ProjectIndexRebuild { .. } => "project_index_rebuild",
+        Operation::ProjectIndexImport { .. } => "project_index_import",
         Operation::ProjectIndexQuery { .. } => "project_index_query",
         Operation::ProjectIndexCount { .. } => "project_index_count",
     }
@@ -653,12 +654,13 @@ fn execute_direct(
                 | Operation::ProjectIndexStatus { .. }
                 | Operation::ProjectIndexRefresh { .. }
                 | Operation::ProjectIndexRebuild { .. }
+                | Operation::ProjectIndexImport { .. }
                 | Operation::GameTextIndex { .. }
         )
     {
         return Err(Failure::new(
             "unsupported_session_operation",
-            "protocol-session accepts inspect, blueprint, compare_blueprints, authoring, package_header, and project index query/count/status/refresh/rebuild operations",
+            "protocol-session accepts inspect, blueprint, compare_blueprints, authoring, package_header, and project index query/count/status/refresh/rebuild/import operations",
             false,
         ));
     }
@@ -1072,6 +1074,7 @@ fn execute_direct(
                 changes: *changes,
                 maximum_changes: change_limit(*maximum_changes),
                 changed_paths: changed_paths.clone().unwrap_or_default(),
+                import: None,
             },
         ),
         Operation::ProjectIndexRebuild {
@@ -1094,6 +1097,39 @@ fn execute_direct(
                 changes: *changes,
                 maximum_changes: change_limit(*maximum_changes),
                 changed_paths: Vec::new(),
+                import: None,
+            },
+        ),
+        Operation::ProjectIndexImport {
+            cache_root,
+            project_root,
+            plugins,
+            changes,
+            maximum_changes,
+            snapshot_path,
+            changed_paths_file,
+            only_read_only,
+            force,
+        } => execute_project_index_refresh(
+            emitter,
+            cancellation,
+            cache_root,
+            project_root,
+            query_session
+                .as_deref_mut()
+                .map(|session| &mut session.verified_snapshots),
+            direct_executor::RefreshOptions {
+                scope: index_scope(*plugins),
+                rebuild: false,
+                changes: *changes,
+                maximum_changes: change_limit(*maximum_changes),
+                changed_paths: Vec::new(),
+                import: Some(direct_executor::ImportOptions {
+                    snapshot_path: snapshot_path.into(),
+                    changed_paths_file: changed_paths_file.into(),
+                    only_read_only: *only_read_only,
+                    force: *force,
+                }),
             },
         ),
         Operation::ProjectIndexCount {

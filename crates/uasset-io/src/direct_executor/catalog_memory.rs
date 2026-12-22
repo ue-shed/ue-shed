@@ -41,11 +41,24 @@ pub struct MemoryCatalog {
     project_id: Option<ProjectId>,
     committed: Option<CommittedState>,
     staging: Option<StagingState>,
+    /// Whether the committed generation is a seed no refresh has committed over yet.
+    seeded: bool,
 }
 
 impl MemoryCatalog {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A catalog holding `exporter`'s committed generation as a seed another workspace imported,
+    /// as a binary Catalog holds an exported snapshot it staged for an import.
+    pub fn seeded_from(exporter: &Self) -> Self {
+        Self {
+            project_id: exporter.project_id.clone(),
+            committed: exporter.committed.clone(),
+            staging: None,
+            seeded: exporter.committed.is_some(),
+        }
     }
 
     fn require_project(&self, project_id: &ProjectId) -> Result<(), CatalogError> {
@@ -130,6 +143,42 @@ impl Catalog for MemoryCatalog {
         }
         staging.observed.insert(relative_path.to_owned());
         Ok(())
+    }
+
+    fn accepts_vouched_entries(&self) -> bool {
+        self.seeded
+    }
+
+    fn observe_vouched_committed(
+        &mut self,
+        token: &StagingToken,
+        relative_path: super::signature_arena::SplitPath<'_>,
+        _committed_index: usize,
+        modified_nanos: u64,
+    ) -> Result<(), CatalogError> {
+        if !self.seeded {
+            return Err(CatalogError::InvalidRequest {
+                message: "only a seed accepts vouched entries".to_owned(),
+            });
+        }
+        let path = relative_path.to_string();
+        let row = self
+            .committed
+            .as_ref()
+            .and_then(|state| state.rows.get(&path))
+            .cloned()
+            .ok_or_else(|| CatalogError::InvalidRequest {
+                message: format!("vouched entry {path} is not committed"),
+            })?;
+        let mut signature = row.signature;
+        signature.modified_nanos = modified_nanos;
+        self.stage_observed(
+            token,
+            StagedPackage {
+                signature,
+                header: row.header,
+            },
+        )
     }
 
     fn stage_observed(
@@ -222,6 +271,7 @@ impl Catalog for MemoryCatalog {
         summary.inventory_digest = (summary.completeness == super::catalog::Completeness::Complete)
             .then(|| inventory_sum(&rows).digest(summary.package_count));
         self.ensure_project(summary.project_id.clone());
+        self.seeded = false;
         self.committed = Some(CommittedState {
             generation: token.generation,
             summary,
@@ -246,6 +296,7 @@ impl Catalog for MemoryCatalog {
     fn clear_for_rebuild(&mut self) -> Result<(), CatalogError> {
         self.staging = None;
         self.committed = None;
+        self.seeded = false;
         Ok(())
     }
 
@@ -299,6 +350,10 @@ impl Catalog for MemoryCatalog {
 }
 
 impl CatalogSnapshot for MemoryCatalog {
+    fn committed_inventory_is_local(&self) -> bool {
+        !self.seeded
+    }
+
     fn committed_entries(&self) -> Result<Vec<CatalogSnapshotEntry>, CatalogError> {
         Ok(self
             .committed

@@ -797,6 +797,24 @@ const ProjectIndexChangedPathsOperation = Schema.Struct({
 	)
 }).annotate({ identifier: "UAssetIoProjectIndexChangedPathsOperation" });
 /**
+ * v1.29: seed from an exported snapshot (block or compact) and refresh in one step. Files of the
+ * snapshot's path, kind and size that `changedPathsFile` (UTF-8, one path per line) does not list
+ * keep their entries. Publishes nothing unless it commits; an existing index fails with
+ * `project_index_exists` unless `force`. See the contract README.
+ */
+const ProjectIndexImportOperation = Schema.Struct({
+	kind: Schema.Literal("project_index_import"),
+	...UAssetIoProjectIndexTarget,
+	plugins: Schema.optionalKey(Schema.Boolean),
+	changes: Schema.optionalKey(Schema.Boolean),
+	maximumChanges: Schema.optionalKey(ProjectIndexMaximumChanges),
+	snapshotPath: NonEmptyString,
+	changedPathsFile: NonEmptyString,
+	onlyReadOnly: Schema.optionalKey(Schema.Boolean),
+	force: Schema.optionalKey(Schema.Boolean),
+	changedPaths: Schema.optionalKey(Schema.Never)
+}).annotate({ identifier: "UAssetIoProjectIndexImportOperation" });
+/**
  * Every operation a request can carry, discriminated by `kind`. String fields are trimmed and
  * must be non-empty; an explicit empty `paths` array selects zero work, not the project root.
  */
@@ -806,6 +824,7 @@ export const UAssetIoOperation = Schema.Union([
 	...ProjectIndexDependencyOperation.members,
 	...ProjectIndexChangeLimitOperation.members,
 	ProjectIndexChangedPathsOperation,
+	ProjectIndexImportOperation,
 	ProjectIndexProjectedQueryOperation,
 	CompareBlueprintsOperation,
 	PackageHeaderOperation,
@@ -931,6 +950,18 @@ export const UAssetIoRequest = Schema.Union([
 			Schema.fieldsAssign({
 				version: Schema.Struct({
 					major: Schema.Literal(1),
+					minor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(29))
+				})
+			})
+		).annotate({ identifier: "UAssetIoProjectIndexImportContract" }),
+		operation: ProjectIndexImportOperation
+	}),
+	Schema.Struct({
+		...RequestFields,
+		contract: UAssetIoContract.pipe(
+			Schema.fieldsAssign({
+				version: Schema.Struct({
+					major: Schema.Literal(1),
 					minor: Schema.Int.check(Schema.isGreaterThanOrEqualTo(21))
 				})
 			})
@@ -1017,6 +1048,7 @@ const UAssetIoOperationKind = Schema.Literals([
 	"project_index_status",
 	"project_index_refresh",
 	"project_index_rebuild",
+	"project_index_import",
 	"project_index_query",
 	"project_index_count"
 ]);

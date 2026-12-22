@@ -333,6 +333,27 @@ properties are read and validated but left out of `assets`. Without it every pro
 The worker rejects the operation below minor 28, and an empty or oversized `classes` or
 `properties`, before `accepted`.
 
+Minor version 1.29 adds `project_index_import`: seed the index from a snapshot another workspace
+exported and refresh it, in one step, with a refresh's events and summary. It takes a refresh's
+`cacheRoot`, `projectRoot`, `plugins`, `changes` and `maximumChanges`, plus `snapshotPath` (a
+block-format export or a compact one; the worker tells them apart by their first bytes) and
+`changedPathsFile`, a UTF-8 file of the project-relative paths that differ from the snapshot, one
+per line (`\n` or `\r\n`, blank lines skipped), in any case, order and separator, duplicates
+allowed; an empty file says none do, and paths that name no file are ignored. A path that is
+absolute, names a parent (`..`) or holds a NUL fails the request with `invalid_request` before
+anything is installed. A file of the snapshot's path, kind and size that the list does not name
+keeps its snapshot entry with the local modified time instead of being read; with
+`onlyReadOnly: true`, a writable file is read as well. A package with a sidecar is kept only if
+every file of its bundle is. Every other file is read as a refresh reads it, and plugin headers are
+always read again, since a snapshot carries no mount table to trust them with. `changedPackages`
+counts the packages read, and the change report (with `changes: true`) lists the files not kept
+from the snapshot and the snapshot's files that are gone, relative to the snapshot's generation.
+Nothing is published until the refresh commits: a request that fails or is cancelled leaves the
+cache as it was. An existing index fails the request with `project_index_exists` unless `force` is
+true, and is replaced only when the import commits. If the host wrongly leaves a changed file off
+the list, its entry stays wrong until the file next changes. The worker rejects the operation
+below minor 29, and with `changedPaths`, before `accepted`; `protocol-session` runs it too.
+
 ### Active package input budget
 
 `limits.maximumInFlightPackageBytes` is an optional positive integer byte limit for text and

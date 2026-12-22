@@ -16,6 +16,7 @@ use super::catalog::{
     StagingToken, is_map_path, project_id_for,
 };
 use super::inventory_digest::bundle_stem;
+use super::project_import::{Vouching, bundle_stem_hash};
 use super::signature_arena::{SignatureArena, SplitPath};
 use super::{Failure, checkpoint};
 
@@ -375,7 +376,7 @@ pub fn refresh_listing_changes<C: CatalogSnapshot, S: ProjectScanner>(
         catalog,
         scanner,
         project_root,
-        false,
+        Walk::Refresh,
         maximum_changes,
         cancellation,
         &mut on_progress,
@@ -417,7 +418,37 @@ pub fn rebuild_listing_changes<C: CatalogSnapshot, S: ProjectScanner>(
         catalog,
         scanner,
         project_root,
-        true,
+        Walk::Rebuild,
+        maximum_changes,
+        cancellation,
+        &mut on_progress,
+    )
+}
+
+/// An import's first refresh: a walk that carries each committed entry the host vouches for (same
+/// path, kind and size, not listed as changed, read-only when that is required, and nothing else
+/// in its bundle changed) with the local modified time instead of reading its header again. Every
+/// other entry is compared and read as a walk does. Only a Catalog holding a seed it has not
+/// refreshed yet accepts it; see [`Catalog::accepts_vouched_entries`].
+pub fn import_listing_changes<C: CatalogSnapshot, S: ProjectScanner>(
+    catalog: &mut C,
+    scanner: &S,
+    project_root: &str,
+    vouching: &Vouching,
+    maximum_changes: usize,
+    cancellation: &CancellationToken,
+    mut on_progress: impl FnMut(RefreshProgress),
+) -> Result<Vec<RefreshEvent>, CoordinatorError> {
+    if !catalog.accepts_vouched_entries() {
+        return Err(CoordinatorError::InvalidRequest {
+            message: "only a seeded Project Index that has not been refreshed yet can carry entries a host vouches for".to_owned(),
+        });
+    }
+    run_refresh(
+        catalog,
+        scanner,
+        project_root,
+        Walk::Import(vouching),
         maximum_changes,
         cancellation,
         &mut on_progress,
@@ -458,7 +489,7 @@ pub fn refresh_changed_paths<C: CatalogSnapshot, S: ProjectScanner>(
             catalog,
             scanner,
             project_root,
-            false,
+            Walk::Refresh,
             maximum_changes,
             cancellation,
             &mut on_progress,
@@ -510,7 +541,7 @@ pub fn refresh_changed_directories<C: CatalogSnapshot, S: ProjectScanner>(
             catalog,
             scanner,
             project_root,
-            false,
+            Walk::Refresh,
             maximum_changes,
             cancellation,
             &mut on_progress,
@@ -933,15 +964,28 @@ fn run_targeted_refresh<C: CatalogSnapshot, S: ProjectScanner>(
     }
 }
 
+/// What a walk reads: changed entries, every header, or changed entries less those a host vouches for.
+#[derive(Clone, Copy)]
+enum Walk<'a> {
+    Refresh,
+    Rebuild,
+    Import(&'a Vouching),
+}
+
 fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
     catalog: &mut C,
     scanner: &S,
     project_root: &str,
-    rebuild: bool,
+    walk: Walk<'_>,
     maximum_changes: usize,
     cancellation: &CancellationToken,
     on_progress: &mut dyn FnMut(RefreshProgress),
 ) -> Result<Vec<RefreshEvent>, CoordinatorError> {
+    let rebuild = matches!(walk, Walk::Rebuild);
+    let vouching = match walk {
+        Walk::Import(vouching) => Some(vouching),
+        Walk::Refresh | Walk::Rebuild => None,
+    };
     let project_id = project_id_for(project_root, scanner.scope());
     let mut events = vec![RefreshEvent::Started { rebuild }];
     let base_generation = catalog.committed_generation();
@@ -978,6 +1022,7 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
         let comparison = compare(
             catalog,
             &enumerated,
+            vouching,
             &mounts,
             total_packages,
             &mut changes,
@@ -1003,6 +1048,13 @@ fn run_refresh<C: CatalogSnapshot, S: ProjectScanner>(
         let mut changed_sidecars = Vec::new();
         for (row, reuse) in comparison.reuse.iter().enumerate() {
             match reuse {
+                Some(committed_index) if comparison.vouched.get(row) == Some(&true) => catalog
+                    .observe_vouched_committed(
+                        staging,
+                        enumerated.path(row),
+                        *committed_index as usize,
+                        enumerated.modified_nanos(row),
+                    )?,
                 Some(committed_index) => catalog.observe_unchanged_committed(
                     staging,
                     enumerated.path(row),
@@ -1186,6 +1238,9 @@ fn commit<C: Catalog>(
 struct Comparison {
     /// For each enumerated entry, the committed entry it reuses unchanged, else `None`.
     reuse: Vec<Option<u32>>,
+    /// For each enumerated entry, whether it reuses its committed entry on the host's word (its
+    /// modified time differs); empty unless the refresh imports.
+    vouched: Vec<bool>,
     package_count: u64,
     map_count: u64,
     changed_packages: u64,
@@ -1194,9 +1249,19 @@ struct Comparison {
 
 /// Merges the enumeration with the committed entries (both in path order) as the Catalog visits
 /// them: which entries reuse their committed evidence, what changed, and what was removed.
+///
+/// With `vouching`, an entry whose modified time differs is still carried when the host vouches
+/// for it: same kind and size, not listed as changed, read-only when that is required. A bundle (a
+/// package and its sidecars) is carried whole or not at all: once any of its files is new, gone,
+/// listed or differs otherwise, its vouched files are compared as a walk compares them.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the comparison reports progress and changes and honours cancellation"
+)]
 fn compare<C: CatalogSnapshot>(
     catalog: &C,
     enumerated: &SignatureArena,
+    vouching: Option<&Vouching>,
     mounts: &[MountPoint],
     total_packages: u64,
     changes: &mut ChangeReport,
@@ -1210,11 +1275,19 @@ fn compare<C: CatalogSnapshot>(
             && matches!(catalog.status(), CatalogStatus::Ready { summary } if summary.mounts == mounts));
     let mut comparison = Comparison {
         reuse: Vec::with_capacity(enumerated.len()),
+        vouched: if vouching.is_some() {
+            Vec::with_capacity(enumerated.len())
+        } else {
+            Vec::new()
+        },
         package_count: 0,
         map_count: 0,
         changed_packages: 0,
         removed_packages: 0,
     };
+    // Bundles with a file the host cannot vouch for, by stem hash; vouched rows waiting on them.
+    let mut tainted = Vec::new();
+    let mut pending = Vec::new();
     let mut completed_packages = 0_u64;
     // Records enumerated entry `row` against the committed entry at its path, if there is one.
     let mut observe = |comparison: &mut Comparison,
@@ -1229,19 +1302,29 @@ fn compare<C: CatalogSnapshot>(
             completed_packages += 1;
         }
         // Entries are paired only with the committed entry at their own path.
-        let unchanged = prior.is_some_and(|prior| {
-            prior.kind == kind
-                && prior.size == enumerated.size(row)
-                && prior.modified_nanos == enumerated.modified_nanos(row)
-        });
+        let same_file =
+            prior.is_some_and(|prior| prior.kind == kind && prior.size == enumerated.size(row));
+        // An import reads every file the host lists, whatever its signature.
+        let listed = vouching.is_some_and(|vouching| vouching.changed.contains(path));
+        let unchanged = same_file
+            && !listed
+            && prior.is_some_and(|prior| prior.modified_nanos == enumerated.modified_nanos(row));
+        let vouched = !unchanged
+            && same_file
+            && !listed
+            && vouching
+                .is_some_and(|vouching| !vouching.only_read_only || enumerated.read_only(row));
         // A changed file differs on disk; a reused profile or a failed read is re-read
         // without counting as a change.
-        if !unchanged {
+        if !unchanged && !vouched {
             changes.changed(&path);
+            if vouching.is_some() {
+                tainted.push(bundle_stem_hash(path));
+            }
         }
         let reuse = prior
             .filter(|prior| {
-                unchanged
+                (unchanged || vouched)
                     && (kind == EntryKind::Sidecar
                         || (prior.header_profile_version == Some(INDEX_PROFILE_VERSION)
                             && !prior.header_failure
@@ -1250,6 +1333,13 @@ fn compare<C: CatalogSnapshot>(
             .map(|prior| prior.handle);
         if reuse.is_none() && kind == EntryKind::Package {
             comparison.changed_packages += 1;
+        }
+        if vouching.is_some() {
+            let carried = vouched && reuse.is_some();
+            if carried {
+                pending.push(row as u32);
+            }
+            comparison.vouched.push(carried);
         }
         comparison.reuse.push(reuse);
         if kind == EntryKind::Package {
@@ -1263,6 +1353,7 @@ fn compare<C: CatalogSnapshot>(
         }
         Ok(())
     };
+    let mut removed_stems = Vec::new();
     let mut next = 0;
     catalog.visit_committed_entries(&mut |prior| {
         while next < enumerated.len() && enumerated.cmp_path(next, prior.relative_path).is_lt() {
@@ -1280,11 +1371,40 @@ fn compare<C: CatalogSnapshot>(
             if prior.kind == EntryKind::Package {
                 comparison.removed_packages += 1;
             }
+            if vouching.is_some() {
+                removed_stems.push(bundle_stem_hash(SplitPath {
+                    head: "",
+                    tail: prior.relative_path,
+                }));
+            }
         }
         Ok(())
     })?;
     for row in next..enumerated.len() {
         observe(&mut comparison, changes, row, None)?;
+    }
+    tainted.extend(removed_stems);
+    if !pending.is_empty() && !tainted.is_empty() {
+        tainted.sort_unstable();
+        tainted.dedup();
+        let mut demoted = false;
+        for row in pending {
+            let row = row as usize;
+            let path = enumerated.path(row);
+            if tainted.binary_search(&bundle_stem_hash(path)).is_err() {
+                continue;
+            }
+            comparison.vouched[row] = false;
+            comparison.reuse[row] = None;
+            changes.changed(&path);
+            if enumerated.kind(row) == EntryKind::Package {
+                comparison.changed_packages += 1;
+            }
+            demoted = true;
+        }
+        if demoted {
+            changes.sort_changed();
+        }
     }
     Ok(comparison)
 }
@@ -1454,6 +1574,11 @@ impl ChangeReport {
         self.changes.complete
     }
 
+    /// Puts the changed paths back in path order after some were reported out of it.
+    fn sort_changed(&mut self) {
+        self.changes.changed.sort_unstable();
+    }
+
     fn finish(mut self) -> RefreshChanges {
         if !self.changes.complete {
             self.changes.changed.clear();
@@ -1515,7 +1640,16 @@ mod tests {
     use crate::direct_executor::catalog_conformance::catalog_conformance_tests;
     use crate::direct_executor::catalog_memory::MemoryCatalog;
 
+    use crate::direct_executor::import_conformance::import_conformance_tests;
+
     catalog_conformance_tests!(memory_adapter, MemoryCatalog::new);
+    import_conformance_tests!(
+        memory_imports,
+        MemoryCatalog::new,
+        |exporter: &MemoryCatalog, _mounts: &[crate::direct_executor::catalog::MountPoint]| {
+            MemoryCatalog::seeded_from(exporter)
+        }
+    );
 
     #[test]
     fn worker_signature_error_is_propagated_without_publishing_partial_evidence() {

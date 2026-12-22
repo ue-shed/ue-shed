@@ -74,6 +74,7 @@ fn candidates(
         changes: false,
         maximum_changes: 0,
         changed_paths: Vec::new(),
+        import: None,
     };
     refresh(&mut catalog, project_root, &options, cancellation, |_| {})?;
     checkpoint(cancellation, "discovery")?;

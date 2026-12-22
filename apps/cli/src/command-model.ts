@@ -565,6 +565,8 @@ export const CliCommand = Schema.TaggedUnion({
 		outputPath: Schema.String,
 		cacheRoot: Schema.optionalKey(Schema.String),
 		plugins: Schema.optionalKey(Schema.Boolean),
+		compact: Schema.optionalKey(Schema.Boolean),
+		compactLevel: Schema.optionalKey(PositiveInt),
 		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
 		...Reader
 	},
@@ -573,6 +575,17 @@ export const CliCommand = Schema.TaggedUnion({
 		snapshotPath: Schema.String,
 		cacheRoot: Schema.optionalKey(Schema.String),
 		plugins: Schema.optionalKey(Schema.Boolean),
+		force: Schema.optionalKey(Schema.Boolean),
+		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
+		...Reader
+	},
+	ProjectIndexImport: {
+		...Project,
+		snapshotPath: Schema.String,
+		changedPathsFile: Schema.String,
+		cacheRoot: Schema.optionalKey(Schema.String),
+		plugins: Schema.optionalKey(Schema.Boolean),
+		onlyReadOnly: Schema.optionalKey(Schema.Boolean),
 		force: Schema.optionalKey(Schema.Boolean),
 		format: Schema.optionalKey(Schema.Literals(["text", "json"])),
 		...Reader

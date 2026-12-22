@@ -49,6 +49,10 @@ const runProjectIndexSeed = lazyWorkflow(
 	() => import("../workflows/project-index-diagnostics.js"),
 	(module) => module.runProjectIndexSeed
 );
+const runProjectIndexImport = lazyWorkflow(
+	() => import("../workflows/project-index-diagnostics.js"),
+	(module) => module.runProjectIndexImport
+);
 const runProjectIndexWarm = lazyWorkflow(
 	() => import("../workflows/project-index-diagnostics.js"),
 	(module) => module.runProjectIndexWarm
@@ -398,14 +402,29 @@ const exportCommand = Command.make(
 	"export",
 	{
 		...portabilityFlags,
-		outputPath: Argument.String("output-file")
+		outputPath: Argument.String("output-file"),
+		compact: Flag.Boolean("compact").pipe(
+			Flag.withDescription(
+				"Write a smaller compact transfer file; seed and import read either format."
+			),
+			Flag.optional
+		),
+		compactLevel: positiveIntegerFlag(
+			"compact-level",
+			"--compact-level requires a zstd level from 1 to 22"
+		).pipe(Flag.optional)
 	},
-	({ outputPath, ...rest }) =>
-		runProjectIndexExport({
+	({ outputPath, compact, compactLevel, ...rest }) => {
+		const compactValue = optionalValue(compact);
+		const levelValue = optionalValue(compactLevel);
+		return runProjectIndexExport({
 			_tag: "ProjectIndexExport",
 			outputPath,
+			...(compactValue === undefined ? undefined : { compact: compactValue }),
+			...(levelValue === undefined ? undefined : { compactLevel: levelValue }),
 			...sharedPortabilityFields(rest)
-		})
+		});
+	}
 ).pipe(
 	Command.withDescription(
 		"Export the committed Project Index generation as a single portable .catalog snapshot."
@@ -431,6 +450,43 @@ const seedCommand = Command.make(
 ).pipe(
 	Command.withDescription(
 		"Validate and install a portable .catalog snapshot into the local Project Index cache."
+	)
+);
+
+const importCommand = Command.make(
+	"import",
+	{
+		...portabilityFlags,
+		snapshotPath: Argument.String("snapshot-file"),
+		changed: Flag.String("changed").pipe(
+			Flag.withDescription(
+				"File of the project-relative paths that differ from the snapshot, one per line (empty: none)."
+			)
+		),
+		readOnlyOnly: Flag.Boolean("read-only-only").pipe(
+			Flag.withDescription("Read writable files again instead of keeping their entries."),
+			Flag.optional
+		),
+		force: Flag.Boolean("force").pipe(
+			Flag.withDescription("Replace an existing Project Index if the import commits."),
+			Flag.optional
+		)
+	},
+	({ snapshotPath, changed, readOnlyOnly, force, ...rest }) => {
+		const readOnlyValue = optionalValue(readOnlyOnly);
+		const forceValue = optionalValue(force);
+		return runProjectIndexImport({
+			_tag: "ProjectIndexImport",
+			snapshotPath,
+			changedPathsFile: changed,
+			...(readOnlyValue === undefined ? undefined : { onlyReadOnly: readOnlyValue }),
+			...(forceValue === undefined ? undefined : { force: forceValue }),
+			...sharedPortabilityFields(rest)
+		});
+	}
+).pipe(
+	Command.withDescription(
+		"Seed the Project Index from another workspace's snapshot and refresh it, reading only files that differ."
 	)
 );
 
@@ -483,6 +539,7 @@ export const projectIndexCommand = Command.make("project-index").pipe(
 		subclassesCommand,
 		exportCommand,
 		seedCommand,
+		importCommand,
 		warmCommand
 	])
 );

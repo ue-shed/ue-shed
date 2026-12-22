@@ -48,13 +48,13 @@ common: `SavePackage` writes no table for packages with script bytecode (every c
 and Widget Blueprint), text keyed with a stale package localization ID, or text initialized from a
 string. Those packages, packages saved before the table existed, and unreadable tables keep the
 decode-error-or-text-capable-gap rule. uasset-io 1.18 reports `may_contain_text` on every gap and
-`textGapCounts` beside the complete per-reason `gapCounts`. Numeric values, names, object references,
-soft paths and source-proven text-free native layouts retain their gaps without forcing partial
-status. Missing type information remains text-capable. The table does not depend on running a
-gather; the editor writes it on
-every uncooked save. The project-level `SkipGatherCache` setting is not modelled.
-`complete` does not certify parity with every Unreal gather source.
-Excluded packages have `not_gatherable`, which does not prove the absence of text.
+`textGapCounts` beside the complete per-reason `gapCounts`. Numeric values, names, object
+references, soft paths and source-proven text-free native layouts never force partial status; a scan
+skips properties declared with those types, so they report no gap. Missing type information remains
+text-capable. The table does not depend on running a gather; the editor writes it on every uncooked
+save. The project-level `SkipGatherCache` setting is not modelled. `complete` does not certify
+parity with every Unreal gather source. Excluded packages have `not_gatherable`, which does not
+prove the absence of text.
 
 The table is written with the package, so it matches the saved exports. Packages with bytecode
 have no table at all, so Blueprint text uses text-capable decoder gaps. Their compiled text literals

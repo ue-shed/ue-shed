@@ -49,10 +49,12 @@ tools/benchmarks/uasset-decode/target/release/parser-speed --list packages.txt -
 ```
 
 `packages.txt` contains one package path per line. Operations are `parse`, `decode`, `combined`,
-`inspect-json`, and `inspect-owned`; each sample is one whole corpus sweep. The probe preloads bytes,
-initializes the source model, and parses reference headers before timing. A fresh `AssetDecodeSession`
+`text`, `inspect-json`, and `inspect-owned`; each sample is one whole corpus sweep. `text` is what a
+Game Text scan does per package: parse, decode with `TextDecodeFilter` and project the text. The
+probe preloads bytes, initializes the source model, and parses reference headers before timing. A fresh `AssetDecodeSession`
 per package sweep keeps layout reuse within the operation. The evidence lane fingerprints the full
-package and decoded model, owned inspection JSON, streaming inspection JSON, and result counts.
+package and decoded model, text projections, owned inspection JSON, streaming inspection JSON, and
+result counts.
 Preserve a starting executable and run both versions against the same list, including malformed
 inputs. Compare these system-allocator measurements separately from the native reader's mimalloc
 and process boundary. The standalone lockfile is independent of the workspace lockfile.
@@ -446,3 +448,53 @@ projection alone and 36.6% cumulatively over the previous pushed state. The igno
 are `test-results/uasset-parser-perf-direct-projection.json`,
 `test-results/uasset-parser-perf-exact-validation-built.json`, and
 `test-results/uasset-parser-perf-hybrid-validation.json`.
+
+### Direct JSON writer, shared types and bulk native arrays sample (2026-12-22)
+
+Five changes, each compared with the previous one and with the starting revision:
+
+- Inspection JSON is written straight to bytes from borrowed parser values, without Serde
+  serializer views. Names are escaped once per package.
+- A property's type parameters are shared, so copying a saved tag no longer copies its type tree.
+- Native mesh layouts are compiled, and their fixed-size arrays are read in bulk. The checked reader
+  still owns every malformed element and its diagnostic.
+- Text scans read and check mesh component arrays without keeping them, and skip Niagara variables
+  and Sequencer double channels, which cannot hold text.
+- Projecting text no longer searches the package for the export it came from, which was quadratic in
+  large UE 4.27 maps.
+
+p50 ratio to the starting revision, in process with mimalloc, file reads excluded, from interleaved
+runs on an AMD Ryzen 9 5950X, Windows 11 and Rust 1.100.0. The project rows are samples of 1,500
+packages; the map rows are three large maps each.
+
+| Corpus                    |     Size | Decode | Text scan | Inspection JSON |
+| ------------------------- | -------: | -----: | --------: | --------------: |
+| Repository fixtures (179) |  14.0 MB |  1.19x |     1.06x |           1.80x |
+| `L_CameraLoad`            |  10.1 MB |  1.20x |         - |           1.86x |
+| `DT_LargeScalars`         |   2.4 MB |  1.21x |         - |           1.95x |
+| UE 5 project A            | 570.7 MB |  1.22x |     1.24x |           2.37x |
+| UE 5 project B            | 766.6 MB |  1.31x |     1.92x |           1.98x |
+| UE 4.27 project           | 977.5 MB |  1.01x |     1.15x |           1.61x |
+| UE 5 project A, maps      |  70.1 MB |  1.18x |     1.09x |           1.88x |
+| UE 5 project B, mesh maps | 114.8 MB |  2.66x |    20.67x |           2.76x |
+| UE 4.27 project, maps     |  97.4 MB |  0.98x |     1.86x |           1.50x |
+
+`Package::parse` did not change. UE 4.27 decode did not improve because its older tags do not take
+part in layout replay.
+
+The full decoded model, both inspection JSON outputs and the text projections were identical to the
+starting revision for all 4,688 packages, except in 16 Niagara systems from project B. Those lost
+1,154 coverage gaps, all on Niagara variables, and kept every text occurrence.
+
+Whole-project `uasset scan --projection text` gains less, because reading files and writing results
+also take time:
+
+| Project         |  Before |   After | Ratio |
+| --------------- | ------: | ------: | ----: |
+| UE 5 project A  |  2.57 s |  2.36 s | 1.09x |
+| UE 5 project B  |  9.00 s |  6.61 s | 1.36x |
+| UE 4.27 project | 25.10 s | 24.88 s | 1.01x |
+
+The UE 4.27 scan is bounded outside the parser: one thread calls `fs::metadata` for each discovered
+package before any decoding starts, and one thread prints the results a line at a time at the end.
+Game Text scans take package sizes from the Catalog and do not pay the first cost.

@@ -1282,7 +1282,7 @@ mod tests {
             name: name(index),
             type_name: PropertyTypeName {
                 name: name(0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
             array_index: 0,
             flags: PropertyTagFlags(flags),

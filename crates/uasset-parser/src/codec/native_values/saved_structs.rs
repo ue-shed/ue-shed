@@ -192,9 +192,11 @@ mod tests {
                 name: name_ref(name, 0),
                 parameters: vec![PropertyTypeName {
                     name: name_ref(module, 0),
-                    parameters: vec![],
-                }],
-            }],
+                    parameters: vec![].into(),
+                }]
+                .into(),
+            }]
+            .into(),
         }
     }
 

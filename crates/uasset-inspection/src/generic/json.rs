@@ -1,16 +1,17 @@
-use std::cell::RefCell;
 use std::io;
 
-use serde::ser::{SerializeMap, SerializeSeq, SerializeStruct};
+use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
-use uasset_parser::archive::{Guid, NameRef};
+use uasset_parser::archive::Guid;
 use uasset_parser::asset::{
-    ANIM_SEQUENCE_CLASS, AssetDecodeContext, AssetDecodeSession, DecodedAsset, SKELETON_CLASS,
+    ANIM_SEQUENCE_CLASS, AssetDecodeContext, AssetDecodeSession, CURVETABLE_CLASS, CurveTableRow,
+    DataTableKind, DataTableRow, DecodedAsset, DecodedFunction, EnumEntry, SKELETON_CLASS,
+    STRINGTABLE_CLASS, SkeletonBone, StringTableEntry, StringTableMetadata, StructField,
     USERDEFINEDENUM_CLASS, USERDEFINEDSTRUCT_CLASS,
 };
-use uasset_parser::package::{ObjectPath, Package, PackageIndex, TableLocation};
+use uasset_parser::package::{ObjectPath, Package, TableLocation};
 use uasset_parser::property::{
-    MapEntry, PropertyRecord, PropertyStream, PropertyValue, RawReason, TextHistory,
+    NativeProperty, PropertyRecord, PropertyValue, TextHistory, TextValue,
 };
 use uasset_parser::schema::{SchemaProvider, embedded_source_model};
 
@@ -18,8 +19,11 @@ use crate::decoded_exports::DecodedExports;
 
 use super::{
     DecodeErrorOutput, ErrorOutput, SCHEMA_VERSION, asset_error_kind_name, data_asset_kind,
-    enum_cpp_form_name, serialize_f32_as_f64,
+    enum_cpp_form_name,
 };
+use json_out::JsonOut;
+
+mod json_out;
 
 const MAX_INITIAL_JSON_CAPACITY: usize = 32 * 1024 * 1024;
 
@@ -113,26 +117,32 @@ pub fn write_inspection_json_from_package_with_schemas(
     package: &Package,
     schemas: &dyn SchemaProvider,
     decoded: Option<&DecodedExports>,
-    writer: impl io::Write,
+    mut writer: impl io::Write,
 ) -> Result<InspectionJsonStatus, InspectionJsonError> {
-    let inspection = StreamingInspection::new(path, bytes, package, schemas, decoded);
-    serde_json::to_writer(writer, &inspection)
+    let mut output = JsonOut::streaming(package, &mut writer);
+    let status = write_inspection(path, bytes, schemas, decoded, &mut output)
+        .and_then(|status| output.finish().map(|_| status))
         .map_err(|error| InspectionJsonError::Serialization(error.to_string()))?;
-    Ok(inspection.status())
+    Ok(status)
 }
 
 /// Returns the schema-versioned generic inspection JSON used by compatibility and WASM adapters.
 #[must_use]
 pub fn inspect_bytes_json(path: &str, bytes: &[u8]) -> String {
+    let package = match Package::parse(bytes) {
+        Ok(package) => package,
+        Err(error) => {
+            return serde_json::to_string(&ErrorOutput::package(path.to_owned(), &error))
+                .unwrap_or_else(|error| internal_error_json(path, error.to_string()));
+        }
+    };
     let capacity = bytes.len().saturating_mul(2).min(MAX_INITIAL_JSON_CAPACITY);
-    let mut output = Vec::with_capacity(capacity);
-    match write_inspection_json(path, bytes, &mut output) {
-        Ok(_) => String::from_utf8(output)
-            .unwrap_or_else(|error| internal_error_json(path, error.to_string())),
-        Err(InspectionJsonError::Inspection(error)) => serde_json::to_string(&*error)
-            .unwrap_or_else(|error| internal_error_json(path, error.to_string())),
-        Err(InspectionJsonError::Serialization(message)) => internal_error_json(path, message),
-    }
+    let mut output = JsonOut::buffered(&package, capacity);
+    write_inspection(path, bytes, embedded_source_model(), None, &mut output)
+        .and_then(|_| output.finish())
+        .map_err(|error| error.to_string())
+        .and_then(|json| String::from_utf8(json).map_err(|error| error.to_string()))
+        .unwrap_or_else(|message| internal_error_json(path, message))
 }
 
 fn internal_error_json(path: &str, message: String) -> String {
@@ -146,98 +156,75 @@ fn internal_error_json(path: &str, message: String) -> String {
     .to_string()
 }
 
-struct StreamingInspection<'a> {
-    metadata: Option<uasset_parser::metadata::PackageMetadata>,
-    path: &'a str,
-    source: &'a [u8],
-    package: &'a Package,
-    schemas: &'a dyn SchemaProvider,
-    decoded: Option<&'a DecodedExports>,
-    decode_errors: RefCell<Vec<DecodeErrorOutput>>,
-}
-
-impl<'a> StreamingInspection<'a> {
-    fn new(
-        path: &'a str,
-        source: &'a [u8],
-        package: &'a Package,
-        schemas: &'a dyn SchemaProvider,
-        decoded: Option<&'a DecodedExports>,
-    ) -> Self {
-        let mut decode_errors = Vec::new();
-        let metadata = match package.read_metadata(source) {
-            Ok(metadata) => {
-                metadata.filter(|data| !data.root.is_empty() || !data.objects.is_empty())
+/// Writes the document in field order. An error comes from the caller's writer.
+fn write_inspection(
+    path: &str,
+    source: &[u8],
+    schemas: &dyn SchemaProvider,
+    decoded: Option<&DecodedExports>,
+    output: &mut JsonOut<'_>,
+) -> io::Result<InspectionJsonStatus> {
+    let package = output.package();
+    let mut decode_errors = Vec::new();
+    output.raw("{\"schema_version\":");
+    output.value(&SCHEMA_VERSION)?;
+    match package.read_metadata(source) {
+        Ok(Some(metadata)) if !metadata.root.is_empty() || !metadata.objects.is_empty() => {
+            output.raw(",\"metadata\":");
+            output.value(&metadata)?;
+        }
+        Ok(_) => {}
+        Err(error) => decode_errors.push(DecodeErrorOutput {
+            object_path: package.summary.package_name.clone(),
+            class_path: None,
+            kind: ErrorOutput::package(String::new(), &error).kind,
+            message: error.to_string(),
+            field: Some(error.path().to_owned()),
+            offset: error.offset(),
+        }),
+    }
+    output.raw(",\"path\":");
+    output.string(path)?;
+    output.raw(",\"package\":");
+    output.value(&PackageView(package))?;
+    output.raw(",\"assets\":[");
+    let context = AssetDecodeContext {
+        property_filter: None,
+        source,
+        package,
+        schemas,
+    };
+    let mut decoder = AssetDecodeSession::new(&context);
+    let mut first = true;
+    for (index, export) in package.exports.iter().enumerate() {
+        match &*DecodedExports::decode_with_session(decoded, index, export, &mut decoder) {
+            Ok(Some(asset)) => {
+                if !first {
+                    output.raw(",");
+                }
+                first = false;
+                write_asset(output, asset)?;
+                output.flush_full()?;
             }
-            Err(error) => {
-                decode_errors.push(DecodeErrorOutput {
-                    object_path: package.summary.package_name.clone(),
-                    class_path: None,
-                    kind: ErrorOutput::package(String::new(), &error).kind,
-                    message: error.to_string(),
-                    field: Some(error.path().to_owned()),
-                    offset: error.offset(),
-                });
-                None
-            }
-        };
-        Self {
-            path,
-            source,
-            package,
-            schemas,
-            decoded,
-            metadata,
-            decode_errors: RefCell::new(decode_errors),
+            Ok(None) => {}
+            Err(error) => decode_errors.push(DecodeErrorOutput {
+                object_path: export.object_path.to_string(),
+                class_path: export.class_path.as_ref().map(ToString::to_string),
+                kind: asset_error_kind_name(error.kind()),
+                message: error.message().to_owned(),
+                field: error.field().map(ToOwned::to_owned),
+                offset: error.offset(),
+            }),
         }
     }
-
-    fn status(&self) -> InspectionJsonStatus {
-        if self.decode_errors.borrow().is_empty() {
-            InspectionJsonStatus::Ok
-        } else {
-            InspectionJsonStatus::Partial
-        }
+    if decode_errors.is_empty() {
+        output.raw("],\"status\":\"ok\"}");
+        return Ok(InspectionJsonStatus::Ok);
     }
-}
-
-impl Serialize for StreamingInspection<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut output = serializer
-            .serialize_struct("InspectOutput", 6 + usize::from(self.metadata.is_some()))?;
-        output.serialize_field("schema_version", &SCHEMA_VERSION)?;
-        if let Some(metadata) = &self.metadata {
-            output.serialize_field("metadata", metadata)?;
-        }
-        output.serialize_field("path", self.path)?;
-        output.serialize_field("package", &PackageView(self.package))?;
-        output.serialize_field(
-            "assets",
-            &StreamingAssetsView {
-                package: self.package,
-                source: self.source,
-                schemas: self.schemas,
-                decoded: self.decoded,
-                decode_errors: &self.decode_errors,
-            },
-        )?;
-        let decode_errors = self.decode_errors.borrow();
-        output.serialize_field(
-            "status",
-            if decode_errors.is_empty() {
-                "ok"
-            } else {
-                "partial"
-            },
-        )?;
-        if !decode_errors.is_empty() {
-            output.serialize_field("decode_errors", &*decode_errors)?;
-        }
-        output.end()
-    }
+    output.raw("],\"status\":\"partial\",\"decode_errors\":");
+    output.value(&decode_errors)?;
+    output.raw("}");
+    Ok(InspectionJsonStatus::Partial)
 }
 
 struct PackageView<'a>(&'a Package);
@@ -318,1258 +305,517 @@ struct SoftObjectPathsView {
     parsed_count: usize,
 }
 
-struct StreamingAssetsView<'a> {
-    package: &'a Package,
-    source: &'a [u8],
-    schemas: &'a dyn SchemaProvider,
-    decoded: Option<&'a DecodedExports>,
-    decode_errors: &'a RefCell<Vec<DecodeErrorOutput>>,
-}
-
-impl Serialize for StreamingAssetsView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let context = AssetDecodeContext {
-            property_filter: None,
-            source: self.source,
-            package: self.package,
-            schemas: self.schemas,
-        };
-        let mut decoder = AssetDecodeSession::new(&context);
-        let mut sequence = serializer.serialize_seq(None)?;
-        for (index, export) in self.package.exports.iter().enumerate() {
-            match &*DecodedExports::decode_with_session(self.decoded, index, export, &mut decoder) {
-                Ok(Some(asset)) => sequence.serialize_element(&AssetView {
-                    package: self.package,
-                    asset,
-                })?,
-                Ok(None) => {}
-                Err(error) => self.decode_errors.borrow_mut().push(DecodeErrorOutput {
-                    object_path: export.object_path.to_string(),
-                    class_path: export.class_path.as_ref().map(ToString::to_string),
-                    kind: asset_error_kind_name(error.kind()),
-                    message: error.message().to_owned(),
-                    field: error.field().map(ToOwned::to_owned),
-                    offset: error.offset(),
-                }),
-            }
-        }
-        sequence.end()
-    }
-}
-
-struct AssetView<'a> {
-    package: &'a Package,
-    asset: &'a DecodedAsset,
-}
-
-impl Serialize for AssetView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let package = self.package;
-        let fields = match self.asset {
-            DecodedAsset::DataTable(table) => AssetFields {
-                kind: match table.kind {
-                    uasset_parser::asset::DataTableKind::Plain => "DataTable",
-                    uasset_parser::asset::DataTableKind::Composite => "CompositeDataTable",
-                },
-                object_path: table.object_path.as_str(),
-                class_path: None,
-                object_guid: table.object_guid.as_ref().map(GuidView),
-                row_struct: table.row_struct.as_ref().map(ObjectPath::as_str),
-                parent_tables: ObjectPathsView(&table.parent_tables),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::empty(package),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: table.rows.len(),
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView {
-                    package,
-                    rows: &table.rows,
-                },
-            },
-            DecodedAsset::CurveTable(table) => AssetFields {
-                kind: "CurveTable",
-                object_path: table.object_path.as_str(),
-                class_path: Some(uasset_parser::asset::CURVETABLE_CLASS),
-                object_guid: None,
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::new(package, &table.properties),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: table.rows.len(),
-                curve_rows: CurveRowsView {
-                    package,
-                    rows: &table.rows,
-                },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::StringTable(table) => AssetFields {
-                kind: "StringTable",
-                object_path: table.object_path.as_str(),
-                class_path: Some(uasset_parser::asset::STRINGTABLE_CLASS),
-                object_guid: None,
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: Some(table.namespace.as_str()),
-                string_table_entries: StringTableEntriesView(&table.entries),
-                string_table_metadata: (!table.metadata.is_empty()).then_some(&table.metadata),
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::empty(package),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: 0,
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::DataAsset(asset) => AssetFields {
-                kind: data_asset_kind(asset.class_path.as_str()),
-                object_path: asset.object_path.as_str(),
-                class_path: Some(asset.class_path.as_str()),
-                object_guid: asset.object_guid.as_ref().map(GuidView),
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::new(package, &asset.properties),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: 0,
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::UObject(object)
-            | DecodedAsset::Function(uasset_parser::asset::DecodedFunction { object, .. }) => {
-                AssetFields {
-                    kind: "UObject",
-                    object_path: object.object_path.as_str(),
-                    class_path: Some(object.class_path.as_str()),
-                    object_guid: object.object_guid.as_ref().map(GuidView),
-                    row_struct: None,
-                    parent_tables: ObjectPathsView(&[]),
-                    string_table_namespace: None,
-                    string_table_entries: StringTableEntriesView(&[]),
-                    string_table_metadata: None,
-                    enum_cpp_form: None,
-                    enum_entries: EnumEntriesView {
-                        package,
-                        entries: &[],
-                    },
-                    struct_flags: None,
-                    struct_fields: StructFieldsView {
-                        package,
-                        fields: &[],
-                    },
-                    properties: PropertiesView::new(package, &object.properties),
-                    native_data: object
-                        .native_data
-                        .as_deref()
-                        .map(|value| PropertyValueView::new(package, value, 0)),
-                    tail_bytes: object.tail.len(),
-                    reference_pose: None,
-                    bones: BonesView {
-                        package,
-                        bones: &[],
-                    },
-                    row_count: 0,
-                    curve_rows: CurveRowsView { package, rows: &[] },
-                    rows: RowsView { package, rows: &[] },
-                }
-            }
-            DecodedAsset::BlueprintGraphNode(node) => AssetFields {
-                kind: "UObject",
-                object_path: node.object_path.as_str(),
-                class_path: Some(node.class_path.as_str()),
-                object_guid: node.object_guid.as_ref().map(GuidView),
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::new(package, &node.properties),
-                native_data: None,
-                tail_bytes: node.tail.len(),
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: 0,
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::AnimSequence(sequence) => AssetFields {
-                kind: "UObject",
-                object_path: sequence.object_path.as_str(),
-                class_path: Some(ANIM_SEQUENCE_CLASS),
-                object_guid: sequence.object_guid.as_ref().map(GuidView),
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::new(package, &sequence.properties),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: 0,
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::Skeleton(skeleton) => AssetFields {
-                kind: "Skeleton",
-                object_path: skeleton.object_path.as_str(),
-                class_path: Some(SKELETON_CLASS),
-                object_guid: skeleton.object_guid.as_ref().map(GuidView),
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::new(package, &skeleton.properties),
-                native_data: None,
-                tail_bytes: skeleton.tail.len(),
-                reference_pose: skeleton
-                    .reference_pose
-                    .as_ref()
-                    .map(|value| PropertyValueView::new(package, value, 0)),
-                bones: BonesView {
-                    package,
-                    bones: &skeleton.bones,
-                },
-                row_count: 0,
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::Enum(decoded) => AssetFields {
-                kind: "Enum",
-                object_path: decoded.object_path.as_str(),
-                class_path: Some(USERDEFINEDENUM_CLASS),
-                object_guid: None,
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: Some(enum_cpp_form_name(decoded.cpp_form)),
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &decoded.entries,
-                },
-                struct_flags: None,
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &[],
-                },
-                properties: PropertiesView::empty(package),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: decoded.entries.len(),
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-            DecodedAsset::Struct(decoded) => AssetFields {
-                kind: "Struct",
-                object_path: decoded.object_path.as_str(),
-                class_path: Some(USERDEFINEDSTRUCT_CLASS),
-                object_guid: None,
-                row_struct: None,
-                parent_tables: ObjectPathsView(&[]),
-                string_table_namespace: None,
-                string_table_entries: StringTableEntriesView(&[]),
-                string_table_metadata: None,
-                enum_cpp_form: None,
-                enum_entries: EnumEntriesView {
-                    package,
-                    entries: &[],
-                },
-                struct_flags: Some(decoded.struct_flags),
-                struct_fields: StructFieldsView {
-                    package,
-                    fields: &decoded.fields,
-                },
-                properties: PropertiesView::new(package, &decoded.default_values),
-                native_data: None,
-                tail_bytes: 0,
-                reference_pose: None,
-                bones: BonesView {
-                    package,
-                    bones: &[],
-                },
-                row_count: decoded.fields.len(),
-                curve_rows: CurveRowsView { package, rows: &[] },
-                rows: RowsView { package, rows: &[] },
-            },
-        };
-        fields.serialize(serializer)
-    }
-}
-
-#[derive(Serialize)]
+/// One asset's fields. An empty or absent field is left out, except `properties`, `row_count` and
+/// `rows`.
 struct AssetFields<'a> {
     kind: &'static str,
     object_path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
     class_path: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    object_guid: Option<GuidView<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    object_guid: Option<&'a Guid>,
     row_struct: Option<&'a str>,
-    #[serde(skip_serializing_if = "ObjectPathsView::is_empty")]
-    parent_tables: ObjectPathsView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_tables: &'a [ObjectPath],
     string_table_namespace: Option<&'a str>,
-    #[serde(skip_serializing_if = "StringTableEntriesView::is_empty")]
-    string_table_entries: StringTableEntriesView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    string_table_metadata: Option<&'a uasset_parser::asset::StringTableMetadata>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    string_table_entries: &'a [StringTableEntry],
+    string_table_metadata: Option<&'a StringTableMetadata>,
     enum_cpp_form: Option<&'static str>,
-    #[serde(skip_serializing_if = "EnumEntriesView::is_empty")]
-    enum_entries: EnumEntriesView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    enum_entries: &'a [EnumEntry],
     struct_flags: Option<u32>,
-    #[serde(skip_serializing_if = "StructFieldsView::is_empty")]
-    struct_fields: StructFieldsView<'a>,
-    properties: PropertiesView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    native_data: Option<PropertyValueView<'a>>,
-    #[serde(skip_serializing_if = "is_zero_u64")]
+    struct_fields: &'a [StructField],
+    properties: &'a [PropertyRecord],
+    native_data: Option<&'a PropertyValue>,
     tail_bytes: u64,
-    #[serde(skip_serializing_if = "BonesView::is_empty")]
-    bones: BonesView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reference_pose: Option<PropertyValueView<'a>>,
+    bones: &'a [SkeletonBone],
+    reference_pose: Option<&'a PropertyValue>,
     row_count: usize,
-    #[serde(skip_serializing_if = "CurveRowsView::is_empty")]
-    curve_rows: CurveRowsView<'a>,
-    rows: RowsView<'a>,
+    curve_rows: &'a [CurveTableRow],
+    rows: &'a [DataTableRow],
 }
 
-fn is_zero_u64(value: &u64) -> bool {
-    *value == 0
-}
-
-#[derive(Clone, Copy)]
-struct GuidView<'a>(&'a Guid);
-
-impl Serialize for GuidView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut buf = [b'-'; 35];
-        for (word_index, word) in [self.0.a, self.0.b, self.0.c, self.0.d]
-            .into_iter()
-            .enumerate()
-        {
-            let base = word_index * 9;
-            for digit in 0..8 {
-                let nibble = ((word >> (28 - digit * 4)) & 0x0f) as usize;
-                buf[base + digit] = HEX[nibble];
-            }
-        }
-        let text = std::str::from_utf8(&buf).unwrap_or("");
-        serializer.serialize_str(text)
-    }
-}
-
-struct ObjectPathsView<'a>(&'a [ObjectPath]);
-
-impl ObjectPathsView<'_> {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Serialize for ObjectPathsView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for path in self.0 {
-            sequence.serialize_element(path.as_str())?;
-        }
-        sequence.end()
-    }
-}
-
-struct StringTableEntriesView<'a>(&'a [uasset_parser::asset::StringTableEntry]);
-
-impl StringTableEntriesView<'_> {
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
-impl Serialize for StringTableEntriesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for entry in self.0 {
-            sequence.serialize_element(&StringTableEntryView {
-                key: &entry.key,
-                source: &entry.source,
-                dev_notes: &entry.dev_notes,
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct StringTableEntryView<'a> {
-    key: &'a str,
-    source: &'a str,
-    dev_notes: &'a str,
-}
-
-struct EnumEntriesView<'a> {
-    package: &'a Package,
-    entries: &'a [uasset_parser::asset::EnumEntry],
-}
-
-impl EnumEntriesView<'_> {
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-}
-
-impl Serialize for EnumEntriesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.entries.len()))?;
-        for entry in self.entries {
-            sequence.serialize_element(&EnumEntryView {
-                name: NameView::new(self.package, entry.name),
-                value: entry.value,
-                display_name: entry.display_name.as_deref(),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct EnumEntryView<'a> {
-    name: NameView<'a>,
-    value: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<&'a str>,
-}
-
-struct StructFieldsView<'a> {
-    package: &'a Package,
-    fields: &'a [uasset_parser::asset::StructField],
-}
-
-impl StructFieldsView<'_> {
-    fn is_empty(&self) -> bool {
-        self.fields.is_empty()
-    }
-}
-
-impl Serialize for StructFieldsView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.fields.len()))?;
-        for field in self.fields {
-            sequence.serialize_element(&StructFieldView {
-                name: NameView::new(self.package, field.name),
-                type_name: NameView::new(self.package, field.type_name),
-                referenced_path: field.referenced_path.as_ref().map(ObjectPath::as_str),
-                display_name: field.display_name.as_deref(),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct StructFieldView<'a> {
-    name: NameView<'a>,
-    #[serde(rename = "type")]
-    type_name: NameView<'a>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    referenced_path: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    display_name: Option<&'a str>,
-}
-
-struct BonesView<'a> {
-    package: &'a Package,
-    bones: &'a [uasset_parser::asset::SkeletonBone],
-}
-
-impl BonesView<'_> {
-    fn is_empty(&self) -> bool {
-        self.bones.is_empty()
-    }
-}
-
-impl Serialize for BonesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.bones.len()))?;
-        for bone in self.bones {
-            sequence.serialize_element(&BoneView {
-                name: NameView::new(self.package, bone.name),
-                parent_index: bone.parent_index,
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct BoneView<'a> {
-    name: NameView<'a>,
-    parent_index: i32,
-}
-
-struct CurveRowsView<'a> {
-    package: &'a Package,
-    rows: &'a [uasset_parser::asset::CurveTableRow],
-}
-
-impl CurveRowsView<'_> {
-    fn is_empty(&self) -> bool {
-        self.rows.is_empty()
-    }
-}
-
-impl Serialize for CurveRowsView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.rows.len()))?;
-        for row in self.rows {
-            sequence.serialize_element(&CurveRowView {
-                name: NameView::new(self.package, row.name),
-                keys: CurveKeysView(&row.keys),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct CurveRowView<'a> {
-    name: NameView<'a>,
-    keys: CurveKeysView<'a>,
-}
-
-struct CurveKeysView<'a>(&'a [uasset_parser::asset::CurveKey]);
-
-impl Serialize for CurveKeysView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for key in self.0 {
-            sequence.serialize_element(&CurveKeyView {
-                time: key.time(),
-                value: key.value(),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct CurveKeyView {
-    #[serde(serialize_with = "serialize_f32_as_f64")]
-    time: f32,
-    #[serde(serialize_with = "serialize_f32_as_f64")]
-    value: f32,
-}
-
-struct RowsView<'a> {
-    package: &'a Package,
-    rows: &'a [uasset_parser::asset::DataTableRow],
-}
-
-impl Serialize for RowsView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.rows.len()))?;
-        for row in self.rows {
-            sequence.serialize_element(&RowView {
-                name: NameView::new(self.package, row.name),
-                properties: PropertiesView::new(self.package, &row.properties),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct RowView<'a> {
-    name: NameView<'a>,
-    properties: PropertiesView<'a>,
-}
-
-struct PropertiesView<'a> {
-    package: &'a Package,
-    records: &'a [PropertyRecord],
-}
-
-impl<'a> PropertiesView<'a> {
-    fn new(package: &'a Package, stream: &'a PropertyStream) -> Self {
+impl<'a> AssetFields<'a> {
+    fn new(kind: &'static str, object_path: &'a ObjectPath) -> Self {
         Self {
-            package,
-            records: &stream.records,
+            kind,
+            object_path: object_path.as_str(),
+            class_path: None,
+            object_guid: None,
+            row_struct: None,
+            parent_tables: &[],
+            string_table_namespace: None,
+            string_table_entries: &[],
+            string_table_metadata: None,
+            enum_cpp_form: None,
+            enum_entries: &[],
+            struct_flags: None,
+            struct_fields: &[],
+            properties: &[],
+            native_data: None,
+            tail_bytes: 0,
+            bones: &[],
+            reference_pose: None,
+            row_count: 0,
+            curve_rows: &[],
+            rows: &[],
         }
     }
 
-    fn empty(package: &'a Package) -> Self {
-        Self {
-            package,
-            records: &[],
+    fn of(asset: &'a DecodedAsset) -> Self {
+        match asset {
+            DecodedAsset::DataTable(table) => Self {
+                object_guid: table.object_guid.as_ref(),
+                row_struct: table.row_struct.as_ref().map(ObjectPath::as_str),
+                parent_tables: &table.parent_tables,
+                row_count: table.rows.len(),
+                rows: &table.rows,
+                ..Self::new(
+                    match table.kind {
+                        DataTableKind::Plain => "DataTable",
+                        DataTableKind::Composite => "CompositeDataTable",
+                    },
+                    &table.object_path,
+                )
+            },
+            DecodedAsset::CurveTable(table) => Self {
+                class_path: Some(CURVETABLE_CLASS),
+                properties: &table.properties.records,
+                row_count: table.rows.len(),
+                curve_rows: &table.rows,
+                ..Self::new("CurveTable", &table.object_path)
+            },
+            DecodedAsset::StringTable(table) => Self {
+                class_path: Some(STRINGTABLE_CLASS),
+                string_table_namespace: Some(&table.namespace),
+                string_table_entries: &table.entries,
+                string_table_metadata: (!table.metadata.is_empty()).then_some(&table.metadata),
+                ..Self::new("StringTable", &table.object_path)
+            },
+            DecodedAsset::DataAsset(asset) => Self {
+                class_path: Some(asset.class_path.as_str()),
+                object_guid: asset.object_guid.as_ref(),
+                properties: &asset.properties.records,
+                ..Self::new(
+                    data_asset_kind(asset.class_path.as_str()),
+                    &asset.object_path,
+                )
+            },
+            DecodedAsset::UObject(object)
+            | DecodedAsset::Function(DecodedFunction { object, .. }) => Self {
+                class_path: Some(object.class_path.as_str()),
+                object_guid: object.object_guid.as_ref(),
+                properties: &object.properties.records,
+                native_data: object.native_data.as_deref(),
+                tail_bytes: object.tail.len(),
+                ..Self::new("UObject", &object.object_path)
+            },
+            DecodedAsset::BlueprintGraphNode(node) => Self {
+                class_path: Some(node.class_path.as_str()),
+                object_guid: node.object_guid.as_ref(),
+                properties: &node.properties.records,
+                tail_bytes: node.tail.len(),
+                ..Self::new("UObject", &node.object_path)
+            },
+            DecodedAsset::AnimSequence(sequence) => Self {
+                class_path: Some(ANIM_SEQUENCE_CLASS),
+                object_guid: sequence.object_guid.as_ref(),
+                properties: &sequence.properties.records,
+                ..Self::new("UObject", &sequence.object_path)
+            },
+            DecodedAsset::Skeleton(skeleton) => Self {
+                class_path: Some(SKELETON_CLASS),
+                object_guid: skeleton.object_guid.as_ref(),
+                properties: &skeleton.properties.records,
+                tail_bytes: skeleton.tail.len(),
+                bones: &skeleton.bones,
+                reference_pose: skeleton.reference_pose.as_ref(),
+                ..Self::new("Skeleton", &skeleton.object_path)
+            },
+            DecodedAsset::Enum(decoded) => Self {
+                class_path: Some(USERDEFINEDENUM_CLASS),
+                enum_cpp_form: Some(enum_cpp_form_name(decoded.cpp_form)),
+                enum_entries: &decoded.entries,
+                row_count: decoded.entries.len(),
+                ..Self::new("Enum", &decoded.object_path)
+            },
+            DecodedAsset::Struct(decoded) => Self {
+                class_path: Some(USERDEFINEDSTRUCT_CLASS),
+                struct_flags: Some(decoded.struct_flags),
+                struct_fields: &decoded.fields,
+                properties: &decoded.default_values.records,
+                row_count: decoded.fields.len(),
+                ..Self::new("Struct", &decoded.object_path)
+            },
         }
     }
 }
 
-impl Serialize for PropertiesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.records.len()))?;
-        for record in self.records {
-            sequence.serialize_element(&PropertyView::new(self.package, record))?;
-        }
-        sequence.end()
+fn write_asset(output: &mut JsonOut<'_>, asset: &DecodedAsset) -> io::Result<()> {
+    let fields = AssetFields::of(asset);
+    output.raw("{\"kind\":");
+    output.plain(fields.kind);
+    output.raw(",\"object_path\":");
+    output.string(fields.object_path)?;
+    if let Some(class_path) = fields.class_path {
+        output.raw(",\"class_path\":");
+        output.string(class_path)?;
     }
-}
-
-struct F32AsF64(f32);
-
-impl Serialize for F32AsF64 {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serialize_f32_as_f64(&self.0, serializer)
+    if let Some(guid) = fields.object_guid {
+        output.raw(",\"object_guid\":");
+        output.guid(guid);
     }
-}
-
-struct PropertyView<'a> {
-    name: NameView<'a>,
-    type_name: NameView<'a>,
-    value: PropertyValueView<'a>,
-}
-
-impl<'a> PropertyView<'a> {
-    fn new(package: &'a Package, record: &'a PropertyRecord) -> Self {
-        Self {
-            name: NameView::new(package, record.name),
-            type_name: NameView::new(package, record.type_name.name),
-            value: PropertyValueView::new(package, &record.value, record.payload.len()),
-        }
+    if let Some(row_struct) = fields.row_struct {
+        output.raw(",\"row_struct\":");
+        output.string(row_struct)?;
     }
-}
-
-impl Serialize for PropertyView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(2 + self.value.field_count()))?;
-        map.serialize_entry("name", &self.name)?;
-        map.serialize_entry("type", &self.type_name)?;
-        self.value.serialize_fields_into_map(&mut map)?;
-        map.end()
+    if !fields.parent_tables.is_empty() {
+        output.raw(",\"parent_tables\":");
+        output.array(fields.parent_tables, |output, path| {
+            output.string(path.as_str())
+        })?;
     }
-}
-
-enum PropertyValueView<'a> {
-    NativeStruct {
-        fields: NativeFieldsView<'a>,
-    },
-    InstancedStruct {
-        struct_type: ObjectReferenceView<'a>,
-        size: u64,
-        value: Option<Box<PropertyValueView<'a>>>,
-    },
-    Bool {
-        value: bool,
-    },
-    Int {
-        value: i64,
-    },
-    Uint {
-        value: u64,
-    },
-    Float {
-        value: f32,
-    },
-    Double {
-        value: f64,
-    },
-    Name {
-        value: NameView<'a>,
-    },
-    Enum {
-        value: NameView<'a>,
-    },
-    String {
-        value: &'a str,
-    },
-    Text {
-        value: &'a str,
-        history: &'static str,
-        namespace: Option<&'a str>,
-        table_id: Option<&'a str>,
-        key: Option<&'a str>,
-        dev_notes: Option<&'a str>,
-    },
-    Vector {
-        x: f64,
-        y: f64,
-        z: f64,
-    },
-    IntPoint {
-        x: i32,
-        y: i32,
-    },
-    Rotator {
-        pitch: f64,
-        yaw: f64,
-        roll: f64,
-    },
-    Color {
-        r: u8,
-        g: u8,
-        b: u8,
-        a: u8,
-    },
-    LinearColor {
-        r: f32,
-        g: f32,
-        b: f32,
-        a: f32,
-    },
-    DataTableRowHandle {
-        table_object_path: ObjectReferenceView<'a>,
-        row_name: NameView<'a>,
-    },
-    ObjectRef {
-        value: ObjectReferenceView<'a>,
-    },
-    Guid {
-        value: GuidView<'a>,
-    },
-    SoftObjectPath {
-        value: &'a str,
-    },
-    Array {
-        values: PropertyValuesView<'a>,
-    },
-    Set {
-        values: PropertyValuesView<'a>,
-    },
-    Map {
-        entries: MapEntriesView<'a>,
-    },
-    Struct {
-        properties: PropertiesView<'a>,
-    },
-    Raw {
-        reason: RawReasonView<'a>,
-        size: u64,
-    },
-    OmittedNative {
-        reason: &'static str,
-        size: u64,
-    },
-}
-
-impl PropertyValueView<'_> {
-    fn field_count(&self) -> usize {
-        match self {
-            Self::NativeStruct { .. }
-            | Self::Bool { .. }
-            | Self::Int { .. }
-            | Self::Uint { .. }
-            | Self::Float { .. }
-            | Self::Double { .. }
-            | Self::Name { .. }
-            | Self::Enum { .. }
-            | Self::String { .. }
-            | Self::ObjectRef { .. }
-            | Self::Guid { .. }
-            | Self::SoftObjectPath { .. }
-            | Self::Array { .. }
-            | Self::Set { .. }
-            | Self::Map { .. }
-            | Self::Struct { .. } => 2,
-            Self::IntPoint { .. }
-            | Self::DataTableRowHandle { .. }
-            | Self::Raw { .. }
-            | Self::OmittedNative { .. } => 3,
-            Self::InstancedStruct { .. } | Self::Vector { .. } | Self::Rotator { .. } => 4,
-            Self::Color { .. } | Self::LinearColor { .. } => 5,
-            Self::Text {
-                namespace,
-                table_id,
-                key,
-                dev_notes,
-                ..
-            } => {
-                3 + usize::from(namespace.is_some())
-                    + usize::from(table_id.is_some())
-                    + usize::from(key.is_some())
-                    + usize::from(dev_notes.is_some())
-            }
-        }
+    if let Some(namespace) = fields.string_table_namespace {
+        output.raw(",\"string_table_namespace\":");
+        output.string(namespace)?;
     }
-
-    fn serialize_fields_into_map<M: SerializeMap>(&self, map: &mut M) -> Result<(), M::Error> {
-        match self {
-            Self::NativeStruct { fields } => {
-                map.serialize_entry("value_kind", "native_struct")?;
-                map.serialize_entry("fields", fields)
-            }
-            Self::InstancedStruct {
-                struct_type,
-                size,
-                value,
-            } => {
-                map.serialize_entry("value_kind", "instanced_struct")?;
-                map.serialize_entry("struct_type", struct_type)?;
-                map.serialize_entry("size", size)?;
-                map.serialize_entry("value", value)
-            }
-            Self::Bool { value } => {
-                map.serialize_entry("value_kind", "bool")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Int { value } => {
-                map.serialize_entry("value_kind", "int")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Uint { value } => {
-                map.serialize_entry("value_kind", "uint")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Float { value } => {
-                map.serialize_entry("value_kind", "float")?;
-                map.serialize_entry("value", &F32AsF64(*value))
-            }
-            Self::Double { value } => {
-                map.serialize_entry("value_kind", "double")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Name { value } => {
-                map.serialize_entry("value_kind", "name")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Enum { value } => {
-                map.serialize_entry("value_kind", "enum")?;
-                map.serialize_entry("value", value)
-            }
-            Self::String { value } => {
-                map.serialize_entry("value_kind", "string")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Text {
-                value,
-                history,
-                namespace,
-                table_id,
-                key,
-                dev_notes,
-            } => {
-                map.serialize_entry("value_kind", "text")?;
-                map.serialize_entry("value", value)?;
-                map.serialize_entry("history", history)?;
-                if let Some(namespace) = namespace {
-                    map.serialize_entry("namespace", namespace)?;
-                }
-                if let Some(table_id) = table_id {
-                    map.serialize_entry("table_id", table_id)?;
-                }
-                if let Some(key) = key {
-                    map.serialize_entry("key", key)?;
-                }
-                if let Some(dev_notes) = dev_notes {
-                    map.serialize_entry("dev_notes", dev_notes)?;
-                }
+    if !fields.string_table_entries.is_empty() {
+        output.raw(",\"string_table_entries\":");
+        output.array(fields.string_table_entries, |output, entry| {
+            output.raw("{\"key\":");
+            output.string(&entry.key)?;
+            output.raw(",\"source\":");
+            output.string(&entry.source)?;
+            output.raw(",\"dev_notes\":");
+            output.string(&entry.dev_notes)?;
+            output.raw("}");
+            Ok(())
+        })?;
+    }
+    if let Some(metadata) = fields.string_table_metadata {
+        output.raw(",\"string_table_metadata\":");
+        output.value(metadata)?;
+    }
+    if let Some(cpp_form) = fields.enum_cpp_form {
+        output.raw(",\"enum_cpp_form\":");
+        output.plain(cpp_form);
+    }
+    if !fields.enum_entries.is_empty() {
+        output.raw(",\"enum_entries\":");
+        output.array(fields.enum_entries, |output, entry| {
+            output.raw("{\"name\":");
+            output.name(entry.name)?;
+            output.raw(",\"value\":");
+            output.value(&entry.value)?;
+            write_optional_string(output, ",\"display_name\":", entry.display_name.as_deref())?;
+            output.raw("}");
+            Ok(())
+        })?;
+    }
+    if let Some(flags) = fields.struct_flags {
+        output.raw(",\"struct_flags\":");
+        output.value(&flags)?;
+    }
+    if !fields.struct_fields.is_empty() {
+        output.raw(",\"struct_fields\":");
+        output.array(fields.struct_fields, |output, field| {
+            output.raw("{\"name\":");
+            output.name(field.name)?;
+            output.raw(",\"type\":");
+            output.name(field.type_name)?;
+            write_optional_string(
+                output,
+                ",\"referenced_path\":",
+                field.referenced_path.as_ref().map(ObjectPath::as_str),
+            )?;
+            write_optional_string(output, ",\"display_name\":", field.display_name.as_deref())?;
+            output.raw("}");
+            Ok(())
+        })?;
+    }
+    output.raw(",\"properties\":");
+    write_records(output, fields.properties)?;
+    if let Some(native_data) = fields.native_data {
+        output.raw(",\"native_data\":");
+        write_value(output, native_data, 0)?;
+    }
+    if fields.tail_bytes != 0 {
+        output.raw(",\"tail_bytes\":");
+        output.value(&fields.tail_bytes)?;
+    }
+    if !fields.bones.is_empty() {
+        output.raw(",\"bones\":");
+        output.array(fields.bones, |output, bone| {
+            output.raw("{\"name\":");
+            output.name(bone.name)?;
+            output.raw(",\"parent_index\":");
+            output.value(&bone.parent_index)?;
+            output.raw("}");
+            Ok(())
+        })?;
+    }
+    if let Some(reference_pose) = fields.reference_pose {
+        output.raw(",\"reference_pose\":");
+        write_value(output, reference_pose, 0)?;
+    }
+    output.raw(",\"row_count\":");
+    output.value(&fields.row_count)?;
+    if !fields.curve_rows.is_empty() {
+        output.raw(",\"curve_rows\":");
+        output.array(fields.curve_rows, |output, row| {
+            output.raw("{\"name\":");
+            output.name(row.name)?;
+            output.raw(",\"keys\":");
+            output.array(&row.keys, |output, key| {
+                output.raw("{\"time\":");
+                output.float(key.time())?;
+                output.raw(",\"value\":");
+                output.float(key.value())?;
+                output.raw("}");
                 Ok(())
-            }
-            Self::Vector { x, y, z } => {
-                map.serialize_entry("value_kind", "vector")?;
-                map.serialize_entry("x", x)?;
-                map.serialize_entry("y", y)?;
-                map.serialize_entry("z", z)
-            }
-            Self::IntPoint { x, y } => {
-                map.serialize_entry("value_kind", "int_point")?;
-                map.serialize_entry("x", x)?;
-                map.serialize_entry("y", y)
-            }
-            Self::Rotator { pitch, yaw, roll } => {
-                map.serialize_entry("value_kind", "rotator")?;
-                map.serialize_entry("pitch", pitch)?;
-                map.serialize_entry("yaw", yaw)?;
-                map.serialize_entry("roll", roll)
-            }
-            Self::Color { r, g, b, a } => {
-                map.serialize_entry("value_kind", "color")?;
-                map.serialize_entry("r", r)?;
-                map.serialize_entry("g", g)?;
-                map.serialize_entry("b", b)?;
-                map.serialize_entry("a", a)
-            }
-            Self::LinearColor { r, g, b, a } => {
-                map.serialize_entry("value_kind", "linear_color")?;
-                map.serialize_entry("r", &F32AsF64(*r))?;
-                map.serialize_entry("g", &F32AsF64(*g))?;
-                map.serialize_entry("b", &F32AsF64(*b))?;
-                map.serialize_entry("a", &F32AsF64(*a))
-            }
-            Self::DataTableRowHandle {
-                table_object_path,
-                row_name,
-            } => {
-                map.serialize_entry("value_kind", "data_table_row_handle")?;
-                map.serialize_entry("table_object_path", table_object_path)?;
-                map.serialize_entry("row_name", row_name)
-            }
-            Self::ObjectRef { value } => {
-                map.serialize_entry("value_kind", "object_ref")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Guid { value } => {
-                map.serialize_entry("value_kind", "guid")?;
-                map.serialize_entry("value", value)
-            }
-            Self::SoftObjectPath { value } => {
-                map.serialize_entry("value_kind", "soft_object_path")?;
-                map.serialize_entry("value", value)
-            }
-            Self::Array { values } => {
-                map.serialize_entry("value_kind", "array")?;
-                map.serialize_entry("values", values)
-            }
-            Self::Set { values } => {
-                map.serialize_entry("value_kind", "set")?;
-                map.serialize_entry("values", values)
-            }
-            Self::Map { entries } => {
-                map.serialize_entry("value_kind", "map")?;
-                map.serialize_entry("entries", entries)
-            }
-            Self::Struct { properties } => {
-                map.serialize_entry("value_kind", "struct")?;
-                map.serialize_entry("properties", properties)
-            }
-            Self::Raw { reason, size } => {
-                map.serialize_entry("value_kind", "raw")?;
-                map.serialize_entry("reason", reason)?;
-                map.serialize_entry("size", size)
-            }
-            Self::OmittedNative { reason, size } => {
-                map.serialize_entry("value_kind", "raw")?;
-                map.serialize_entry("reason", reason)?;
-                map.serialize_entry("size", size)
-            }
-        }
-    }
-}
-
-impl Serialize for PropertyValueView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut map = serializer.serialize_map(Some(self.field_count()))?;
-        self.serialize_fields_into_map(&mut map)?;
-        map.end()
-    }
-}
-
-impl<'a> PropertyValueView<'a> {
-    fn new(package: &'a Package, value: &'a PropertyValue, raw_size: u64) -> Self {
-        match value {
-            PropertyValue::NativeStruct { fields } => Self::NativeStruct {
-                fields: NativeFieldsView { package, fields },
-            },
-            PropertyValue::InstancedStruct(instance) => Self::InstancedStruct {
-                struct_type: ObjectReferenceView {
-                    package,
-                    index: instance.struct_type,
-                },
-                size: instance.payload.len(),
-                value: instance
-                    .value
-                    .as_ref()
-                    .map(|value| Box::new(Self::new(package, value, instance.payload.len()))),
-            },
-            PropertyValue::Bool(value) => Self::Bool { value: *value },
-            PropertyValue::Int(value) => Self::Int { value: *value },
-            PropertyValue::UInt(value) => Self::Uint { value: *value },
-            PropertyValue::Float(value) => Self::Float { value: *value },
-            PropertyValue::Double(value) => Self::Double { value: *value },
-            PropertyValue::Name(value) => Self::Name {
-                value: NameView::new(package, *value),
-            },
-            PropertyValue::Enum(value) => Self::Enum {
-                value: NameView::new(package, *value),
-            },
-            PropertyValue::String(value) => Self::String { value },
-            PropertyValue::Text(text) => match &text.history {
-                TextHistory::None => Self::Text {
-                    value: &text.source,
-                    dev_notes: text.dev_notes(),
-                    history: "none",
-                    namespace: None,
-                    table_id: None,
-                    key: None,
-                },
-                TextHistory::Base { namespace, key, .. } => Self::Text {
-                    value: &text.source,
-                    dev_notes: text.dev_notes(),
-                    history: "base",
-                    namespace: Some(namespace),
-                    table_id: None,
-                    key: Some(key),
-                },
-                TextHistory::StringTableEntry { table_id, key } => Self::Text {
-                    value: &text.source,
-                    dev_notes: text.dev_notes(),
-                    history: "string_table",
-                    namespace: None,
-                    table_id: Some(table_id),
-                    key: Some(key),
-                },
-                TextHistory::NamedFormat { format, .. }
-                | TextHistory::OrderedFormat { format, .. } => {
-                    let (history, namespace, table_id, key) = text_identity_parts(format);
-                    Self::Text {
-                        value: &text.source,
-                        dev_notes: text.dev_notes(),
-                        history,
-                        namespace,
-                        table_id,
-                        key,
-                    }
-                }
-            },
-            PropertyValue::Vector(value) => Self::Vector {
-                x: value.x,
-                y: value.y,
-                z: value.z,
-            },
-            PropertyValue::IntPoint(value) => Self::IntPoint {
-                x: value.x,
-                y: value.y,
-            },
-            PropertyValue::Rotator(value) => Self::Rotator {
-                pitch: value.pitch,
-                yaw: value.yaw,
-                roll: value.roll,
-            },
-            PropertyValue::Color(value) => Self::Color {
-                r: value.r,
-                g: value.g,
-                b: value.b,
-                a: value.a,
-            },
-            PropertyValue::LinearColor(value) => Self::LinearColor {
-                r: value.r,
-                g: value.g,
-                b: value.b,
-                a: value.a,
-            },
-            PropertyValue::DataTableRowHandle(value) => Self::DataTableRowHandle {
-                table_object_path: ObjectReferenceView::new(package, value.table),
-                row_name: NameView::new(package, value.row_name),
-            },
-            PropertyValue::DateTime(_) => Self::OmittedNative {
-                reason: "decoded native date time; omitted from generic schema v8",
-                size: raw_size,
-            },
-            PropertyValue::FrameRange(_) => Self::OmittedNative {
-                reason: "decoded native frame range; omitted from generic schema v8",
-                size: raw_size,
-            },
-            PropertyValue::ObjectRef(value) => Self::ObjectRef {
-                value: ObjectReferenceView::new(package, *value),
-            },
-            PropertyValue::Guid(value) => Self::Guid {
-                value: GuidView(value),
-            },
-            PropertyValue::SoftObjectPath(value) => Self::SoftObjectPath { value },
-            PropertyValue::Array(values) => Self::Array {
-                values: PropertyValuesView { package, values },
-            },
-            PropertyValue::Set(values) => Self::Set {
-                values: PropertyValuesView { package, values },
-            },
-            PropertyValue::Map(entries) => Self::Map {
-                entries: MapEntriesView { package, entries },
-            },
-            PropertyValue::Struct(stream) => Self::Struct {
-                properties: PropertiesView::new(package, stream),
-            },
-            PropertyValue::Raw { reason } => Self::Raw {
-                reason: RawReasonView(reason),
-                size: raw_size,
-            },
-        }
-    }
-}
-
-struct NativeFieldsView<'a> {
-    package: &'a Package,
-    fields: &'a [uasset_parser::property::NativeProperty],
-}
-impl Serialize for NativeFieldsView<'_> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        #[derive(Serialize)]
-        struct Field<'a> {
-            name: &'a str,
-            value: PropertyValueView<'a>,
-        }
-        let mut sequence = serializer.serialize_seq(Some(self.fields.len()))?;
-        for field in self.fields {
-            sequence.serialize_element(&Field {
-                name: &field.name,
-                value: PropertyValueView::new(self.package, &field.value, 0),
             })?;
-        }
-        sequence.end()
+            output.raw("}");
+            Ok(())
+        })?;
     }
+    output.raw(",\"rows\":");
+    output.array(fields.rows, |output, row| {
+        output.raw("{\"name\":");
+        output.name(row.name)?;
+        output.raw(",\"properties\":");
+        write_records(output, &row.properties.records)?;
+        output.raw("}");
+        Ok(())
+    })?;
+    output.raw("}");
+    Ok(())
+}
+
+fn write_optional_string(
+    output: &mut JsonOut<'_>,
+    key: &str,
+    text: Option<&str>,
+) -> io::Result<()> {
+    if let Some(text) = text {
+        output.raw(key);
+        output.string(text)?;
+    }
+    Ok(())
+}
+
+fn write_records(output: &mut JsonOut<'_>, records: &[PropertyRecord]) -> io::Result<()> {
+    output.array(records, |output, record| {
+        output.raw("{\"name\":");
+        output.name(record.name)?;
+        output.raw(",\"type\":");
+        output.name(record.type_name.name)?;
+        output.raw(",");
+        write_value_fields(output, &record.value, record.payload.len())?;
+        output.raw("}");
+        Ok(())
+    })
+}
+
+fn write_values(output: &mut JsonOut<'_>, values: &[PropertyValue]) -> io::Result<()> {
+    output.array(values, |output, value| write_value(output, value, 0))
+}
+
+fn write_native_fields(output: &mut JsonOut<'_>, fields: &[NativeProperty]) -> io::Result<()> {
+    output.array(fields, |output, field| {
+        output.raw("{\"name\":");
+        output.string(&field.name)?;
+        output.raw(",\"value\":");
+        write_value(output, &field.value, 0)?;
+        output.raw("}");
+        Ok(())
+    })
+}
+
+fn write_value(output: &mut JsonOut<'_>, value: &PropertyValue, raw_size: u64) -> io::Result<()> {
+    output.raw("{");
+    write_value_fields(output, value, raw_size)?;
+    output.raw("}");
+    Ok(())
+}
+
+/// Writes a value's fields into an object the caller opened: a record's sit beside its name and
+/// type. `raw_size` is the saved size reported for a value that was not decoded.
+fn write_value_fields(
+    output: &mut JsonOut<'_>,
+    value: &PropertyValue,
+    raw_size: u64,
+) -> io::Result<()> {
+    match value {
+        PropertyValue::NativeStruct { fields } => {
+            output.raw("\"value_kind\":\"native_struct\",\"fields\":");
+            write_native_fields(output, fields)
+        }
+        PropertyValue::InstancedStruct(instance) => {
+            output.raw("\"value_kind\":\"instanced_struct\",\"struct_type\":");
+            output.object(instance.struct_type)?;
+            output.raw(",\"size\":");
+            output.value(&instance.payload.len())?;
+            output.raw(",\"value\":");
+            match &instance.value {
+                Some(value) => write_value(output, value, instance.payload.len()),
+                None => {
+                    output.raw("null");
+                    Ok(())
+                }
+            }
+        }
+        PropertyValue::Bool(value) => {
+            output.raw(if *value {
+                "\"value_kind\":\"bool\",\"value\":true"
+            } else {
+                "\"value_kind\":\"bool\",\"value\":false"
+            });
+            Ok(())
+        }
+        PropertyValue::Int(value) => {
+            output.raw("\"value_kind\":\"int\",\"value\":");
+            output.value(value)
+        }
+        PropertyValue::UInt(value) => {
+            output.raw("\"value_kind\":\"uint\",\"value\":");
+            output.value(value)
+        }
+        PropertyValue::Float(value) => {
+            output.raw("\"value_kind\":\"float\",\"value\":");
+            output.float(*value)
+        }
+        PropertyValue::Double(value) => {
+            output.raw("\"value_kind\":\"double\",\"value\":");
+            output.value(value)
+        }
+        PropertyValue::Name(value) => {
+            output.raw("\"value_kind\":\"name\",\"value\":");
+            output.name(*value)
+        }
+        PropertyValue::Enum(value) => {
+            output.raw("\"value_kind\":\"enum\",\"value\":");
+            output.name(*value)
+        }
+        PropertyValue::String(value) => {
+            output.raw("\"value_kind\":\"string\",\"value\":");
+            output.string(value)
+        }
+        PropertyValue::Text(text) => write_text_fields(output, text),
+        PropertyValue::Vector(value) => {
+            output.raw("\"value_kind\":\"vector\",\"x\":");
+            output.value(&value.x)?;
+            output.raw(",\"y\":");
+            output.value(&value.y)?;
+            output.raw(",\"z\":");
+            output.value(&value.z)
+        }
+        PropertyValue::IntPoint(value) => {
+            output.raw("\"value_kind\":\"int_point\",\"x\":");
+            output.value(&value.x)?;
+            output.raw(",\"y\":");
+            output.value(&value.y)
+        }
+        PropertyValue::Rotator(value) => {
+            output.raw("\"value_kind\":\"rotator\",\"pitch\":");
+            output.value(&value.pitch)?;
+            output.raw(",\"yaw\":");
+            output.value(&value.yaw)?;
+            output.raw(",\"roll\":");
+            output.value(&value.roll)
+        }
+        PropertyValue::Color(value) => {
+            output.raw("\"value_kind\":\"color\",\"r\":");
+            output.value(&value.r)?;
+            output.raw(",\"g\":");
+            output.value(&value.g)?;
+            output.raw(",\"b\":");
+            output.value(&value.b)?;
+            output.raw(",\"a\":");
+            output.value(&value.a)
+        }
+        PropertyValue::LinearColor(value) => {
+            output.raw("\"value_kind\":\"linear_color\",\"r\":");
+            output.float(value.r)?;
+            output.raw(",\"g\":");
+            output.float(value.g)?;
+            output.raw(",\"b\":");
+            output.float(value.b)?;
+            output.raw(",\"a\":");
+            output.float(value.a)
+        }
+        PropertyValue::DataTableRowHandle(value) => {
+            output.raw("\"value_kind\":\"data_table_row_handle\",\"table_object_path\":");
+            output.object(value.table)?;
+            output.raw(",\"row_name\":");
+            output.name(value.row_name)
+        }
+        PropertyValue::DateTime(_) => write_raw_fields(
+            output,
+            "decoded native date time; omitted from generic schema v8",
+            raw_size,
+        ),
+        PropertyValue::FrameRange(_) => write_raw_fields(
+            output,
+            "decoded native frame range; omitted from generic schema v8",
+            raw_size,
+        ),
+        PropertyValue::ObjectRef(value) => {
+            output.raw("\"value_kind\":\"object_ref\",\"value\":");
+            output.object(*value)
+        }
+        PropertyValue::Guid(value) => {
+            output.raw("\"value_kind\":\"guid\",\"value\":");
+            output.guid(value);
+            Ok(())
+        }
+        PropertyValue::SoftObjectPath(value) => {
+            output.raw("\"value_kind\":\"soft_object_path\",\"value\":");
+            output.string(value)
+        }
+        PropertyValue::Array(values) => {
+            output.raw("\"value_kind\":\"array\",\"values\":");
+            write_values(output, values)
+        }
+        PropertyValue::Set(values) => {
+            output.raw("\"value_kind\":\"set\",\"values\":");
+            write_values(output, values)
+        }
+        PropertyValue::Map(entries) => {
+            output.raw("\"value_kind\":\"map\",\"entries\":");
+            output.array(entries, |output, entry| {
+                output.raw("{\"key\":");
+                write_value(output, &entry.key, 0)?;
+                output.raw(",\"value\":");
+                write_value(output, &entry.value, 0)?;
+                output.raw("}");
+                Ok(())
+            })
+        }
+        PropertyValue::Struct(stream) => {
+            output.raw("\"value_kind\":\"struct\",\"properties\":");
+            write_records(output, &stream.records)
+        }
+        PropertyValue::Raw { reason } => write_raw_fields(output, &reason.detail(), raw_size),
+    }
+}
+
+fn write_raw_fields(output: &mut JsonOut<'_>, reason: &str, size: u64) -> io::Result<()> {
+    output.raw("\"value_kind\":\"raw\",\"reason\":");
+    output.string(reason)?;
+    output.raw(",\"size\":");
+    output.value(&size)
+}
+
+fn write_text_fields(output: &mut JsonOut<'_>, text: &TextValue) -> io::Result<()> {
+    let (history, namespace, table_id, key) = text_identity_parts(text);
+    output.raw("\"value_kind\":\"text\",\"value\":");
+    output.string(&text.source)?;
+    output.raw(",\"history\":");
+    output.plain(history);
+    write_optional_string(output, ",\"namespace\":", namespace)?;
+    write_optional_string(output, ",\"table_id\":", table_id)?;
+    write_optional_string(output, ",\"key\":", key)?;
+    write_optional_string(output, ",\"dev_notes\":", text.dev_notes())
 }
 
 fn text_identity_parts(
-    text: &uasset_parser::property::TextValue,
+    text: &TextValue,
 ) -> (&'static str, Option<&str>, Option<&str>, Option<&str>) {
     match &text.history {
         TextHistory::None => ("none", None, None, None),
@@ -1580,137 +826,5 @@ fn text_identity_parts(
         TextHistory::NamedFormat { format, .. } | TextHistory::OrderedFormat { format, .. } => {
             text_identity_parts(format)
         }
-    }
-}
-
-struct PropertyValuesView<'a> {
-    package: &'a Package,
-    values: &'a [PropertyValue],
-}
-
-impl Serialize for PropertyValuesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.values.len()))?;
-        for value in self.values {
-            sequence.serialize_element(&PropertyValueView::new(self.package, value, 0))?;
-        }
-        sequence.end()
-    }
-}
-
-struct MapEntriesView<'a> {
-    package: &'a Package,
-    entries: &'a [MapEntry],
-}
-
-impl Serialize for MapEntriesView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut sequence = serializer.serialize_seq(Some(self.entries.len()))?;
-        for entry in self.entries {
-            sequence.serialize_element(&MapEntryView {
-                key: PropertyValueView::new(self.package, &entry.key, 0),
-                value: PropertyValueView::new(self.package, &entry.value, 0),
-            })?;
-        }
-        sequence.end()
-    }
-}
-
-#[derive(Serialize)]
-struct MapEntryView<'a> {
-    key: PropertyValueView<'a>,
-    value: PropertyValueView<'a>,
-}
-
-#[derive(Clone, Copy)]
-struct NameView<'a> {
-    package: &'a Package,
-    name: NameRef,
-}
-
-impl<'a> NameView<'a> {
-    fn new(package: &'a Package, name: NameRef) -> Self {
-        Self { package, name }
-    }
-}
-
-impl Serialize for NameView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match self.package.resolve_name_parts(self.name) {
-            Some((base, 0)) => serializer.serialize_str(base),
-            Some((base, number)) => {
-                let mut digits = [0u8; 10];
-                let mut value = number - 1;
-                let mut pos = digits.len();
-                loop {
-                    pos -= 1;
-                    digits[pos] = b'0' + (value % 10) as u8;
-                    value /= 10;
-                    if value == 0 {
-                        break;
-                    }
-                }
-                let suffix = &digits[pos..];
-                let total = base.len() + 1 + suffix.len();
-                let mut stack = [0u8; 128];
-                if total <= stack.len() {
-                    stack[..base.len()].copy_from_slice(base.as_bytes());
-                    stack[base.len()] = b'_';
-                    stack[base.len() + 1..total].copy_from_slice(suffix);
-                    if let Ok(text) = std::str::from_utf8(&stack[..total]) {
-                        return serializer.serialize_str(text);
-                    }
-                }
-                serializer.collect_str(&format_args!("{base}_{}", number - 1))
-            }
-            None => serializer.serialize_str("<unresolved>"),
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-struct ObjectReferenceView<'a> {
-    package: &'a Package,
-    index: PackageIndex,
-}
-
-impl<'a> ObjectReferenceView<'a> {
-    fn new(package: &'a Package, index: PackageIndex) -> Self {
-        Self { package, index }
-    }
-}
-
-impl Serialize for ObjectReferenceView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        if self.index == PackageIndex::Null {
-            serializer.serialize_none()
-        } else if let Some(path) = self.package.resolve_index_str(self.index) {
-            serializer.serialize_some(path)
-        } else {
-            serializer.serialize_none()
-        }
-    }
-}
-
-struct RawReasonView<'a>(&'a RawReason);
-
-impl Serialize for RawReasonView<'_> {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        serializer.serialize_str(&self.0.detail())
     }
 }

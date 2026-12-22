@@ -12,7 +12,7 @@ use uasset_inspection::blueprint_text::reconcile_blueprint_text;
 use uasset_inspection::gather_coverage::{DecodedTextKeys, GatherCoverage, gather_table};
 use uasset_inspection::package_header::LeadingHeader;
 use uasset_inspection::projection::{
-    NamedPropertyFilter, TextAssetProjection, TextureRecord, project_text_asset,
+    NamedPropertyFilter, TextAssetProjection, TextureRecord, project_text_export,
     project_texture_asset, text_feature_version_gap,
 };
 use uasset_inspection::saved_world::{
@@ -2265,7 +2265,7 @@ fn project_parsed_package(
                     {
                         record.blueprint_classes.push(classes);
                     }
-                    let projection = project_text_asset(package, &asset);
+                    let projection = project_text_export(package, export, &asset);
                     graph_text_incomplete |= projection
                         .coverage_gaps
                         .iter()
@@ -4801,7 +4801,7 @@ mod tests {
             let asset = uasset_parser::asset::decode_export(&package.exports[0], &context)
                 .unwrap()
                 .unwrap();
-            let unfiltered = super::project_text_asset(&package, &asset);
+            let unfiltered = uasset_inspection::projection::project_text_asset(&package, &asset);
             assert_eq!(unfiltered.coverage_gaps.len(), 1);
             assert_eq!(unfiltered.coverage_gaps[0].may_contain_text, partial);
             assert_eq!(
@@ -4867,7 +4867,7 @@ mod tests {
             let asset = uasset_parser::asset::decode_export(&package.exports[0], &context)
                 .unwrap()
                 .unwrap();
-            let projection = super::project_text_asset(&package, &asset);
+            let projection = uasset_inspection::projection::project_text_asset(&package, &asset);
             let frames = super::text_results("legacy.uasset", bytes.len() as u64, projection);
             assert_eq!(frames.len(), 5);
             let mut reasons = Vec::new();

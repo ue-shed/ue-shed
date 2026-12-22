@@ -27,13 +27,22 @@ const RICH_CURVE_KEY_SERIALIZED_BYTES: u64 = 27;
 
 const MAX_SESSION_STRUCT_REPLAY_TYPES: usize = 64;
 
-/// Session-scoped tagged-struct replays keyed by struct type name, holding at most
+/// What a session's replays are learned for.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(crate) enum StreamKey {
+    /// The members of a tagged struct with this type name.
+    Struct(crate::archive::NameRef),
+    /// The type definition inside every native Niagara variable.
+    NiagaraType,
+}
+
+/// Session-scoped tagged-stream replays keyed by what they were learned for, holding at most
 /// [`MAX_SESSION_STRUCT_REPLAY_TYPES`] types. A struct being read takes its entry out, so nested
 /// reads of the same type do not alias it; taken entries still count toward the limit.
 #[derive(Default)]
 pub(crate) struct StructReplayCache<'a> {
     replays: std::collections::HashMap<
-        crate::archive::NameRef,
+        StreamKey,
         ElementReplays<'a>,
         std::hash::BuildHasherDefault<crate::asset::FnvHasher>,
     >,
@@ -43,7 +52,7 @@ pub(crate) struct StructReplayCache<'a> {
 impl<'a> StructReplayCache<'a> {
     /// The replays for `key`, or new learning replays when the limit leaves room for its type.
     /// Every entry taken must be passed back to [`Self::restore`].
-    fn take(&mut self, key: crate::archive::NameRef) -> Option<ElementReplays<'a>> {
+    fn take(&mut self, key: StreamKey) -> Option<ElementReplays<'a>> {
         let replays = match self.replays.remove(&key) {
             Some(replays) => replays,
             None if self.replays.len() + self.taken < MAX_SESSION_STRUCT_REPLAY_TYPES => {
@@ -60,7 +69,7 @@ impl<'a> StructReplayCache<'a> {
 
     /// Returns a taken entry. A nested read of the same type may have restored one first; that
     /// one is kept.
-    fn restore(&mut self, key: crate::archive::NameRef, replays: ElementReplays<'a>) {
+    fn restore(&mut self, key: StreamKey, replays: ElementReplays<'a>) {
         self.taken -= 1;
         self.replays.entry(key).or_insert(replays);
     }
@@ -2492,6 +2501,28 @@ fn read_struct_with_session_replay<'a>(
     scope: DecodeScope<'_, 'a>,
     path: &dyn fmt::Display,
 ) -> Result<(PropertyStream, bool), PropertyError> {
+    match type_tree.parameters.first() {
+        Some(identity) => {
+            let key = StreamKey::Struct(identity.name);
+            read_stream_with_session_replay(source, key, payload, package, scope, path)
+        }
+        None => Ok((
+            read_tagged_stream_for_scope(payload, package, scope, path, None)?,
+            false,
+        )),
+    }
+}
+
+/// Reads one nested tagged stream, replaying the session's saved layouts for `key`. The flag
+/// tells whether its values are decoded as well.
+fn read_stream_with_session_replay<'a>(
+    source: &'a [u8],
+    key: StreamKey,
+    payload: &mut Reader<'_>,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
+    path: &dyn fmt::Display,
+) -> Result<(PropertyStream, bool), PropertyError> {
     #[cfg(test)]
     if ELEMENT_REPLAY_DISABLED.with(std::cell::Cell::get) {
         return Ok((
@@ -2501,13 +2532,12 @@ fn read_struct_with_session_replay<'a>(
     }
     if let Some(cache) = scope.struct_replays
         && !package.summary.versions.uses_legacy_property_tags()
-        && let Some(struct_key) = type_tree.parameters.first().map(|param| param.name)
     {
         // Neither borrow is held across the read, which may re-enter this function.
-        let taken = cache.borrow_mut().take(struct_key);
+        let taken = cache.borrow_mut().take(key);
         if let Some(mut replays) = taken {
             let result = replays.read(source, payload, package, scope, path);
-            cache.borrow_mut().restore(struct_key, replays);
+            cache.borrow_mut().restore(key, replays);
             return result;
         }
     }
@@ -2900,7 +2930,7 @@ mod tests {
                     name: name_ref(1, 0),
                     type_name: PropertyTypeName {
                         name: name_ref(0, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     },
                     array_index: 0,
                     flags: PropertyTagFlags(flags),
@@ -3363,7 +3393,7 @@ mod tests {
         ] {
             let tree = PropertyTypeName {
                 name: crate::test_support::name_ref(0, 0),
-                parameters: vec![],
+                parameters: vec![].into(),
             };
             let spec = TypeSpec {
                 name,
@@ -3479,11 +3509,12 @@ mod tests {
                 parameters: if name == "ByteProperty" {
                     vec![PropertyTypeName {
                         name: crate::test_support::name_ref(1, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     }]
                 } else {
                     vec![]
-                },
+                }
+                .into(),
             };
             let spec = TypeSpec {
                 name,
@@ -3583,7 +3614,7 @@ mod tests {
             name: crate::test_support::name_ref(0, 0),
             type_name: PropertyTypeName {
                 name: crate::test_support::name_ref(type_index, 0),
-                parameters: type_params,
+                parameters: type_params.into(),
             },
             array_index: 0,
             flags,
@@ -3674,7 +3705,7 @@ mod tests {
     fn legacy_byte_arrays_recover_enum_names_only_from_the_exact_bounded_stride() {
         let inner = PropertyTypeName {
             name: crate::test_support::name_ref(2, 0),
-            parameters: vec![],
+            parameters: vec![].into(),
         };
         for ue5 in [0, 1000, 1004, 1009, 1011, 1012] {
             let package = versioned_package(
@@ -3789,13 +3820,14 @@ mod tests {
                     name: crate::test_support::name_ref(2, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(4, 0),
-                        parameters: vec![],
-                    }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
                 };
                 let scalar = decode_record_with_package(
                     package.clone(),
                     2,
-                    struct_type.parameters.clone(),
+                    struct_type.parameters.to_vec(),
                     PropertyTagFlags(0),
                     &element,
                 )
@@ -3822,7 +3854,7 @@ mod tests {
                 let inner = if ue5 < 1012 {
                     PropertyTypeName {
                         name: crate::test_support::name_ref(2, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     }
                 } else {
                     struct_type
@@ -3870,7 +3902,7 @@ mod tests {
                 0,
                 vec![PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 }],
                 PropertyTagFlags(0),
                 &bytes,
@@ -3889,8 +3921,9 @@ mod tests {
                 name: crate::test_support::name_ref(1, 0),
                 parameters: vec![PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
-                    parameters: vec![],
-                }],
+                    parameters: vec![].into(),
+                }]
+                .into(),
             };
             let values = [-0.0_f32, f32::from_bits(1), f32::MAX];
             let bytes: Vec<_> = values.into_iter().flat_map(f32::to_le_bytes).collect();
@@ -3965,13 +3998,15 @@ mod tests {
                     name: crate::test_support::name_ref(1, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(2, 0),
-                        parameters: vec![],
-                    }],
-                }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
+                }]
+                .into(),
             };
             let integer = PropertyTypeName {
                 name: crate::test_support::name_ref(4, 0),
-                parameters: vec![],
+                parameters: vec![].into(),
             };
             let mut bytes = vec![];
             push_i32(&mut bytes, 0);
@@ -4021,9 +4056,11 @@ mod tests {
                     name: crate::test_support::name_ref(5, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(6, 0),
-                        parameters: vec![],
-                    }],
-                }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
+                }]
+                .into(),
             };
             assert!(matches!(
                 decode(opaque, &bytes).unwrap(),
@@ -4073,8 +4110,9 @@ mod tests {
                     name: crate::test_support::name_ref(1, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(2, 0),
-                        parameters: vec![],
-                    }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
                 };
                 let decode = |payload: &[u8]| {
                     decode_record_with_package(
@@ -4121,11 +4159,11 @@ mod tests {
                         vec![
                             PropertyTypeName {
                                 name: crate::test_support::name_ref(0, 0),
-                                parameters: vec![identity.clone()],
+                                parameters: vec![identity.clone()].into(),
                             },
                             PropertyTypeName {
                                 name: crate::test_support::name_ref(4, 0),
-                                parameters: vec![],
+                                parameters: vec![].into(),
                             },
                         ],
                         PropertyTagFlags(8),
@@ -4192,8 +4230,9 @@ mod tests {
                     name: crate::test_support::name_ref(1, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(2, 0),
-                        parameters: vec![],
-                    }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
                 }],
                 PropertyTagFlags(0x08),
                 &vec![0; size],
@@ -4387,7 +4426,7 @@ mod tests {
                 2,
                 vec![PropertyTypeName {
                     name: crate::test_support::name_ref(3, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 }],
                 PropertyTagFlags(0),
                 &bytes,
@@ -4496,7 +4535,7 @@ mod tests {
                 0,
                 vec![PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 }],
                 PropertyTagFlags(0),
                 &42_i32.to_le_bytes(),
@@ -4511,7 +4550,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: vec![],
+                parameters: vec![].into(),
             }],
             PropertyTagFlags(0),
             &bytes,
@@ -4718,7 +4757,7 @@ mod tests {
                 0,
                 vec![PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 }],
                 PropertyTagFlags(0),
                 &payload,
@@ -4731,7 +4770,7 @@ mod tests {
     fn type_tree(index: i32, parameters: Vec<PropertyTypeName>) -> PropertyTypeName {
         PropertyTypeName {
             name: crate::test_support::name_ref(index, 0),
-            parameters,
+            parameters: parameters.into(),
         }
     }
 
@@ -5502,7 +5541,7 @@ mod tests {
                     0,
                     vec![PropertyTypeName {
                         name: crate::test_support::name_ref(1, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     }],
                     PropertyTagFlags(0),
                     &[],
@@ -5655,7 +5694,7 @@ mod tests {
                 0,
                 vec![PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 }],
                 PropertyTagFlags(0),
                 &payload,
@@ -5674,7 +5713,7 @@ mod tests {
     fn boolean_containers_consume_value_bytes_and_reject_truncation() {
         let boolean = PropertyTypeName {
             name: crate::test_support::name_ref(1, 0),
-            parameters: vec![],
+            parameters: vec![].into(),
         };
         for (kind, prefix, params, expected) in [
             (
@@ -6076,7 +6115,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0),
             &payload,
@@ -6107,8 +6146,9 @@ mod tests {
                 name: crate::test_support::name_ref(1, 0),
                 parameters: vec![PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
-                    parameters: Vec::new(),
-                }],
+                    parameters: Vec::new().into(),
+                }]
+                .into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6145,8 +6185,9 @@ mod tests {
                 name: crate::test_support::name_ref(1, 0),
                 parameters: vec![PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
-                    parameters: Vec::new(),
-                }],
+                    parameters: Vec::new().into(),
+                }]
+                .into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6174,7 +6215,7 @@ mod tests {
             1,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(2, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0),
             &payload,
@@ -6329,7 +6370,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0),
             &payload,
@@ -6401,7 +6442,7 @@ mod tests {
             name: crate::test_support::name_ref(0, 0),
             type_name: PropertyTypeName {
                 name: crate::test_support::name_ref(0, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
             array_index: 0,
             flags: PropertyTagFlags(0),
@@ -6434,7 +6475,7 @@ mod tests {
                 name: crate::test_support::name_ref(0, 0),
                 type_name: PropertyTypeName {
                     name: crate::test_support::name_ref(0, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
                 array_index: 0,
                 flags: PropertyTagFlags(0),
@@ -6487,8 +6528,9 @@ mod tests {
                 name: crate::test_support::name_ref(0, 0),
                 parameters: vec![PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: Vec::new(),
-                }],
+                    parameters: Vec::new().into(),
+                }]
+                .into(),
             },
             array_index: 0,
             flags: PropertyTagFlags(0),
@@ -6534,7 +6576,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0),
             &payload,
@@ -6550,7 +6592,7 @@ mod tests {
         let names = vec!["SetProperty".into(), "IntProperty".into()];
         let element_type = vec![PropertyTypeName {
             name: crate::test_support::name_ref(1, 0),
-            parameters: Vec::new(),
+            parameters: Vec::new().into(),
         }];
         let mut payload = Vec::new();
         push_i32(&mut payload, 2);
@@ -6603,11 +6645,11 @@ mod tests {
             vec![
                 PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
                 PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
             ],
             PropertyTagFlags(0),
@@ -6647,14 +6689,15 @@ mod tests {
             vec![
                 PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
                 PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
                     parameters: vec![PropertyTypeName {
                         name: crate::test_support::name_ref(3, 0),
-                        parameters: Vec::new(),
-                    }],
+                        parameters: Vec::new().into(),
+                    }]
+                    .into(),
                 },
             ],
             PropertyTagFlags(0),
@@ -6693,11 +6736,11 @@ mod tests {
             vec![
                 PropertyTypeName {
                     name: crate::test_support::name_ref(1, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
                 PropertyTypeName {
                     name: crate::test_support::name_ref(2, 0),
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 },
             ],
             PropertyTagFlags(0),
@@ -6721,11 +6764,11 @@ mod tests {
         let types = vec![
             PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
             PropertyTypeName {
                 name: crate::test_support::name_ref(2, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
         ];
         let mut payload = Vec::new();
@@ -6755,11 +6798,11 @@ mod tests {
         let types = vec![
             PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
             PropertyTypeName {
                 name: crate::test_support::name_ref(2, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             },
         ];
 
@@ -6800,7 +6843,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6834,7 +6877,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6862,7 +6905,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6887,7 +6930,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6917,7 +6960,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &ticks.to_le_bytes(),
@@ -6939,7 +6982,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6967,7 +7010,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -6994,7 +7037,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -7024,7 +7067,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &payload,
@@ -7048,7 +7091,7 @@ mod tests {
             0,
             vec![PropertyTypeName {
                 name: crate::test_support::name_ref(1, 0),
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             }],
             PropertyTagFlags(0x08),
             &[0x00, 0x01, 0x02],
@@ -7117,11 +7160,12 @@ mod struct_fact_equivalence_tests {
                                         parameters: module
                                             .map(|module| PropertyTypeName {
                                                 name: name_ref(module, module_number),
-                                                parameters: vec![],
+                                                parameters: vec![].into(),
                                             })
                                             .into_iter()
                                             .collect(),
-                                    }],
+                                    }]
+                                    .into(),
                                 };
                                 let name = package.resolve_name_cow(tree.name).unwrap();
                                 let spec = TypeSpec {
@@ -7437,11 +7481,12 @@ mod math_guard_tests {
                                             parameters: module
                                                 .map(|index| PropertyTypeName {
                                                     name: name_ref(index, 0),
-                                                    parameters: vec![],
+                                                    parameters: vec![].into(),
                                                 })
                                                 .into_iter()
-                                                .collect::<Vec<_>>(),
-                                        }],
+                                                .collect(),
+                                        }]
+                                        .into(),
                                     };
                                     let mut source = vec![0x55; 7];
                                     source.extend(
@@ -7532,12 +7577,14 @@ mod prepared_object_array_tests {
                             parameters: if inner_parameter {
                                 vec![PropertyTypeName {
                                     name: name_ref(8, 0),
-                                    parameters: vec![],
+                                    parameters: vec![].into(),
                                 }]
                             } else {
                                 vec![]
-                            },
-                        }],
+                            }
+                            .into(),
+                        }]
+                        .into(),
                     };
                     for count in [-2, -1, 0, 1, 2, 3, i32::MAX] {
                         let mut source = vec![0x55; 5];
@@ -7617,8 +7664,9 @@ mod prepared_object_array_tests {
                     name: name_ref(0, 0),
                     parameters: vec![PropertyTypeName {
                         name: name_ref(2, 0),
-                        parameters: vec![],
-                    }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
                 },
                 array_index: 0,
                 flags: PropertyTagFlags(0),
@@ -7658,23 +7706,16 @@ mod struct_replay_cache_tests {
     fn nested_reads_cannot_grow_the_cache_past_its_type_limit() {
         let mut cache = StructReplayCache::default();
         for index in 0..MAX_SESSION_STRUCT_REPLAY_TYPES {
-            let key = name_ref(i32::try_from(index).unwrap(), 0);
+            let key = StreamKey::Struct(name_ref(i32::try_from(index).unwrap(), 0));
             let replays = cache.take(key).expect("room for a new type");
             cache.restore(key, replays);
         }
         assert_eq!(cache.replays.len(), MAX_SESSION_STRUCT_REPLAY_TYPES);
 
         // A parent being read still holds its slot, so a new nested type is not admitted.
-        let parent = name_ref(0, 0);
+        let parent = StreamKey::Struct(name_ref(0, 0));
         let replays = cache.take(parent).expect("a cached type");
-        assert!(
-            cache
-                .take(name_ref(
-                    i32::try_from(MAX_SESSION_STRUCT_REPLAY_TYPES).unwrap(),
-                    0
-                ))
-                .is_none()
-        );
+        assert!(cache.take(StreamKey::NiagaraType).is_none());
         // A nested read of the parent's own type is counted too.
         assert!(cache.take(parent).is_none());
         cache.restore(parent, replays);
@@ -7683,7 +7724,7 @@ mod struct_replay_cache_tests {
 
         // Below the limit, a nested read of the same type restores first and is kept.
         let mut cache = StructReplayCache::default();
-        let key = name_ref(0, 0);
+        let key = StreamKey::Struct(name_ref(0, 0));
         let outer = cache.take(key).expect("outer");
         let inner = cache.take(key).expect("inner");
         cache.restore(key, inner);
@@ -7756,11 +7797,12 @@ mod prepared_leaf_tests {
                         parameters: if enum_parameter {
                             vec![PropertyTypeName {
                                 name: name_ref(23, 0),
-                                parameters: vec![],
+                                parameters: vec![].into(),
                             }]
                         } else {
                             vec![]
-                        },
+                        }
+                        .into(),
                     };
                     let width = match type_index {
                         2 | 7 | 8 => 1,
@@ -7898,7 +7940,7 @@ mod prepared_filter_tests {
                 ),
                 type_name: PropertyTypeName {
                     name: name_ref(if is_bool { 4 } else { 3 }, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 },
                 array_index: 0,
                 flags: PropertyTagFlags(index),
@@ -7970,7 +8012,7 @@ mod prepared_filter_tests {
                 ),
                 type_name: PropertyTypeName {
                     name: name_ref(if is_bool { 4 } else { 3 }, 0),
-                    parameters: vec![],
+                    parameters: vec![].into(),
                 },
                 array_index: 0,
                 flags: PropertyTagFlags(index),
@@ -8256,7 +8298,7 @@ mod element_replay_tests {
             name: name_ref(ITEMS, 0),
             type_name: PropertyTypeName {
                 name: name_ref(type_index, 0),
-                parameters,
+                parameters: parameters.into(),
             },
             array_index: 0,
             flags: PropertyTagFlags(0),

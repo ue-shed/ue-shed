@@ -17,7 +17,7 @@ fn name(package: &mut Package, value: &str) -> uasset_parser::archive::NameRef {
 fn ty(package: &mut Package, value: &str, parameters: Vec<PropertyTypeName>) -> PropertyTypeName {
     PropertyTypeName {
         name: name(package, value),
-        parameters,
+        parameters: parameters.into(),
     }
 }
 
@@ -76,6 +76,24 @@ fn gaps_keep_type_evidence_through_containers_and_unknown_types_remain_text_capa
         ("StructProperty", "Uint32Vector4", "", false),
         ("StructProperty", "Uint64Vector4", "", false),
         ("StructProperty", "UintVector4", "", false),
+        ("StructProperty", "MovieSceneFloatChannel", "", false),
+        ("StructProperty", "MovieSceneDoubleChannel", "", false),
+        ("StructProperty", "EdGraphPinType", "", false),
+        ("StructProperty", "NiagaraVariable", "ArrayProperty", false),
+        (
+            "StructProperty",
+            "NiagaraVariableBase",
+            "ArrayProperty",
+            false,
+        ),
+        (
+            "StructProperty",
+            "NiagaraVariableWithOffset",
+            "ArrayProperty",
+            false,
+        ),
+        ("StructProperty", "NiagaraTypeDefinition", "", false),
+        ("StructProperty", "NiagaraTypeDefinitionHandle", "", false),
         ("StructProperty", "UnknownStruct", "", true),
         ("UnknownProperty", "", "", true),
     ] {

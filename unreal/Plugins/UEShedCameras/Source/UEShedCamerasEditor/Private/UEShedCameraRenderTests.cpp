@@ -5,6 +5,8 @@
 #include "Components/StaticMeshComponent.h"
 #include "DataLayer/DataLayerEditorSubsystem.h"
 #include "Editor.h"
+#include "EditorLevelUtils.h"
+#include "Engine/LevelStreamingDynamic.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/TextureRenderTarget2D.h"
@@ -758,6 +760,63 @@ bool FUEShedMapTimingAndCloudsTest::RunTest(const FString &Parameters)
 		}
 		TestTrue(*(Backend + TEXT(": render evidence was checked")), Checked > 0);
 	}
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEShedLitMapDynamicSublevelTest,
+								 "UEShed.Cameras.MapCapture.LitDynamicSublevel",
+								 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// The editor loads a dynamic sublevel that is not initially loaded, and may keep it hidden. The game
+// rule calls that level pending for good, so neither readiness nor a frame may wait for it.
+bool FUEShedLitMapDynamicSublevelTest::RunTest(const FString &Parameters)
+{
+	// This test intentionally adds a sublevel to the map of the disposable, generic fixture editor.
+	if (FString(FApp::GetProjectName()) != TEXT("UEShedFixture") && FString(FApp::GetProjectName()) != TEXT("UEShedPluginCompatibility"))
+	{
+		AddError(TEXT("Run sublevel validation in UEShedFixture."));
+		return false;
+	}
+	auto *World = GEditor->GetEditorWorldContext().World();
+	const FString Map = World->GetOutermost()->GetName();
+	ON_SCOPE_EXIT
+	{
+		TestTrue(TEXT("Return to original fixture without saving"), FEditorFileUtils::LoadMap(Map, false, false));
+	};
+	auto *Sublevel = UEditorLevelUtils::AddLevelToWorld(World, TEXT("/Engine/Maps/Entry"),
+														ULevelStreamingDynamic::StaticClass());
+	if (!Sublevel || !Sublevel->GetLoadedLevel())
+	{
+		AddError(TEXT("Could not add the dynamic fixture sublevel."));
+		return false;
+	}
+	World->SetCurrentLevel(World->PersistentLevel);
+	UEditorLevelUtils::SetLevelVisibility(Sublevel->GetLoadedLevel(), false, false);
+	TestTrue(TEXT("The game rule calls the settled sublevel pending"), Sublevel->IsStreamingStatePending());
+
+	FString Text;
+	UUEShedCameraReviewLibrary::InspectMapCaptureReadiness(Map, Text);
+	TestTrue(*(TEXT("Ready with a hidden dynamic sublevel: ") + Text), UEShedCameraJson(Text)->GetBoolField(TEXT("ready")));
+
+	const auto Request = UEShedCameraJson(TEXT(
+		R"({"contract":{"name":"ue-shed-map-tile-capture","version":{"major":1,"minor":3}},"operationId":"sublevel","correlationId":"sublevel","planId":"sublevel","captureBackend":"lit_camera_tiles","tilePixelSize":64,"gutterPixels":0,"capture":{"z":2000,"orientation":{"pitch":-90,"yaw":0,"roll":0},"dataLayers":{"mode":"unchanged"},"render":{"profile":"full_fidelity","lodPolicy":"natural","effects":{"fog":false,"volumetricFog":false},"timing":{"frameTimeoutMs":60000,"settleFrames":2,"overviewFrames":2,"screenshotWarmupFrames":2}}},"tiles":[{"key":{"zoom":0,"row":0,"column":0},"unitsPerPixel":32,"worldBounds":{"minX":0,"minY":0,"maxX":2048,"maxY":2048}}]})"));
+	const FString RunId = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	Request->SetStringField(TEXT("runId"), RunId);
+	Request->SetStringField(TEXT("expectedMapPath"), Map);
+	UUEShedCameraReviewLibrary::BeginMapTileCapture(UEShedCameraJsonText(Request), Text);
+	const double Deadline = FPlatformTime::Seconds() + 120;
+	while (UEShedCameraJson(Text)->GetStringField(TEXT("state")) == TEXT("running") && FPlatformTime::Seconds() < Deadline)
+	{
+		FSlateApplication::Get().OnPostTick().Broadcast(0.0f);
+		UUEShedCameraReviewLibrary::PollMapTileCapture(RunId, TEXT("sublevel"), Text);
+	}
+	const auto Finished = UEShedCameraJson(Text);
+	const TSharedPtr<FJsonObject> *Response = nullptr;
+	if (TestTrue(*(TEXT("Capture finished: ") + Text), Finished->TryGetObjectField(TEXT("response"), Response)))
+		TestEqual(*(TEXT("Capture draws the tile: ") + Text), (*Response)->GetStringField(TEXT("status")),
+				  FString(TEXT("completed")));
+	FString Release;
+	UUEShedCameraReviewLibrary::EndMapTileCapture(RunId, Release);
 	return true;
 }
 

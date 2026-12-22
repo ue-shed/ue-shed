@@ -3,6 +3,8 @@
 //! Dependencies flow from asset adapters down toward the archive layer:
 //! `asset -> codec/property -> package -> archive/version`.
 
+extern crate alloc;
+
 pub mod archive;
 pub mod asset;
 pub mod codec;

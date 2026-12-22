@@ -318,7 +318,7 @@ mod tests {
             name: name_ref(name, 0),
             type_name: PropertyTypeName {
                 name: name_ref(kind, 0),
-                parameters: vec![],
+                parameters: vec![].into(),
             },
             array_index: 0,
             flags: PropertyTagFlags::default(),
@@ -365,10 +365,11 @@ mod tests {
         map.type_name.parameters = vec![
             PropertyTypeName {
                 name: name_ref(3, 0),
-                parameters: vec![]
+                parameters: vec![].into()
             };
             2
-        ];
+        ]
+        .into();
         let original = PropertyStream {
             class_extensions: None,
             records: vec![map],
@@ -536,17 +537,19 @@ mod tests {
             name: name_ref(1, 0),
             parameters: vec![PropertyTypeName {
                 name: name_ref(2, 0),
-                parameters: vec![],
-            }],
+                parameters: vec![].into(),
+            }]
+            .into(),
         };
         let mut map = record(bytes.len(), 3, 4);
         map.type_name.parameters = vec![
             PropertyTypeName {
                 name: name_ref(1, 0),
-                parameters: vec![]
+                parameters: vec![].into()
             };
             2
-        ];
+        ]
+        .into();
         let stream = PropertyStream {
             class_extensions: None,
             records: vec![map],
@@ -563,7 +566,7 @@ mod tests {
         assert_eq!(decoded.records[0].value, PropertyValue::Map(vec![]));
         owner.parameters[0].parameters.push(PropertyTypeName {
             name: name_ref(5, 0),
-            parameters: vec![],
+            parameters: vec![].into(),
         });
         let mut other = stream.clone();
         declared_containers(
@@ -574,7 +577,7 @@ mod tests {
             DecodeScope::root(None),
         );
         assert_eq!(other, stream);
-        owner.parameters[0].parameters.clear();
+        owner.parameters[0].parameters = vec![].into();
         let mut truncated = stream.clone();
         truncated.records[0].payload = Span::new(0, 7).unwrap();
         let original = truncated.clone();
@@ -688,7 +691,7 @@ mod tests {
             .into_iter()
             .map(|index| PropertyTypeName {
                 name: name_ref(index, 0),
-                parameters: vec![],
+                parameters: vec![].into(),
             })
             .collect();
         PropertyStream {
@@ -830,9 +833,11 @@ mod tests {
                     name: name_ref(owner, 0),
                     parameters: vec![PropertyTypeName {
                         name: name_ref(14, 0),
-                        parameters: vec![],
-                    }],
-                }],
+                        parameters: vec![].into(),
+                    }]
+                    .into(),
+                }]
+                .into(),
             };
             let mut stream = original.clone();
             declared_containers(&bytes, &mut stream, &ty, &package, DecodeScope::root(None));

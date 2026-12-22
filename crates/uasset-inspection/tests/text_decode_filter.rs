@@ -8,12 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use uasset_inspection::blueprint_classes::blueprint_classes;
-use uasset_inspection::projection::{TextDecodeFilter, project_text_asset};
+use uasset_inspection::projection::{TextDecodeFilter, project_text_asset, project_text_export};
 use uasset_parser::Package;
 use uasset_parser::asset::{
     AssetDecodeContext, AssetDecodeSession, DecodedAsset, PropertyDecodeFilter, decode_export,
 };
-use uasset_parser::property::PropertyRecord;
+use uasset_parser::property::{NativeProperty, PropertyRecord, PropertyValue};
 use uasset_parser::schema::embedded_source_model;
 
 fn fixture_packages(directory: &Path, packages: &mut Vec<PathBuf>) {
@@ -66,6 +66,16 @@ fn text_filter_preserves_every_fixture_export_text_and_blueprint_classes() {
                     compared_exports += 1;
                     let original = project_text_asset(&package, &asset);
                     let filtered = project_text_asset(&filtered_package, &filtered_asset);
+                    assert_eq!(
+                        project_text_export(&filtered_package, filtered_export, &filtered_asset),
+                        filtered,
+                        "{label}: a known export projects as a searched one"
+                    );
+                    if let (DecodedAsset::UObject(object), DecodedAsset::UObject(filtered)) =
+                        (&asset, &filtered_asset)
+                    {
+                        assert_eq!(object.tail, filtered.tail, "{label}: unread native bytes");
+                    }
                     assert_eq!(
                         original.occurrences, filtered.occurrences,
                         "{label}: occurrences"
@@ -233,8 +243,47 @@ impl PropertyDecodeFilter for BuildingTextFilter {
     }
 }
 
-/// `asset` as a text-only pin decode leaves it: pin strings and reference arrays empty.
-fn without_non_text_pin_fields(mut asset: DecodedAsset) -> DecodedAsset {
+/// Empties the bulk arrays of a mesh component's native records, naming each one, and returns
+/// how many held elements.
+fn clear_native_bulk_arrays(fields: &mut [NativeProperty]) -> usize {
+    let mut cleared = 0;
+    for field in fields {
+        match (field.name.as_ref(), &mut field.value) {
+            (
+                "PerInstanceSMData"
+                | "PerInstanceSMCustomData"
+                | "ClusterTree"
+                | "PaintedVertices"
+                | "VertexData",
+                PropertyValue::Array(values),
+            ) => {
+                cleared += usize::from(!values.is_empty());
+                values.clear();
+            }
+            ("LODData", PropertyValue::Array(lods)) => {
+                for lod in lods {
+                    if let PropertyValue::NativeStruct { fields } = lod {
+                        cleared += clear_native_bulk_arrays(fields);
+                    }
+                }
+            }
+            ("OverrideVertexColors", PropertyValue::NativeStruct { fields }) => {
+                cleared += clear_native_bulk_arrays(fields);
+            }
+            _ => {}
+        }
+    }
+    cleared
+}
+
+/// `asset` as a text-only decode leaves it: pin strings and reference arrays empty, and the bulk
+/// arrays of native mesh records empty.
+fn without_unread_fields(mut asset: DecodedAsset, bulk_arrays: &mut usize) -> DecodedAsset {
+    if let DecodedAsset::UObject(object) = &mut asset
+        && let Some(PropertyValue::NativeStruct { fields }) = object.native_data.as_deref_mut()
+    {
+        *bulk_arrays += clear_native_bulk_arrays(fields);
+    }
     if let DecodedAsset::BlueprintGraphNode(node) = &mut asset {
         for pin in node.pins.iter_mut().flatten() {
             pin.tooltip.clear();
@@ -250,18 +299,20 @@ fn without_non_text_pin_fields(mut asset: DecodedAsset) -> DecodedAsset {
     asset
 }
 
-/// Stepping over tags the filter can never request, and over non-text pin fields, leaves
-/// every decoded asset and failure exactly as building them would, statelessly and in sessions
+/// Stepping over tags the filter can never request, non-text pin fields and bulk native arrays
+/// leaves every other part of a decoded asset and failure exactly as building them would, statelessly and in sessions
 /// (whose replays learn the skipped tags).
 #[test]
-fn skipping_unrequested_tags_and_pin_fields_preserves_decoded_assets_exactly() {
+fn skipping_unread_tags_and_fields_preserves_decoded_assets_exactly() {
+    assert!(!BuildingTextFilter.omit_native_bulk_arrays());
+    assert!(TextDecodeFilter.omit_native_bulk_arrays());
     assert!(!BuildingTextFilter.omit_non_text_pin_fields());
     assert!(TextDecodeFilter.omit_non_text_pin_fields());
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
     let mut paths = Vec::new();
     fixture_packages(&root, &mut paths);
     paths.sort();
-    let (mut compared, mut graph_nodes) = (0, 0);
+    let (mut compared, mut graph_nodes, mut bulk_arrays) = (0, 0, 0);
     for path in &paths {
         let bytes = fs::read(path).expect("fixture bytes");
         let package =
@@ -284,11 +335,11 @@ fn skipping_unrequested_tags_and_pin_fields_preserves_decoded_assets_exactly() {
                 if matches!(asset, Some(DecodedAsset::BlueprintGraphNode(_))) {
                     graph_nodes += 1;
                 }
-                asset.map(without_non_text_pin_fields)
+                asset.map(|asset| without_unread_fields(asset, &mut bulk_arrays))
             });
             let expected_session = building_session
                 .decode(export)
-                .map(|asset| asset.map(without_non_text_pin_fields));
+                .map(|asset| asset.map(|asset| without_unread_fields(asset, &mut bulk_arrays)));
             assert_eq!(
                 format!("{expected_session:?}"),
                 format!("{expected:?}"),
@@ -305,4 +356,5 @@ fn skipping_unrequested_tags_and_pin_fields_preserves_decoded_assets_exactly() {
     }
     assert!(compared > 0);
     assert!(graph_nodes > 0, "fixtures must exercise graph pins");
+    assert!(bulk_arrays > 0, "fixtures must exercise bulk mesh arrays");
 }

@@ -5,8 +5,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::archive::{ArchiveError, NameRef, Reader};
-use crate::property::{MapEntry, NativeProperty, PropertyValue};
+use crate::archive::{ArchiveError, Guid, NameRef, Reader};
+use crate::property::{ColorValue, MapEntry, NativeProperty, PropertyValue, VectorValue};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -162,6 +162,10 @@ pub(crate) enum CompiledLayout {
     Double,
     Bool,
     UInt8,
+    /// A record that [`RecordShapes`] reports as one value rather than as named fields.
+    Guid,
+    Color,
+    Vector,
     Padding {
         bytes: u8,
     },
@@ -172,6 +176,8 @@ pub(crate) enum CompiledLayout {
     Array {
         element: Box<Self>,
         min_element_size: usize,
+        /// Every element occupies exactly `min_element_size` bytes.
+        fixed: bool,
     },
     SizedArray {
         stride: u32,
@@ -190,9 +196,81 @@ pub(crate) struct CompiledField {
     pub(crate) layout: CompiledLayout,
 }
 
+/// Which records a compiled layout decodes as one value.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum RecordShapes {
+    /// Every record keeps its named fields.
+    Named,
+    /// Four `int32` words named A–D are an `FGuid`, four bytes named B, G, R, A an `FColor` and
+    /// three doubles named X–Y–Z an `FVector`; every other record keeps its named fields.
+    Core,
+}
+
+impl RecordShapes {
+    fn of(self, fields: &[CompiledField]) -> Option<CompiledLayout> {
+        if self == Self::Named {
+            return None;
+        }
+        let is = |names: &[&str], kind: fn(&CompiledLayout) -> bool| {
+            fields.len() == names.len()
+                && fields
+                    .iter()
+                    .zip(names)
+                    .all(|(field, name)| field.name == *name && kind(&field.layout))
+        };
+        if is(&["A", "B", "C", "D"], |layout| {
+            matches!(layout, CompiledLayout::Int32)
+        }) {
+            Some(CompiledLayout::Guid)
+        } else if is(&["B", "G", "R", "A"], |layout| {
+            matches!(layout, CompiledLayout::UInt8)
+        }) {
+            Some(CompiledLayout::Color)
+        } else if is(&["X", "Y", "Z"], |layout| {
+            matches!(layout, CompiledLayout::Double)
+        }) {
+            Some(CompiledLayout::Vector)
+        } else {
+            None
+        }
+    }
+}
+
 impl CompiledLayout {
     pub(crate) fn compile(layout: &'static NativeLayout) -> Result<Self, NativeError> {
-        let (compiled, _) = Self::compile_depth(layout, 0)?;
+        Self::compile_shaped(layout, RecordShapes::Named)
+    }
+
+    /// Whether every bit pattern of this fixed-size value decodes.
+    fn accepts_any_bytes(&self) -> bool {
+        match self {
+            Self::Int64
+            | Self::Int32
+            | Self::Float
+            | Self::Double
+            | Self::UInt8
+            | Self::Guid
+            | Self::Color
+            | Self::Vector
+            | Self::Padding { .. } => true,
+            Self::Record { fields, .. } => {
+                fields.iter().all(|field| field.layout.accepts_any_bytes())
+            }
+            Self::Bool
+            | Self::Name
+            | Self::String
+            | Self::Array { .. }
+            | Self::SizedArray { .. }
+            | Self::Map { .. } => false,
+        }
+    }
+
+    /// [`CompiledLayout::compile`], decoding the records `shapes` names as one value each.
+    pub(crate) fn compile_shaped(
+        layout: &'static NativeLayout,
+        shapes: RecordShapes,
+    ) -> Result<Self, NativeError> {
+        let (compiled, _) = Self::compile_depth(layout, 0, shapes)?;
         Ok(compiled)
     }
 
@@ -221,7 +299,7 @@ impl CompiledLayout {
                     "native record field names must be nonempty and unique".into(),
                 ));
             }
-            let (compiled, field_min) = Self::compile_depth(&field.layout, 1)?;
+            let (compiled, field_min) = Self::compile_depth(&field.layout, 1, RecordShapes::Named)?;
             size = size
                 .checked_add(field_min)
                 .ok_or_else(|| NativeError::Layout("native record size overflow".into()))?;
@@ -247,6 +325,7 @@ impl CompiledLayout {
     fn compile_depth(
         layout: &'static NativeLayout,
         depth: usize,
+        shapes: RecordShapes,
     ) -> Result<(Self, usize), NativeError> {
         if depth > 32 {
             return Err(NativeError::Layout(
@@ -287,7 +366,8 @@ impl CompiledLayout {
                             "native record field names must be nonempty and unique".into(),
                         ));
                     }
-                    let (compiled, field_min) = Self::compile_depth(&field.layout, depth + 1)?;
+                    let (compiled, field_min) =
+                        Self::compile_depth(&field.layout, depth + 1, shapes)?;
                     size = size
                         .checked_add(field_min)
                         .ok_or_else(|| NativeError::Layout("native record size overflow".into()))?;
@@ -300,25 +380,26 @@ impl CompiledLayout {
                     });
                 }
                 (
-                    Self::Record {
+                    shapes.of(&compiled_fields).unwrap_or(Self::Record {
                         fields: compiled_fields.into_boxed_slice(),
                         non_padding_count,
-                    },
+                    }),
                     size,
                 )
             }
             NativeLayout::Array { element } => {
-                let (compiled, min_element_size) = Self::compile_depth(element, depth + 1)?;
+                let (compiled, min_element_size) = Self::compile_depth(element, depth + 1, shapes)?;
                 (
                     Self::Array {
                         element: Box::new(compiled),
                         min_element_size,
+                        fixed: element.is_fixed_size(),
                     },
                     4,
                 )
             }
             NativeLayout::SizedArray { stride, element } => {
-                let (compiled, min_element_size) = Self::compile_depth(element, depth + 1)?;
+                let (compiled, min_element_size) = Self::compile_depth(element, depth + 1, shapes)?;
                 if min_element_size != *stride as usize || !element.is_fixed_size() {
                     return Err(NativeError::Layout(
                         "native sized array stride disagrees with its layout".into(),
@@ -334,8 +415,8 @@ impl CompiledLayout {
                 )
             }
             NativeLayout::Map { key, value } => {
-                let (compiled_key, key_min) = Self::compile_depth(key, depth + 1)?;
-                let (compiled_value, value_min) = Self::compile_depth(value, depth + 1)?;
+                let (compiled_key, key_min) = Self::compile_depth(key, depth + 1, shapes)?;
+                let (compiled_value, value_min) = Self::compile_depth(value, depth + 1, shapes)?;
                 let min_entry_size = key_min
                     .checked_add(value_min)
                     .ok_or_else(|| NativeError::Layout("native map entry size overflow".into()))?;
@@ -362,6 +443,74 @@ pub(crate) fn decode_compiled_to_property(
     decode_compiled_property(reader, layout, &path)
 }
 
+/// [`decode_compiled_to_property`] for a caller that ignores bulk arrays: a layout that is such an
+/// array, or a record's field that is one, is read and bounds-checked with the same errors but
+/// left empty. Returns how many elements were left out.
+///
+/// Only arrays whose every bit pattern is a valid element are left out, so nothing goes unchecked.
+pub(crate) fn decode_compiled_without_bulk(
+    reader: &mut Reader<'_>,
+    layout: &'static CompiledLayout,
+    path: &str,
+) -> Result<(PropertyValue, usize), NativeError> {
+    let (element, size) = match layout {
+        CompiledLayout::Array {
+            element,
+            min_element_size,
+            fixed: true,
+        }
+        | CompiledLayout::SizedArray {
+            element,
+            min_element_size,
+            ..
+        } if element.accepts_any_bytes() => (element, *min_element_size),
+        CompiledLayout::Record {
+            fields,
+            non_padding_count,
+        } => {
+            let capacity =
+                reader.checked_vec_capacity::<NativeProperty>(*non_padding_count, 0, path)?;
+            let mut values = Vec::with_capacity(capacity);
+            let mut omitted = 0;
+            for field in fields {
+                let path = format!("{path}.{}", field.name);
+                if let CompiledLayout::Padding { bytes } = field.layout {
+                    reader.read_bytes(usize::from(bytes), &path)?;
+                    continue;
+                }
+                let (value, count) = decode_compiled_without_bulk(reader, &field.layout, &path)?;
+                omitted += count;
+                values.push(NativeProperty {
+                    name: Cow::Borrowed(field.name),
+                    value,
+                });
+            }
+            return Ok((PropertyValue::NativeStruct { fields: values }, omitted));
+        }
+        _ => return Ok((decode_compiled_property(reader, layout, &path)?, 0)),
+    };
+    let start = reader.clone();
+    if let CompiledLayout::SizedArray { stride, .. } = layout
+        && reader.read_u32(&format_args!("{path}.ElementSize"))? != *stride
+    {
+        *reader = start;
+        return Ok((decode_compiled_property(reader, layout, &path)?, 0));
+    }
+    let count = reader.read_count(&format_args!("{path}.Count"))?;
+    reader.checked_vec_capacity::<PropertyValue>(count, size, path)?;
+    if count > 0 {
+        // As in `decode_compiled_array`, the first element meets every check but the bounds.
+        decode_compiled_property(reader, element, &format_args!("{path}[0]"))?;
+        let rest = (count - 1).checked_mul(size);
+        let Some(rest) = rest.filter(|rest| *rest <= reader.remaining_slice().len()) else {
+            *reader = start;
+            return Ok((decode_compiled_property(reader, layout, &path)?, 0));
+        };
+        reader.advance_unchecked_bounded(rest);
+    }
+    Ok((PropertyValue::Array(Vec::new()), count))
+}
+
 fn decode_compiled_property(
     reader: &mut Reader<'_>,
     layout: &CompiledLayout,
@@ -376,6 +525,32 @@ fn decode_compiled_property(
         CompiledLayout::Double => PropertyValue::Double(reader.read_f64(path)?),
         CompiledLayout::Bool => PropertyValue::Bool(reader.read_bool(path)?),
         CompiledLayout::UInt8 => PropertyValue::UInt(u64::from(reader.read_u8(path)?)),
+        CompiledLayout::Guid => {
+            let mut word = |name: &str| reader.read_u32(&format_args!("{path}.{name}"));
+            PropertyValue::Guid(Guid {
+                a: word("A")?,
+                b: word("B")?,
+                c: word("C")?,
+                d: word("D")?,
+            })
+        }
+        CompiledLayout::Color => {
+            let mut byte = |name: &str| reader.read_u8(&format_args!("{path}.{name}"));
+            PropertyValue::Color(ColorValue {
+                b: byte("B")?,
+                g: byte("G")?,
+                r: byte("R")?,
+                a: byte("A")?,
+            })
+        }
+        CompiledLayout::Vector => {
+            let mut component = |name: &str| reader.read_f64(&format_args!("{path}.{name}"));
+            PropertyValue::Vector(VectorValue {
+                x: component("X")?,
+                y: component("Y")?,
+                z: component("Z")?,
+            })
+        }
         CompiledLayout::Padding { .. } => {
             unreachable!("padding is only emitted inside native records")
         }
@@ -406,7 +581,8 @@ fn decode_compiled_property(
         CompiledLayout::Array {
             element,
             min_element_size,
-        } => decode_compiled_array(reader, element, *min_element_size, path)?,
+            fixed,
+        } => decode_compiled_array(reader, element, *min_element_size, *fixed, path)?,
         CompiledLayout::SizedArray {
             stride,
             element,
@@ -418,7 +594,8 @@ fn decode_compiled_property(
                     "{path}: unsupported native array element size {actual}, expected {stride}"
                 )));
             }
-            decode_compiled_array(reader, element, *min_element_size, path)?
+            // Only a fixed-size element compiles into a sized array.
+            decode_compiled_array(reader, element, *min_element_size, true, path)?
         }
         CompiledLayout::Map {
             key,
@@ -451,6 +628,7 @@ fn decode_compiled_array(
     reader: &mut Reader<'_>,
     element: &CompiledLayout,
     min_element_size: usize,
+    fixed: bool,
     path: &dyn fmt::Display,
 ) -> Result<PropertyValue, NativeError> {
     let count = reader.read_count(&format_args!("{path}.Count"))?;
@@ -462,8 +640,169 @@ fn decode_compiled_array(
             element,
             &format_args!("{path}[{index}]"),
         )?);
+        // The first element went through every check that depends only on the layout and the
+        // reader's limits. The rest of a fixed-size array needs one bounds check, not one per
+        // field; the loop resumes at the first element that decode declines, if any.
+        if fixed && index == 0 {
+            decode_fixed_elements(reader, element, min_element_size, count, &mut values);
+            if values.len() == count {
+                break;
+            }
+            return decode_remaining_elements(reader, element, count, values, path);
+        }
     }
     Ok(PropertyValue::Array(values))
+}
+
+/// Reads the elements after `values` one checked field at a time.
+#[cold]
+fn decode_remaining_elements(
+    reader: &mut Reader<'_>,
+    element: &CompiledLayout,
+    count: usize,
+    mut values: Vec<PropertyValue>,
+    path: &dyn fmt::Display,
+) -> Result<PropertyValue, NativeError> {
+    for index in values.len()..count {
+        values.push(decode_compiled_property(
+            reader,
+            element,
+            &format_args!("{path}[{index}]"),
+        )?);
+    }
+    Ok(PropertyValue::Array(values))
+}
+
+/// Appends elements of exactly `size` bytes until `values` holds `count`, and advances the reader
+/// past them. Stops before an element [`decode_fixed`] declines or that the source cannot hold.
+fn decode_fixed_elements(
+    reader: &mut Reader<'_>,
+    element: &CompiledLayout,
+    size: usize,
+    count: usize,
+    values: &mut Vec<PropertyValue>,
+) {
+    // Compiled layouts always occupy bytes; `chunks_exact` would panic on zero.
+    if size == 0 {
+        return;
+    }
+    let source = reader.remaining_slice();
+    let Some(bytes) = count
+        .checked_sub(values.len())
+        .and_then(|left| left.checked_mul(size))
+        .and_then(|total| source.get(..total))
+    else {
+        return;
+    };
+    let decoded = values.len();
+    match element {
+        // The large flat arrays, without a layout dispatch per element.
+        CompiledLayout::UInt8 => {
+            values.extend(bytes.iter().map(|byte| PropertyValue::UInt((*byte).into())));
+        }
+        CompiledLayout::Int32 => {
+            let (words, _) = bytes.as_chunks::<4>();
+            values.extend(
+                words
+                    .iter()
+                    .map(|word| PropertyValue::Int(i32::from_le_bytes(*word).into())),
+            );
+        }
+        CompiledLayout::Float => {
+            let (words, _) = bytes.as_chunks::<4>();
+            values.extend(
+                words
+                    .iter()
+                    .map(|word| PropertyValue::Float(f32::from_le_bytes(*word))),
+            );
+        }
+        CompiledLayout::Color => {
+            let (colors, _) = bytes.as_chunks::<4>();
+            values.extend(
+                colors
+                    .iter()
+                    .map(|&[b, g, r, a]| PropertyValue::Color(ColorValue { r, g, b, a })),
+            );
+        }
+        _ => values.extend(
+            bytes
+                .chunks_exact(size)
+                .map_while(|mut chunk| decode_fixed(element, &mut chunk)),
+        ),
+    }
+    reader.advance_unchecked_bounded((values.len() - decoded) * size);
+}
+
+fn take<const N: usize>(bytes: &mut &[u8]) -> Option<[u8; N]> {
+    let (head, rest) = bytes.split_first_chunk::<N>()?;
+    *bytes = rest;
+    Some(*head)
+}
+
+/// Decodes one fixed-size value from the front of `bytes`. `None` leaves the element to the
+/// checked reader, which owns every diagnostic: an invalid boolean or name, or a layout whose
+/// size varies.
+fn decode_fixed(layout: &CompiledLayout, bytes: &mut &[u8]) -> Option<PropertyValue> {
+    Some(match layout {
+        CompiledLayout::Float => PropertyValue::Float(f32::from_le_bytes(take(bytes)?)),
+        CompiledLayout::UInt8 => {
+            let [byte] = take(bytes)?;
+            PropertyValue::UInt(byte.into())
+        }
+        CompiledLayout::Int32 => PropertyValue::Int(i32::from_le_bytes(take(bytes)?).into()),
+        CompiledLayout::Double => PropertyValue::Double(f64::from_le_bytes(take(bytes)?)),
+        CompiledLayout::Int64 => PropertyValue::Int(i64::from_le_bytes(take(bytes)?)),
+        CompiledLayout::Bool => match u32::from_le_bytes(take(bytes)?) {
+            0 => PropertyValue::Bool(false),
+            1 => PropertyValue::Bool(true),
+            _ => return None,
+        },
+        CompiledLayout::Name => {
+            let index = u32::from_le_bytes(take(bytes)?);
+            let number = u32::from_le_bytes(take(bytes)?);
+            if (index | number) & 0x8000_0000 != 0 {
+                return None;
+            }
+            PropertyValue::Name(NameRef::from_parts(index, number))
+        }
+        CompiledLayout::Guid => PropertyValue::Guid(Guid {
+            a: u32::from_le_bytes(take(bytes)?),
+            b: u32::from_le_bytes(take(bytes)?),
+            c: u32::from_le_bytes(take(bytes)?),
+            d: u32::from_le_bytes(take(bytes)?),
+        }),
+        CompiledLayout::Color => {
+            let [b, g, r, a] = take(bytes)?;
+            PropertyValue::Color(ColorValue { r, g, b, a })
+        }
+        CompiledLayout::Vector => PropertyValue::Vector(VectorValue {
+            x: f64::from_le_bytes(take(bytes)?),
+            y: f64::from_le_bytes(take(bytes)?),
+            z: f64::from_le_bytes(take(bytes)?),
+        }),
+        CompiledLayout::Record {
+            fields,
+            non_padding_count,
+        } => {
+            let mut values = Vec::with_capacity(*non_padding_count);
+            for field in fields {
+                if let CompiledLayout::Padding { bytes: padding } = field.layout {
+                    *bytes = bytes.get(usize::from(padding)..)?;
+                    continue;
+                }
+                values.push(NativeProperty {
+                    name: Cow::Borrowed(field.name),
+                    value: decode_fixed(&field.layout, bytes)?,
+                });
+            }
+            PropertyValue::NativeStruct { fields: values }
+        }
+        CompiledLayout::String
+        | CompiledLayout::Padding { .. }
+        | CompiledLayout::Array { .. }
+        | CompiledLayout::SizedArray { .. }
+        | CompiledLayout::Map { .. } => return None,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -686,6 +1025,133 @@ mod tests {
             message,
             "Native.Values[0].Value: unsupported native array element size 8, expected 4"
         );
+    }
+
+    fn compiled_array(element: NativeLayout, fixed: bool) -> &'static CompiledLayout {
+        let layout = Box::leak(Box::new(NativeLayout::Array {
+            element: Box::new(element),
+        }));
+        let mut compiled = CompiledLayout::compile(layout).unwrap();
+        let CompiledLayout::Array { fixed: actual, .. } = &mut compiled else {
+            panic!("an array layout compiles to an array")
+        };
+        assert!(*actual, "the element has a fixed size");
+        *actual = fixed;
+        Box::leak(Box::new(compiled))
+    }
+
+    fn outcome<T: fmt::Debug>(
+        source: &[u8],
+        limits: ArchiveLimits,
+        read: impl Fn(&mut Reader<'_>) -> Result<T, NativeError>,
+    ) -> (Result<T, String>, u64) {
+        let mut reader = Reader::with_limits(source, limits);
+        let result = read(&mut reader).map_err(|error| format!("{error:?}"));
+        let end = if result.is_ok() { reader.tell() } else { 0 };
+        (result, end)
+    }
+
+    /// Reads one array three ways: element by element, in bulk, and leaving bulk elements out.
+    /// Compares printed values, as the sources include NaN.
+    fn check_array(element: &NativeLayout, source: &[u8], limits: ArchiveLimits) {
+        let checked = compiled_array(element.clone(), false);
+        let bulk = compiled_array(element.clone(), true);
+        let read = |layout| {
+            outcome(source, limits, |reader| {
+                decode_compiled_to_property(reader, layout, "Native")
+            })
+        };
+        let expected = read(checked);
+        let label = format!("{element:?} over {} bytes", source.len());
+        assert_eq!(
+            format!("{:?}", read(bulk)),
+            format!("{expected:?}"),
+            "{label}"
+        );
+
+        let (kept, end) = outcome(source, limits, |reader| {
+            decode_compiled_without_bulk(reader, bulk, "Native")
+        });
+        assert_eq!(end, expected.1, "{label}");
+        match (kept, expected.0) {
+            (Ok((value, omitted)), Ok(PropertyValue::Array(values))) if omitted > 0 => {
+                assert_eq!(value, PropertyValue::Array(Vec::new()), "{label}");
+                assert_eq!(omitted, values.len(), "{label}");
+            }
+            (kept, expected) => assert_eq!(
+                format!("{:?}", kept.map(|(value, _)| value)),
+                format!("{expected:?}"),
+                "{label}"
+            ),
+        }
+    }
+
+    #[test]
+    fn bulk_arrays_match_the_checked_reader_for_every_length_limit_and_fault() {
+        let record = NativeLayout::record([
+            ("Time", NativeLayout::Float),
+            ("Pad", NativeLayout::Padding { bytes: 3 }),
+            ("Mode", NativeLayout::UInt8),
+            (
+                "Inner",
+                NativeLayout::record([("Key", NativeLayout::Int64)]),
+            ),
+        ]);
+        let faulty =
+            NativeLayout::record([("Name", NativeLayout::Name), ("Active", NativeLayout::Bool)]);
+        for (element, size) in [
+            (NativeLayout::UInt8, 1),
+            (NativeLayout::Int32, 4),
+            (NativeLayout::Float, 4),
+            (NativeLayout::Double, 8),
+            (NativeLayout::Int64, 8),
+            (NativeLayout::Name, 8),
+            (NativeLayout::Bool, 4),
+            (record, 16),
+            (faulty, 12),
+        ] {
+            for count in [0, 1, 2, 5_usize] {
+                let mut source = Vec::new();
+                push_i32(&mut source, i32::try_from(count).unwrap());
+                // Small words are valid names and, where they are 0 or 1, valid booleans.
+                for word in 0..(count * size).div_ceil(4) {
+                    push_i32(&mut source, i32::from(word % 3 == 0));
+                }
+                source.truncate(4 + count * size);
+                source.extend([7; 5]);
+                for end in 0..=source.len() {
+                    check_array(&element, &source[..end], ArchiveLimits::default());
+                }
+                for limit in [0, 1, 3, 64, 200] {
+                    check_array(
+                        &element,
+                        &source,
+                        ArchiveLimits {
+                            max_array_elements: limit,
+                            ..ArchiveLimits::default()
+                        },
+                    );
+                    check_array(
+                        &element,
+                        &source,
+                        ArchiveLimits {
+                            max_allocation_bytes: limit,
+                            ..ArchiveLimits::default()
+                        },
+                    );
+                }
+                // A boolean of 2 and a negative name index or number, at each word in turn.
+                for start in (4..4 + count * size).step_by(4) {
+                    for word in [2_i32, -1] {
+                        let mut source = source.clone();
+                        if start + 4 <= source.len() {
+                            source[start..start + 4].copy_from_slice(&word.to_le_bytes());
+                        }
+                        check_array(&element, &source, ArchiveLimits::default());
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -103,10 +103,12 @@ mod tests {
                 } else {
                     vec![PropertyTypeName {
                         name: name_ref(2, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     }]
-                },
-            }],
+                }
+                .into(),
+            }]
+            .into(),
         };
         (package, ty)
     }

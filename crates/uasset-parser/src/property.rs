@@ -1,5 +1,6 @@
 //! Generic tagged-property model and envelope parsing.
 
+use alloc::sync::Arc;
 use std::fmt;
 #[cfg(target_pointer_width = "64")]
 use std::mem::size_of;
@@ -31,7 +32,76 @@ const MAX_PROPERTY_TYPE_DEPTH: usize = 64;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PropertyTypeName {
     pub name: NameRef,
-    pub parameters: Vec<PropertyTypeName>,
+    pub parameters: TypeParameters,
+}
+
+/// The parameters of a [`PropertyTypeName`]: a slice whose storage clones share.
+///
+/// Every record of a repeated struct or row carries the same type tree, so copying a tree has to
+/// cost no more than copying a pointer. Changing one clone leaves the others as they were.
+#[derive(Clone, Default)]
+pub struct TypeParameters(Option<Arc<Vec<PropertyTypeName>>>);
+
+impl TypeParameters {
+    pub fn push(&mut self, parameter: PropertyTypeName) {
+        Arc::make_mut(self.0.get_or_insert_default()).push(parameter);
+    }
+}
+
+impl From<Vec<PropertyTypeName>> for TypeParameters {
+    fn from(parameters: Vec<PropertyTypeName>) -> Self {
+        Self((!parameters.is_empty()).then(|| Arc::new(parameters)))
+    }
+}
+
+impl FromIterator<PropertyTypeName> for TypeParameters {
+    fn from_iter<I: IntoIterator<Item = PropertyTypeName>>(parameters: I) -> Self {
+        Vec::from_iter(parameters).into()
+    }
+}
+
+impl std::ops::Deref for TypeParameters {
+    type Target = [PropertyTypeName];
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().map_or(&[], |parameters| parameters)
+    }
+}
+
+impl std::ops::DerefMut for TypeParameters {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match &mut self.0 {
+            Some(parameters) => Arc::make_mut(parameters).as_mut_slice(),
+            None => &mut [],
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a TypeParameters {
+    type Item = &'a PropertyTypeName;
+    type IntoIter = std::slice::Iter<'a, PropertyTypeName>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl PartialEq for TypeParameters {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right) || left == right,
+            (left, right) => left.is_none() && right.is_none(),
+        }
+    }
+}
+
+impl Eq for TypeParameters {}
+
+impl fmt::Debug for TypeParameters {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        (**self).fmt(formatter)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -273,6 +343,10 @@ pub enum PropertyValue {
 // Keep container elements compact on 64-bit targets.
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<PropertyValue>() <= 32);
+
+// Records move into place as they are built; past 128 bytes each move is a `memcpy` call.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<PropertyRecord>() <= 128);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyRecord {
@@ -725,10 +799,7 @@ fn read_legacy_property_tag_impl(
         ));
     }
     let array_index = reader.read_i32(&format_args!("{path}.Tag.ArrayIndex"))?;
-    let mut type_name = PropertyTypeName {
-        name: type_ref,
-        parameters: Vec::new(),
-    };
+    let mut parameters = Vec::new();
     let mut flags = PropertyTagFlags::default();
     let mut struct_guid = None;
     if type_ref.number() == 0 {
@@ -739,6 +810,9 @@ fn read_legacy_property_tag_impl(
             "MapProperty" => 2,
             _ => 0,
         };
+        if keep_type_parameters {
+            parameters.reserve_exact(parameter_count);
+        }
         for _ in 0..parameter_count {
             let parameter = reader.read_name_ref(&format_args!("{path}.Tag.TypeParameter"))?;
             // An unresolved struct identity remains evidence, not a malformed tag.
@@ -752,9 +826,9 @@ fn read_legacy_property_tag_impl(
                         .get(parameter.index().get() as usize)
                         .is_none_or(|name| name != "None"))
             {
-                type_name.parameters.push(PropertyTypeName {
+                parameters.push(PropertyTypeName {
                     name: parameter,
-                    parameters: Vec::new(),
+                    parameters: Vec::new().into(),
                 });
             }
         }
@@ -783,7 +857,10 @@ fn read_legacy_property_tag_impl(
     reader.skip(size as u64, &format_args!("{path}.Tag.Payload"))?;
     Ok(PropertyRecord {
         name,
-        type_name,
+        type_name: PropertyTypeName {
+            name: type_ref,
+            parameters: parameters.into(),
+        },
         array_index,
         flags,
         property_guid,
@@ -847,7 +924,7 @@ fn read_property_type_name_at_depth(
         if inner_count == 0 {
             return Ok(PropertyTypeName {
                 name,
-                parameters: Vec::new(),
+                parameters: Vec::new().into(),
             });
         }
         let capacity = reader.checked_vec_capacity::<PropertyTypeName>(
@@ -864,7 +941,10 @@ fn read_property_type_name_at_depth(
                 depth + 1,
             )?);
         }
-        return Ok(PropertyTypeName { name, parameters });
+        return Ok(PropertyTypeName {
+            name,
+            parameters: parameters.into(),
+        });
     }
     let name = reader.read_name_ref(&format_args!("{path}.Name"))?;
     validate_name_ref(names, name, &format_args!("{path}.Name"))?;
@@ -893,7 +973,10 @@ fn read_property_type_name_at_depth(
             depth + 1,
         )?);
     }
-    Ok(PropertyTypeName { name, parameters })
+    Ok(PropertyTypeName {
+        name,
+        parameters: parameters.into(),
+    })
 }
 
 /// Validates and steps over a type tree exactly as [`read_property_type_name`] reads it, with the
@@ -1645,7 +1728,52 @@ fn read_property_type_name_reference(
             depth + 1,
         )?);
     }
-    Ok(PropertyTypeName { name, parameters })
+    Ok(PropertyTypeName {
+        name,
+        parameters: parameters.into(),
+    })
+}
+
+#[cfg(test)]
+mod type_parameter_tests {
+    use super::*;
+    use crate::test_support::name_ref;
+
+    fn leaf(index: i32) -> PropertyTypeName {
+        PropertyTypeName {
+            name: name_ref(index, 0),
+            parameters: TypeParameters::default(),
+        }
+    }
+
+    #[test]
+    fn clones_share_storage_until_one_changes() {
+        let original = TypeParameters::from(vec![leaf(1), leaf(2)]);
+        let mut changed = original.clone();
+        assert!(std::ptr::eq(original.as_ptr(), changed.as_ptr()));
+        assert_eq!(original, changed);
+
+        changed[0].name = name_ref(3, 0);
+        changed.push(leaf(4));
+        assert_eq!(*original, [leaf(1), leaf(2)]);
+        assert_eq!(*changed, [leaf(3), leaf(2), leaf(4)]);
+        assert_ne!(original, changed);
+        // Equality is by value, and the text form is the slice's own.
+        assert_eq!(original, TypeParameters::from(vec![leaf(1), leaf(2)]));
+        assert_eq!(
+            format!("{original:?}"),
+            format!("{:?}", vec![leaf(1), leaf(2)])
+        );
+    }
+
+    #[test]
+    fn empty_parameters_hold_no_storage() {
+        assert!(TypeParameters::from(Vec::new()).0.is_none());
+        let mut parameters = TypeParameters::default();
+        assert!(parameters.is_empty() && parameters.iter_mut().next().is_none());
+        parameters.push(leaf(1));
+        assert_eq!(*parameters, [leaf(1)]);
+    }
 }
 
 #[cfg(test)]

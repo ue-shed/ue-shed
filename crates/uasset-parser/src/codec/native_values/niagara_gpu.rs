@@ -210,9 +210,11 @@ mod tests {
                 name: name_ref(1, 0),
                 parameters: vec![PropertyTypeName {
                     name: name_ref(2, 0),
-                    parameters: vec![],
-                }],
-            }],
+                    parameters: vec![].into(),
+                }]
+                .into(),
+            }]
+            .into(),
         };
         (package, ty)
     }
@@ -367,7 +369,7 @@ mod tests {
             match case {
                 0 => package.summary.custom_versions.last_mut().unwrap().version = 94,
                 1 => ty.parameters[0].parameters[0].name = name_ref(4, 0),
-                2 => ty.parameters[0].parameters.clear(),
+                2 => ty.parameters[0].parameters = vec![].into(),
                 _ => package.summary.versions.ue5 = 1019,
             }
             let mut reader = Reader::new(&bytes);

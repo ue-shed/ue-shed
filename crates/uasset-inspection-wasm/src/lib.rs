@@ -18,7 +18,7 @@ use uasset_inspection::generic::{
 };
 use uasset_inspection::level_sequence::{LevelSequenceProjection, project_level_sequence};
 use uasset_inspection::projection::{
-    TEXTURE2D_CLASS, TextCoverageGap, TextOccurrence, TextureRecord, project_text_asset,
+    TEXTURE2D_CLASS, TextCoverageGap, TextOccurrence, TextureRecord, project_text_export,
     project_texture_asset, text_feature_version_gap,
 };
 use uasset_parser::asset::{
@@ -411,7 +411,7 @@ fn extract_text_from_package_decoded(
     for (index, export) in package.exports.iter().enumerate() {
         match &*DecodedExports::decode(decoded, index, export, &context) {
             Ok(Some(asset)) => {
-                let projection = project_text_asset(package, asset);
+                let projection = project_text_export(package, export, asset);
                 decoded_keys.record(&projection.occurrences);
                 let current_items = occurrences.len().saturating_add(coverage_gaps.len());
                 let additional_items = projection

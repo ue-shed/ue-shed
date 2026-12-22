@@ -25,12 +25,12 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_SEQUENTIAL_SCAN, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-    FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo, FileStandardInfo,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, GetFullPathNameW, OPEN_EXISTING,
-    SYNCHRONIZE, SetFileTime,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_RANDOM_ACCESS, FILE_FLAG_SEQUENTIAL_SCAN,
+    FILE_FLAGS_AND_ATTRIBUTES, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY,
+    FILE_READ_ATTRIBUTES, FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_STANDARD_INFO, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
+    FileStandardInfo, GetFileInformationByHandle, GetFileInformationByHandleEx, GetFullPathNameW,
+    OPEN_EXISTING, SYNCHRONIZE, SetFileTime,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -89,12 +89,17 @@ const _: () = assert!(size_of::<FILE_STANDARD_INFO>() == size_of::<[u64; 3]>());
 const _: () = assert!(offset_of!(FILE_STANDARD_INFO, EndOfFile) == size_of::<u64>());
 
 pub(crate) fn open_read_no_atime(path: &Path) -> io::Result<File> {
+    open_no_atime(path, FILE_FLAG_SEQUENTIAL_SCAN)
+}
+
+/// `FILE_FLAG_RANDOM_ACCESS` turns off the cache manager's read-ahead for the handle.
+pub(crate) fn open_parts_no_atime(path: &Path) -> io::Result<File> {
+    open_no_atime(path, FILE_FLAG_RANDOM_ACCESS)
+}
+
+fn open_no_atime(path: &Path, access_hint: FILE_FLAGS_AND_ATTRIBUTES) -> io::Result<File> {
     let wide = wide_path(path)?;
-    let handle = match open_handle(
-        &wide,
-        READ_ACCESS | FILE_WRITE_ATTRIBUTES,
-        FILE_FLAG_SEQUENTIAL_SCAN,
-    ) {
+    let handle = match open_handle(&wide, READ_ACCESS | FILE_WRITE_ATTRIBUTES, access_hint) {
         Ok(handle) => {
             // SAFETY: `handle` is open with `FILE_WRITE_ATTRIBUTES`; null times stay unchanged.
             // A file system that cannot keep the time fails here, and the read goes on.

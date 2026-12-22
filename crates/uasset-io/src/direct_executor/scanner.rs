@@ -16,6 +16,7 @@ use std::time::UNIX_EPOCH;
 use uasset_inspection::package_header::{
     LeadingHeader, MAX_HEADER_BYTES, MAX_SUMMARY_BYTES, PackageHeaderData, parse_leading_header,
 };
+use uasset_parser::dependencies::PackageDependency;
 use uasset_parser::package::{Package, PackageError, PackageErrorKind};
 use uasset_parser::{HeaderIndex, PackageSummary};
 
@@ -39,6 +40,9 @@ pub(crate) const SIDECAR_EXTENSIONS: &[&str] = &["uexp", "ubulk", "uptnl"];
 /// The first read of a package: most saved headers end within it, so one read holds the whole
 /// header. Larger headers read the rest once the summary gives their size.
 const HEADER_PROBE_BYTES: usize = 16 * 1024;
+/// An index read leaves out unused header bytes, nearly all thumbnail images, when there are at
+/// least this many; fewer are not worth a second read.
+const HEADER_SKIP_MIN_BYTES: usize = 16 * 1024;
 /// A header worker keeps a read buffer this large between packages; one that grew past it for a
 /// very large header gives the memory back.
 const HEADER_SCRATCH_RETAIN_BYTES: usize = 4 * 1024 * 1024;
@@ -131,7 +135,7 @@ impl ProjectScanner for FilesystemProjectScanner {
         checkpoint(cancellation, "read")?;
         let file_len = header_file_len(signature.size)?;
         let mut file =
-            fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
+            fast_fs::open_parts_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
         Ok(HEADER_SCRATCH.with_borrow_mut(|scratch| {
             let evidence =
                 self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
@@ -152,7 +156,7 @@ impl ProjectScanner for FilesystemProjectScanner {
         checkpoint(cancellation, "read")?;
         let file_len = header_file_len(signature.size)?;
         let mut file =
-            fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
+            fast_fs::open_parts_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
         let evidence = HEADER_SCRATCH.with_borrow_mut(|scratch| {
             let evidence =
                 self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
@@ -524,48 +528,80 @@ impl FilesystemProjectScanner {
         scratch: &mut Vec<u8>,
         cancellation: &CancellationToken,
     ) -> Result<HeaderEvidence, Failure> {
-        let (summary, header_len, _) = read_header_into(file, file_len, scratch, cancellation)?;
+        // Unreal names a package from its file location; the saved name can be stale.
+        let mounted_name = package_name_for_path(&self.mounts, &signature.relative_path);
+        let package_name = |summary: &PackageSummary| {
+            mounted_name
+                .clone()
+                .unwrap_or_else(|| summary.package_name.clone())
+        };
+        let (summary, prefix_len) = read_summary_into(file, file_len, scratch, cancellation)?;
+        let header_len = header_length(&summary)?;
+        let unread = summary
+            .unindexed_span()
+            .map(|span| span.start.max(prefix_len)..span.end)
+            .filter(|span| span.len() >= HEADER_SKIP_MIN_BYTES);
+        if let Some(unread) = unread {
+            read_span(file, scratch, prefix_len, unread.start)?;
+            seek_to(file, unread.end)?;
+            read_span(file, scratch, unread.end, header_len)?;
+            checkpoint(cancellation, "inspection")?;
+            if let Ok((index, dependencies)) = HeaderIndex::parse_around(
+                &scratch[..header_len],
+                unread.clone(),
+                file_len,
+                summary.clone(),
+                package_name,
+            ) {
+                return index_evidence(index, dependencies);
+            }
+            // The whole header decides what the package holds, or how it is malformed.
+            seek_to(file, unread.start)?;
+            read_span(file, scratch, unread.start, unread.end)?;
+        } else if header_len > prefix_len {
+            read_span(file, scratch, prefix_len, header_len)?;
+        }
         checkpoint(cancellation, "inspection")?;
         let header = &scratch[..header_len];
         let index = HeaderIndex::parse_with_summary(header, file_len, summary)
             .map_err(|error| header_failure(package_error_code(&error)))?;
-        // Unreal names a package from its file location; the saved name can be stale.
-        let mounted_name = package_name_for_path(&self.mounts, &signature.relative_path);
-        let dependencies = within_dependency_limit(
-            index
-                .asset_registry_dependencies(
-                    header,
-                    mounted_name
-                        .as_deref()
-                        .unwrap_or(&index.summary.package_name),
-                )
-                .map_err(|error| header_failure(package_error_code(&error)))?,
-        )?;
-        // Each distinct class path once, the profile's first in order, as
-        // `bounded_header_values` keeps them, without copying them again.
-        let mut classes = index
-            .export_class_paths()
+        let dependencies = index
+            .asset_registry_dependencies(header, &package_name(&index.summary))
             .map_err(|error| header_failure(package_error_code(&error)))?;
-        classes.sort_unstable();
-        classes.dedup();
-        classes.truncate(PROJECT_INDEX_MAX_CLASSES);
-        // Profile 4 indexes the full deduplicated name table (bounded by PROJECT_INDEX_MAX_NAMES)
-        // in O(N log N) time, sorting borrowed `&str` slices before allocating owned strings.
-        let mut name_refs: Vec<&str> = index.names().iter().map(AsRef::as_ref).collect();
-        name_refs.sort_unstable();
-        name_refs.dedup();
-        name_refs.truncate(PROJECT_INDEX_MAX_NAMES);
-        let serialized_names: Vec<String> = name_refs.into_iter().map(str::to_owned).collect();
-        Ok(HeaderEvidence {
-            header_data: Some(PackageHeaderData::from_header_index(&index)),
-            profile_version: INDEX_PROFILE_VERSION,
-            package_name: index.summary.package_name,
-            classes,
-            serialized_names,
-            dependencies,
-            failure_code: None,
-        })
+        index_evidence(index, dependencies)
     }
+}
+
+/// What the Project Index keeps of a header.
+fn index_evidence(
+    index: HeaderIndex<'_>,
+    dependencies: Vec<PackageDependency>,
+) -> Result<HeaderEvidence, Failure> {
+    let dependencies = within_dependency_limit(dependencies)?;
+    // Each distinct class path once, the profile's first in order, as
+    // `bounded_header_values` keeps them, without copying them again.
+    let mut classes = index
+        .export_class_paths()
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    classes.sort_unstable();
+    classes.dedup();
+    classes.truncate(PROJECT_INDEX_MAX_CLASSES);
+    // Profile 4 indexes the full deduplicated name table (bounded by PROJECT_INDEX_MAX_NAMES)
+    // in O(N log N) time, sorting borrowed `&str` slices before allocating owned strings.
+    let mut name_refs: Vec<&str> = index.names().iter().map(AsRef::as_ref).collect();
+    name_refs.sort_unstable();
+    name_refs.dedup();
+    name_refs.truncate(PROJECT_INDEX_MAX_NAMES);
+    let serialized_names: Vec<String> = name_refs.into_iter().map(str::to_owned).collect();
+    Ok(HeaderEvidence {
+        header_data: Some(PackageHeaderData::from_header_index(&index)),
+        profile_version: INDEX_PROFILE_VERSION,
+        package_name: index.summary.package_name,
+        classes,
+        serialized_names,
+        dependencies,
+        failure_code: None,
+    })
 }
 
 /// Claims of a parallel header stream: the next chunk to claim, the packages delivered so far,
@@ -649,15 +685,21 @@ fn read_span(
         .map_err(|_| header_failure("asset_io"))
 }
 
-/// Reads a package's summary and then its whole header into `scratch[..header_len]`: one read
-/// of the probe window, then the rest of a larger header, or a doubling summary window while the
-/// summary does not yet parse (up to [`MAX_SUMMARY_BYTES`]).
-fn read_header_into(
+fn seek_to(file: &mut File, offset: usize) -> Result<(), Failure> {
+    file.seek(SeekFrom::Start(offset as u64))
+        .map(|_| ())
+        .map_err(|_| header_failure("asset_io"))
+}
+
+/// Reads a package's summary into `scratch`, and returns it with how many leading bytes were
+/// read: the probe window, or a doubling window while the summary does not yet parse (up to
+/// [`MAX_SUMMARY_BYTES`]).
+fn read_summary_into(
     file: &mut File,
     file_len: usize,
     scratch: &mut Vec<u8>,
     cancellation: &CancellationToken,
-) -> Result<(PackageSummary, usize, usize), Failure> {
+) -> Result<(PackageSummary, usize), Failure> {
     checkpoint(cancellation, "read")?;
     let mut prefix_len = HEADER_PROBE_BYTES.min(file_len);
     read_span(file, scratch, 0, prefix_len)?;
@@ -679,11 +721,26 @@ fn read_header_into(
         }
     };
     checkpoint(cancellation, "parsing")?;
-    let header_len = usize::try_from(summary.total_header_size)
-        .map_err(|_| header_failure("asset_resource_limit"))?;
-    if header_len > MAX_HEADER_BYTES {
-        return Err(header_failure("asset_resource_limit"));
-    }
+    Ok((summary, prefix_len))
+}
+
+fn header_length(summary: &PackageSummary) -> Result<usize, Failure> {
+    usize::try_from(summary.total_header_size)
+        .ok()
+        .filter(|header_len| *header_len <= MAX_HEADER_BYTES)
+        .ok_or_else(|| header_failure("asset_resource_limit"))
+}
+
+/// Reads a package's summary and then its whole header into `scratch[..header_len]`: one read
+/// of the probe window, then the rest of a larger header.
+fn read_header_into(
+    file: &mut File,
+    file_len: usize,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+) -> Result<(PackageSummary, usize, usize), Failure> {
+    let (summary, prefix_len) = read_summary_into(file, file_len, scratch, cancellation)?;
+    let header_len = header_length(&summary)?;
     if header_len > prefix_len {
         read_span(file, scratch, prefix_len, header_len)?;
     }
@@ -1209,6 +1266,118 @@ mod tests {
         assert_eq!(entries[0].size, 3);
         assert_eq!(entries[1].size, 2);
         fs::remove_dir_all(&project_root).expect("remove temporary project");
+    }
+
+    fn saved_packages(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory)
+            .expect("fixture directory")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                saved_packages(&path, found);
+            } else if super::is_package_path(&path) {
+                found.push(path);
+            }
+        }
+    }
+
+    /// `bytes` with `images` inserted where Unreal saves thumbnails, just before the asset registry
+    /// data, and where that data now starts. `None` for a header without dependency data.
+    fn with_images(bytes: &[u8], images: &[u8]) -> Option<(Vec<u8>, usize)> {
+        let summary = super::PackageSummary::parse(bytes).ok()?;
+        let registry = summary.asset_registry_data_offset.get() as usize;
+        (registry > 0).then_some(())?;
+        let mut saved = bytes[..registry].to_vec();
+        saved.extend_from_slice(images);
+        saved.extend_from_slice(&bytes[registry..]);
+        // Every offset saved as one of these moves with the data it points at.
+        let span = &bytes[..summary.span.end() as usize];
+        for value in [registry as u32, summary.total_header_size] {
+            for at in (0..span.len() - 3).filter(|at| span[*at..at + 4] == value.to_le_bytes()) {
+                saved[at..at + 4].copy_from_slice(&(value + images.len() as u32).to_le_bytes());
+            }
+        }
+        let moved = registry + images.len();
+        let dependencies = i64::from_le_bytes(saved[moved..moved + 8].try_into().ok()?);
+        (dependencies > 0).then_some(())?;
+        saved[moved..moved + 8]
+            .copy_from_slice(&(dependencies + images.len() as i64).to_le_bytes());
+        Some((saved, moved))
+    }
+
+    #[test]
+    fn index_reads_leave_thumbnails_unread_and_still_find_data_saved_among_them() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut packages = Vec::new();
+        saved_packages(&root, &mut packages);
+        packages.sort();
+        let path = std::env::temp_dir().join(format!(
+            "ue-shed-index-images-{}.uasset",
+            std::process::id()
+        ));
+        let scanner = FilesystemProjectScanner::content();
+        let evidence = |saved: &[u8]| {
+            fs::write(&path, saved).expect("write package");
+            let signature = PackageSignature {
+                relative_path: "Content/Fixture/Asset.uasset".to_owned(),
+                kind: EntryKind::Package,
+                size: saved.len() as u64,
+                modified_nanos: 1,
+            };
+            let mut scratch = Vec::new();
+            let result = scanner
+                .header_evidence(
+                    &mut fs::File::open(&path).expect("open package"),
+                    saved.len(),
+                    &signature,
+                    &mut scratch,
+                    &CancellationToken::new(),
+                )
+                .map_err(|failure| failure.code);
+            (result, scratch)
+        };
+        let images = [0xCD; 64 * 1024];
+        let mut checked = 0;
+        for package in packages.iter().step_by(3) {
+            let bytes = fs::read(package).expect("fixture bytes");
+            let Some((saved, registry)) = with_images(&bytes, &images) else {
+                continue;
+            };
+            let expected = evidence(&bytes).0;
+            assert!(expected.is_ok(), "{}", package.display());
+            let (actual, scratch) = evidence(&saved);
+            assert_eq!(actual, expected, "{}", package.display());
+            // All but the end of the first read is left alone.
+            let first = registry - images.len();
+            let unread = first.max(super::HEADER_PROBE_BYTES)..registry;
+            assert!(
+                scratch[unread].iter().all(|byte| *byte == 0),
+                "{}",
+                package.display()
+            );
+
+            // Dependency data saved among the images is still found, and garbage there still fails.
+            let start = i64::from_le_bytes(saved[registry..registry + 8].try_into().unwrap());
+            let header_len = super::PackageSummary::parse(&saved)
+                .unwrap()
+                .total_header_size;
+            let dependencies = saved[start as usize..header_len as usize].to_vec();
+            let among = registry - dependencies.len() - 16;
+            let mut odd = saved.clone();
+            odd[registry..registry + 8].copy_from_slice(&(among as i64).to_le_bytes());
+            assert_eq!(
+                evidence(&odd).0,
+                Err("asset_malformed_data".to_owned()),
+                "{}",
+                package.display()
+            );
+            odd[among..among + dependencies.len()].copy_from_slice(&dependencies);
+            assert_eq!(evidence(&odd).0, expected, "{}", package.display());
+            checked += 1;
+        }
+        fs::remove_file(&path).expect("remove package");
+        assert!(checked > 10, "{checked} packages checked");
     }
 
     #[test]

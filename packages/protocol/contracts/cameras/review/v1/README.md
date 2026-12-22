@@ -72,6 +72,14 @@ subject-inspection failures (`map_mismatch`, `subject_not_found`); TypeScript ke
 and subject-inspection as separate Effect unions that both conform to this JSON envelope. Candidate
 generation and approval are deliberately outside this wire contract.
 
+Selection minor 2 adds `subject_unloaded`: an actor GUID that a World Partition map knows by its
+descriptor but has not loaded. It carries `unloadedSubject` (the GUID, world preparation's
+`containerId`, label, editor bounds or `null`, data layer instance names, whether it is spatially
+loaded, and Unreal's unloaded reason) so a host can load the region and inspect again.
+`subject_not_found` still means no loaded actor and no descriptor: a deleted or unsaved actor. Only
+that failure uses minor 2; every other response keeps minor 1. Actor-relative realization and Review
+capture report the same distinction with the code `subject_unloaded`.
+
 Change a wire shape in this order:
 
 1. Edit the authoritative JSON Schema and add or update language-neutral conformance fixtures.

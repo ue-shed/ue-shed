@@ -62,7 +62,7 @@ pinned manifest/archive identity:
   variants/<release>/<pv2-identity>/
     .ue-shed-distribution.json
     plugins.manifest.json
-    plugins.tar.gz
+    plugins.tar.gz          (source variants only)
     content/Plugins/<Plugin>/<Plugin>.uplugin
   leases/<release>/<pv2-identity>/<lease-id>.json
   locks/<release>/<pv2-identity>.lock
@@ -72,7 +72,15 @@ Source and multiple stock/custom engine variants can coexist for one release. Ve
 prune target the exact variant. Existing `releases/<release>` source-only cache entries remain
 readable and verifiable; new acquisitions use `variants/`. A release-only verify or prune remains
 accepted only when it identifies one unambiguous cached variant. Entries are never silently
-repaired, replaced, or mutated.
+repaired or replaced, and their content is never mutated.
+
+`.ue-shed-distribution.json` records the SHA-256 digest of every extracted file. Every check of a
+variant compares the files below `content/` with that record, so a changed, missing or added file
+is a `CorruptCacheEntry`. A source variant also keeps `plugins.tar.gz`, checked against its recorded
+size and digest, because compiled builds are made from it. A compiled variant is used only through
+its extracted files, so its archive is not stored. Compiled variants cached by earlier releases
+still hold one; it is not read, and leasing the variant removes it, so a cache written by
+an earlier release is reused without a download.
 
 ## Packaged Game Text acceptance
 

@@ -1,0 +1,72 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 loaded morph target and delta codec",
+	"default_position_tolerance": 20,
+	"position_precision": 0.0039999997243285179,
+	"tangent_precision": 0.00048828125,
+	"lods": [
+		{
+			"num_base_mesh_verts": 10,
+			"section_indices": [0, 2],
+			"generated_by_engine": false,
+			"source_filename": "fixture-morph.fbx",
+			"deltas": [
+				{
+					"index": 0,
+					"position": [1, 2, 3],
+					"tangent": [0.125, -0.25, 0.5],
+					"encoded": true,
+					"position_clamped": false,
+					"tangent_clamped": false
+				},
+				{
+					"index": 3,
+					"position": [600000, 0, -1],
+					"tangent": [0, 0, 0],
+					"encoded": true,
+					"position_clamped": true,
+					"tangent_clamped": false
+				},
+				{
+					"index": 5,
+					"position": [0.0010000000474974513, 0, 0],
+					"tangent": [20, -0.5, 0],
+					"encoded": true,
+					"position_clamped": false,
+					"tangent_clamped": true
+				},
+				{
+					"index": 7,
+					"position": [-536870, 0.25, 0],
+					"tangent": [0, 0, 0],
+					"encoded": true,
+					"position_clamped": false,
+					"tangent_clamped": false
+				},
+				{
+					"index": 9,
+					"position": [0, 0, 4],
+					"tangent": [-16.5, 0, 15.5],
+					"encoded": true,
+					"position_clamped": false,
+					"tangent_clamped": true
+				}
+			]
+		},
+		{
+			"num_base_mesh_verts": 4,
+			"section_indices": [0],
+			"generated_by_engine": true,
+			"source_filename": "",
+			"deltas": [
+				{
+					"index": 1,
+					"position": [70000, -65504, 0.5],
+					"tangent": [1, 0, 0],
+					"encoded": true,
+					"position_clamped": false,
+					"tangent_clamped": false
+				}
+			]
+		}
+	]
+}

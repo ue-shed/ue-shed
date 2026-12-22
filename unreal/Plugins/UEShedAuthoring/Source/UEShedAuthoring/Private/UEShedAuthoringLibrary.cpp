@@ -8,6 +8,7 @@
 #include "DataTableEditorUtils.h"
 #include "Engine/CompositeDataTable.h"
 #include "Engine/DataTable.h"
+#include "HAL/FileManager.h"
 #include "HAL/PlatformProcess.h"
 #include "Internationalization/StringTableCore.h"
 #include "Internationalization/StringTableRegistry.h"
@@ -1887,7 +1888,16 @@ void UUEShedAuthoringLibrary::Save(const FString& RequestJson, FString& ResultJs
 		FSavePackageArgs SaveArgs;
 		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
 		SaveArgs.SaveFlags = SAVE_NoError;
-		if (UPackage::SavePackage(Package, Table, *Filename, SaveArgs))
+		// A file under source control that is not checked out is read-only. Say so instead of
+		// letting the save fail without a cause; Save never checks a file out itself.
+		if (IFileManager::Get().FileExists(*Filename) && IFileManager::Get().IsReadOnly(*Filename))
+		{
+			PackageResult->SetStringField(TEXT("status"), TEXT("failed"));
+			PackageResult->SetStringField(TEXT("code"), TEXT("save_failed"));
+			PackageResult->SetStringField(TEXT("message"),
+				TEXT("The package file is read-only. Check it out or make it writable, then save again"));
+		}
+		else if (UPackage::SavePackage(Package, Table, *Filename, SaveArgs))
 		{
 			PackageResult->SetStringField(TEXT("status"), TEXT("saved"));
 			SavedCount++;

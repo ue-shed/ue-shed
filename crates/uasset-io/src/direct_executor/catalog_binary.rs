@@ -9,7 +9,9 @@
 //! merge the base's live rows with the delta's in path order. A small refresh rewrites only the
 //! delta; one that would make the delta too large writes a new base instead (compaction).
 use super::catalog::*;
-use super::catalog_dependencies::{DependencyGraph, dependency_page};
+use super::catalog_dependencies::{
+    DependencyGraph, dependency_page_from_selected, resolve_dependency_walk,
+};
 use super::change_journal::ChangeJournal;
 use super::inventory_digest::{BundleWalker, InventorySum, bundle_stem, stem_sum};
 use super::project_index::{CatalogSnapshot, CoordinatorError};
@@ -27,7 +29,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use uasset_inspection::package_header::PackageHeaderData;
 
 mod committed;
-use committed::{Committed, MergedGraph, Segment};
+mod diagnostics;
+mod portability;
+use committed::{Committed, MergedGraph, MergedNode, Segment};
+pub(crate) use diagnostics::{
+    ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, WhyPathsReport,
+};
+pub(crate) use portability::{SnapshotExportReport, SnapshotSeedReport};
 
 const CATALOG_DIRECTORY: &str = "catalogs-v10";
 const MANIFEST_FILE: &str = "manifest.json";
@@ -99,7 +107,9 @@ pub(crate) struct CatalogWriteCounts {
     pub(crate) staged_evidence_rows: u64,
     pub(crate) committed_evidence_rows: u64,
     pub(crate) removed_evidence_rows: u64,
-    pub(crate) evidence_write_duration: Duration,
+    /// Time staging rows during the header phase, separate from snapshot publication.
+    pub(crate) staging_duration: Duration,
+    pub(crate) snapshot_write_duration: Duration,
     /// Bytes of the snapshot file the commit wrote (none for a reused generation).
     pub(crate) written_bytes: u64,
     /// Whether the commit wrote a delta rather than a base.
@@ -170,6 +180,10 @@ struct Manifest {
     previous_snapshot: Option<String>,
     previous_delta: Option<String>,
     summary: ManifestSummary,
+    /// A portable snapshot can be queried immediately, but a watcher's hints only
+    /// describe changes since it started watching this workspace.
+    #[serde(default)]
+    locally_verified: bool,
     /// The change journal position the generation's content was listed at, when its volumes
     /// keep one; absent from manifests written before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -969,7 +983,7 @@ struct HeaderView<'b> {
     dependencies: &'b [u8],
 }
 impl HeaderView<'_> {
-    fn ids(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    fn ids(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ {
         bytes
             .as_chunks::<4>()
             .0
@@ -979,7 +993,7 @@ impl HeaderView<'_> {
     fn class_ids(&self) -> impl Iterator<Item = u32> + '_ {
         Self::ids(self.classes)
     }
-    fn name_ids(&self) -> impl Iterator<Item = u32> + '_ {
+    fn name_ids(&self) -> impl Iterator<Item = u32> + Clone + '_ {
         Self::ids(self.names)
     }
     fn dependency_ids(&self) -> impl Iterator<Item = (u32, u8)> + '_ {
@@ -2299,46 +2313,77 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Decodes every chunk not decoded yet, streaming the whole inventory as a refresh does and
-    /// checking it whole: its checksum and its package and map counts.
+    /// Decodes every chunk not decoded yet, checking the whole inventory section checksum,
+    /// per-chunk checksums/order, and total package/map counts in parallel.
     fn load_all_chunks(&self) -> Result<(), CatalogError> {
         let rows = self.rows()?;
         if rows.chunks.iter().all(|cell| cell.get().is_some()) {
             return Ok(());
         }
-        with_section_prefetch(self, INVENTORY, |stream| {
-            let mut stream = InventoryStream::over(stream);
-            let mut id = 0;
-            let mut paths = StringTable::default();
-            let mut entries = Vec::new();
-            while let Some((path, entry)) = stream.next(self)? {
-                let chunk = id / ROW_INDEX_INTERVAL;
-                let wanted = rows.chunks[chunk].get().is_none();
-                if wanted {
-                    let listed = rows.index.maps.binary_search(&(id as u32)).is_ok();
-                    let ordered =
-                        id % ROW_INDEX_INTERVAL != 0 || path == rows.index.paths.get(chunk);
-                    if listed != entry.is_map || !ordered {
-                        return Err(corrupt("the row index does not match the inventory"));
-                    }
-                    paths.push(path)?;
-                    entries.push(entry);
-                }
-                id += 1;
-                if wanted && (id % ROW_INDEX_INTERVAL == 0 || id == self.row_count) {
-                    let mut chunk_paths = std::mem::take(&mut paths);
-                    chunk_paths.text.shrink_to_fit();
-                    let decoded = Chunk {
-                        paths: chunk_paths,
-                        entries: std::mem::take(&mut entries),
-                    };
-                    if rows.chunks[chunk].set(decoded).is_ok() {
-                        rows.decoded.set(rows.decoded.get() + 1);
-                    }
+        let section = self.section(INVENTORY)?;
+        let count = Decoder::new(&section).u32()? as usize;
+        if count != self.row_count {
+            return Err(corrupt(
+                "inventory count does not match the snapshot header",
+            ));
+        }
+        let length = section.len() as u64;
+        let total_chunks = rows.chunks.len();
+        let (index, row_count) = (&rows.index, self.row_count);
+        let records_length = self.header.sections[RECORDS].length;
+        let threads = codec_threads(total_chunks.div_ceil(4));
+        let per_thread = total_chunks.div_ceil(threads).max(1);
+        let parts = std::thread::scope(|scope| {
+            let workers = (0..total_chunks)
+                .step_by(per_thread)
+                .map(|first| {
+                    let last = (first + per_thread).min(total_chunks);
+                    let section = &section;
+                    scope.spawn(move || {
+                        let mut decoded = Vec::new();
+                        let mut packages = 0_u64;
+                        let mut maps = 0_u64;
+                        for chunk in first..last {
+                            let span = index.span(chunk, length);
+                            let bytes = section
+                                .get(span.start as usize..span.end as usize)
+                                .ok_or_else(|| corrupt("inventory chunk leaves its section"))?;
+                            let parsed =
+                                parse_chunk(index, row_count, records_length, chunk, bytes)?;
+                            for entry in &parsed.entries {
+                                packages += u64::from(entry.kind == EntryKind::Package);
+                                maps += u64::from(entry.is_map);
+                            }
+                            decoded.push((chunk, parsed));
+                        }
+                        Ok::<_, CatalogError>((decoded, packages, maps))
+                    })
+                })
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Result<Vec<_>, CatalogError>>()
+        })?;
+        let mut packages = 0_u64;
+        let mut maps = 0_u64;
+        for (decoded_chunks, part_packages, part_maps) in parts {
+            packages += part_packages;
+            maps += part_maps;
+            for (chunk, decoded) in decoded_chunks {
+                if rows.chunks[chunk].set(decoded).is_ok() {
+                    rows.decoded.set(rows.decoded.get() + 1);
                 }
             }
-            stream.finish(self)
-        })
+        }
+        if packages != self.header.packages || maps != self.header.maps {
+            return Err(corrupt("inventory counts do not match the snapshot header"));
+        }
+        Ok(())
     }
 
     /// Releases the decoded chunks once more than `retained` are decoded.
@@ -2443,17 +2488,56 @@ impl Snapshot {
             Some(paths) => paths,
             None => {
                 self.load_all_chunks()?;
-                let mut paths = Vec::new();
-                for id in 0..self.row_count {
-                    let (path, entry) = self.row(id)?;
-                    if entry.kind == EntryKind::Package {
-                        paths.push((
-                            folded_hash(path),
-                            u32::try_from(id).map_err(|_| corrupt("Catalog count exceeds u32"))?,
-                        ));
-                    }
+                let loaded_chunks: Vec<&Chunk> = rows
+                    .chunks
+                    .iter()
+                    .map(|cell| {
+                        cell.get()
+                            .ok_or_else(|| corrupt("inventory chunk was not loaded"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let total_chunks = loaded_chunks.len();
+                let threads = codec_threads(total_chunks.div_ceil(4));
+                let per_thread = total_chunks.div_ceil(threads).max(1);
+                let chunk_parts = std::thread::scope(|scope| {
+                    let chunks = loaded_chunks.as_slice();
+                    let workers = (0..total_chunks)
+                        .step_by(per_thread)
+                        .map(|first| {
+                            let last = (first + per_thread).min(total_chunks);
+                            scope.spawn(move || {
+                                let mut out = Vec::new();
+                                for (chunk_idx, chunk) in chunks[first..last].iter().enumerate() {
+                                    let base_id = (first + chunk_idx) * ROW_INDEX_INTERVAL;
+                                    for (offset, entry) in chunk.entries.iter().enumerate() {
+                                        if entry.kind == EntryKind::Package {
+                                            let id =
+                                                u32::try_from(base_id + offset).map_err(|_| {
+                                                    corrupt("Catalog count exceeds u32")
+                                                })?;
+                                            out.push((folded_hash(chunk.paths.get(offset)), id));
+                                        }
+                                    }
+                                }
+                                Ok::<_, CatalogError>(out)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    workers
+                        .into_iter()
+                        .map(|worker| {
+                            worker
+                                .join()
+                                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                        })
+                        .collect::<Result<Vec<_>, CatalogError>>()
+                })?;
+                let total_len: usize = chunk_parts.iter().map(Vec::len).sum();
+                let mut paths = Vec::with_capacity(total_len);
+                for part in chunk_parts {
+                    paths.extend(part);
                 }
-                paths.sort_unstable();
+                rayon::prelude::ParallelSliceMut::par_sort_unstable(paths.as_mut_slice());
                 rows.folded_paths.get_or_init(|| paths)
             }
         };
@@ -3245,6 +3329,47 @@ impl Snapshot {
                 })
                 .collect(),
         }))
+    }
+    fn expand_dependency_header(
+        &self,
+        id: usize,
+        header: Option<HeaderView<'_>>,
+    ) -> Result<Option<HeaderEvidence>, CatalogError> {
+        let (Some(header), Some(profile_version)) = (header, self.entry(id)?.profile) else {
+            return Ok(None);
+        };
+        let strings = &self.strings()?.table;
+        Ok(Some(HeaderEvidence {
+            header_data: None,
+            profile_version,
+            package_name: header.package_name.to_owned(),
+            failure_code: header.failure_code.map(str::to_owned),
+            classes: header
+                .class_ids()
+                .map(|id| strings.get(id as usize).to_owned())
+                .collect(),
+            serialized_names: Vec::new(),
+            dependencies: header
+                .dependency_ids()
+                .map(|(id, properties)| {
+                    PackageDependency::from_properties(
+                        strings.get(id as usize).to_owned(),
+                        properties,
+                    )
+                })
+                .collect(),
+        }))
+    }
+    fn dependency_headers(
+        &self,
+        ids: &[usize],
+    ) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
+        let mut headers = Vec::with_capacity(ids.len());
+        self.records(ids, |id, header| {
+            headers.push(self.expand_dependency_header(id, header)?);
+            Ok(())
+        })?;
+        Ok(headers)
     }
     fn headers(&self, ids: &[usize]) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
         let mut headers = Vec::with_capacity(ids.len());
@@ -4750,6 +4875,14 @@ fn open_committed(
     Ok(committed)
 }
 
+/// Cached result of the most recent dependency/dependents walk on this open catalog so multi-page
+/// transitive queries compute the BFS once instead of once per page.
+struct CachedDependencyWalk {
+    generation: Generation,
+    kind: QueryKind,
+    nodes: Vec<MergedNode>,
+}
+
 pub(crate) struct BinaryCatalog {
     // A sibling lock survives quarantine/clear; the OS releases it even on process termination.
     writer_lock: Option<File>,
@@ -4758,6 +4891,7 @@ pub(crate) struct BinaryCatalog {
     project_id: ProjectId,
     manifest: Option<Manifest>,
     committed: RefCell<Option<Committed>>,
+    last_dependency_walk: RefCell<Option<CachedDependencyWalk>>,
     staging: Option<Staging>,
     quarantined_from: Option<PathBuf>,
     writes: CatalogWriteCounts,
@@ -4816,6 +4950,14 @@ impl BinaryCatalog {
     ) -> Result<Self, CatalogError> {
         Self::open_checked(root, project_id, OpenMode::Query, None)
     }
+    /// Whether `root` holds a committed catalog for `project_id`, from its manifest's presence
+    /// alone: nothing is opened, locked, verified or created.
+    pub(crate) fn has_committed(root: &Path, project_id: &ProjectId) -> bool {
+        root.join(CATALOG_DIRECTORY)
+            .join(catalog_directory_name(project_id))
+            .join(MANIFEST_FILE)
+            .is_file()
+    }
     /// The record of verified snapshots this catalog was opened with, with what it verified.
     pub(crate) fn take_verified(&mut self) -> Option<VerifiedSnapshots> {
         self.verified.take()
@@ -4855,6 +4997,7 @@ impl BinaryCatalog {
             project_id: project_id.clone(),
             manifest: None,
             committed: RefCell::new(None),
+            last_dependency_walk: RefCell::new(None),
             staging: None,
             quarantined_from: None,
             writes: CatalogWriteCounts::default(),
@@ -4969,6 +5112,7 @@ impl BinaryCatalog {
             project_id: project_id.clone(),
             manifest,
             committed: RefCell::new(committed),
+            last_dependency_walk: RefCell::new(None),
             staging: None,
             quarantined_from,
             writes: CatalogWriteCounts::default(),
@@ -5106,7 +5250,7 @@ impl BinaryCatalog {
         let mut page_texts: std::collections::HashMap<String, u32> =
             std::collections::HashMap::new();
         let mut page_strings = Vec::new();
-        let (items, next_cursor) = self.page(
+        let (mut items, mut next_cursor) = self.page(
             request,
             |item| match item {
                 QueryItem::Inventory {
@@ -5137,7 +5281,6 @@ impl BinaryCatalog {
                             return *existing;
                         }
                         page_strings.push(text.to_owned());
-                        // A page carries at most PROJECT_INDEX_MAX_PAGE_STRINGS strings.
                         let page_id = (page_strings.len() - 1) as u32;
                         if two_segments {
                             page_texts.insert(text.to_owned(), page_id);
@@ -5159,18 +5302,63 @@ impl BinaryCatalog {
                     } else {
                         Vec::new()
                     },
-                    serialized_names: match fields.serialized_names {
-                        NameField::All => header.name_ids().map(&mut page_id).collect(),
-                        NameField::Matched => header
-                            .name_ids()
-                            .filter(|id| matched.contains(&strings.get(*id as usize)))
-                            .map(&mut page_id)
-                            .collect(),
-                        NameField::Omitted => Vec::new(),
-                    },
+                    serialized_names: fields.serialized_names.select(
+                        header.name_ids(),
+                        &matched,
+                        |id| strings.get(id as usize),
+                        page_id,
+                    ),
                 }
             },
         )?;
+        // With full package name tables (Profile 4), `NameField::All` across many large packages
+        // can exceed the protocol's per-page string bound (`PROJECT_INDEX_MAX_PAGE_STRINGS`). End
+        // the page early with a cursor and compact the kept strings when that happens.
+        if page_strings.len() > PROJECT_INDEX_MAX_PAGE_STRINGS {
+            let mut remap: std::collections::HashMap<u32, u32, BuildIdHasher> =
+                std::collections::HashMap::default();
+            let mut compact_strings: Vec<String> = Vec::new();
+            let mut kept_count = items.len();
+            for (index, item) in items.iter_mut().enumerate() {
+                let SharedStringItem::Header {
+                    classes,
+                    serialized_names,
+                    ..
+                } = item
+                else {
+                    continue;
+                };
+                let mut added = 0usize;
+                let mut seen_new: std::collections::HashSet<u32, BuildIdHasher> =
+                    std::collections::HashSet::default();
+                for &id in classes.iter().chain(serialized_names.iter()) {
+                    if !remap.contains_key(&id) && seen_new.insert(id) {
+                        added += 1;
+                    }
+                }
+                if index > 0 && compact_strings.len() + added > PROJECT_INDEX_MAX_PAGE_STRINGS {
+                    kept_count = index;
+                    break;
+                }
+                for id in classes.iter_mut().chain(serialized_names.iter_mut()) {
+                    let old = *id;
+                    let new_id = *remap.entry(old).or_insert_with(|| {
+                        compact_strings.push(page_strings[old as usize].clone());
+                        (compact_strings.len() - 1) as u32
+                    });
+                    *id = new_id;
+                }
+            }
+            if kept_count < items.len() {
+                items.truncate(kept_count);
+                next_cursor = items.last().map(|item| match item {
+                    SharedStringItem::Header { package_path, .. }
+                    | SharedStringItem::Inventory { package_path, .. } => package_path.clone(),
+                    SharedStringItem::Map { map_path, .. } => map_path.clone(),
+                });
+            }
+            page_strings = compact_strings;
+        }
         Ok(SharedStringPage {
             project_id: request.project_id.clone(),
             generation,
@@ -5420,7 +5608,7 @@ impl Catalog for BinaryCatalog {
         staging.stage_record(committed, &entry.signature, meta)?;
         drop(cached);
         self.writes.staged_evidence_rows += 1;
-        self.writes.evidence_write_duration += started.elapsed();
+        self.writes.staging_duration += started.elapsed();
         Ok(())
     }
     fn evidence_preparer(&mut self, token: &StagingToken) -> Result<BinaryPreparer, CatalogError> {
@@ -5456,11 +5644,10 @@ impl Catalog for BinaryCatalog {
                     committed,
                 )?;
                 absorb_strings(dictionary, &mut staging.remaps, &prepared)?;
-                let record = prepared
-                    .bytes
-                    .get(..prepared.record_len)
-                    .ok_or_else(|| corrupt("truncated prepared record"))?;
-                staging.record.extend_from_slice(record);
+                // absorb_strings checked the record boundary and consumed the dictionary
+                // suffix. Remap the worker's record in place instead of copying it.
+                staging.record = prepared.bytes;
+                staging.record.truncate(prepared.record_len);
                 remap_record_ids(
                     &mut staging.record,
                     prepared.ids_at,
@@ -5476,7 +5663,7 @@ impl Catalog for BinaryCatalog {
         staging.stage_record(committed, signature, meta)?;
         drop(cached);
         self.writes.staged_evidence_rows += 1;
-        self.writes.evidence_write_duration += started.elapsed();
+        self.writes.staging_duration += started.elapsed();
         Ok(())
     }
     fn release_prepared(
@@ -5596,7 +5783,7 @@ impl Catalog for BinaryCatalog {
                 self.writes.removed_evidence_rows = summary.removed_packages;
                 self.writes.written_bytes = written.header.file_len()?;
                 self.writes.delta = mode == WriteMode::Delta;
-                self.writes.evidence_write_duration += started.elapsed();
+                self.writes.snapshot_write_duration = started.elapsed();
                 let previous = self.manifest.as_ref();
                 let (physical, delta) = match (mode, previous) {
                     (WriteMode::Delta, Some(current)) => {
@@ -5633,6 +5820,7 @@ impl Catalog for BinaryCatalog {
             previous_snapshot,
             previous_delta,
             summary: ManifestSummary::from_refresh(&summary, inventory),
+            locally_verified: true,
             change_journal,
         };
         if self.directory.join(MANIFEST_FILE).is_dir() {
@@ -6079,8 +6267,23 @@ impl BinaryCatalog {
                 committed,
                 mounts: manifest.summary.mount_points(),
             };
+            let cache_hit = self
+                .last_dependency_walk
+                .borrow()
+                .as_ref()
+                .is_some_and(|w| w.generation == generation && w.kind == request.kind);
+            if !cache_hit {
+                let nodes = resolve_dependency_walk(&graph, &request.kind)?;
+                *self.last_dependency_walk.borrow_mut() = Some(CachedDependencyWalk {
+                    generation,
+                    kind: request.kind.clone(),
+                    nodes,
+                });
+            }
+            let walk_guard = self.last_dependency_walk.borrow();
+            let selected = walk_guard.as_ref().map_or(&[][..], |w| w.nodes.as_slice());
             let (items, next_cursor) =
-                dependency_page(&graph, &request.kind, &cursor, request.limit)?;
+                dependency_page_from_selected(&graph, selected, &cursor, request.limit)?;
             return Ok(QueryPage {
                 project_id: request.project_id.clone(),
                 generation,
@@ -6109,16 +6312,12 @@ impl BinaryCatalog {
                     } else {
                         Vec::new()
                     },
-                    serialized_names: match fields.serialized_names {
-                        NameField::All => header.name_ids().map(|id| text(id).to_owned()).collect(),
-                        NameField::Matched => header
-                            .name_ids()
-                            .map(text)
-                            .filter(|name| matched.contains(name))
-                            .map(str::to_owned)
-                            .collect(),
-                        NameField::Omitted => Vec::new(),
-                    },
+                    serialized_names: fields.serialized_names.select(
+                        header.name_ids(),
+                        &matched,
+                        text,
+                        |id| text(id).to_owned(),
+                    ),
                 }
             },
         )?;
@@ -6200,6 +6399,14 @@ impl DeltaVisits<'_> {
 }
 
 impl CatalogSnapshot for BinaryCatalog {
+    fn committed_inventory_is_local(&self) -> bool {
+        // An older manifest with a journal checkpoint also proves a local walk.
+        // Without either marker, an older seed is indistinguishable from a local index.
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.locally_verified || manifest.change_journal.is_some())
+    }
+
     fn committed_entries(&self) -> Result<Vec<CatalogSnapshotEntry>, CatalogError> {
         let mut entries = Vec::new();
         self.visit_committed_entries(&mut |entry| {
@@ -8002,6 +8209,100 @@ mod tests {
             },
             QueryKind::SerializedNames { values: vec![] },
         ]
+    }
+
+    #[test]
+    fn header_pages_skip_blank_names_before_reserving_matches_and_interning() {
+        use crate::direct_executor::catalog_conformance::{
+            FakeScanner, collect_projected_pages, header, package,
+        };
+        let mut writer = custom_catalog();
+        let path = "Content/Names.uasset";
+        let mut scanner = FakeScanner::default();
+        let mut evidence = header(
+            "/Game/Names",
+            &["/Script/Test.Widget"],
+            &["", " \t", "\u{85}", "\u{a0}\u{feff}\n", "None", " Padded "],
+        );
+        let ordinary = (0..PROJECT_INDEX_MAX_PAGE_NAMES)
+            .map(|i| format!("Name{i:02}"))
+            .collect::<Vec<_>>();
+        evidence.serialized_names.extend(ordinary.clone());
+        evidence.serialized_names.push("TextProperty".into());
+        scanner.entries.push(package(path, 1, 1));
+        scanner.headers.insert(path.into(), evidence);
+        refresh(
+            &mut writer,
+            &scanner,
+            FIXTURE_PROJECT_ROOT,
+            &CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let generation = writer.committed_generation().unwrap();
+        let reader = BinaryCatalog::open_for_query(
+            writer.cleanup_root.as_ref().unwrap(),
+            &fixture_project_id(),
+        )
+        .unwrap();
+
+        let check = |kind: QueryKind, names: NameField, expected: &[String]| {
+            let fields = HeaderFields {
+                serialized_names: names,
+                ..HeaderFields::ALL
+            };
+            let plain = collect_projected_pages(&reader, generation, kind.clone(), 1, fields);
+            let shared = collect_shared_pages(&reader, generation, kind, 1, fields);
+            assert_eq!(shared, plain);
+            let [
+                QueryItem::Header {
+                    serialized_names, ..
+                },
+            ] = plain.as_slice()
+            else {
+                panic!("expected one matching header");
+            };
+            assert_eq!(serialized_names, expected);
+        };
+        // Each filter fits the request contract, but their union matches 65 names.
+        let union = QueryKind::Union {
+            filters: vec![
+                QueryKind::SerializedNames {
+                    values: ordinary.clone(),
+                },
+                QueryKind::SerializedNames {
+                    values: vec!["TextProperty".into()],
+                },
+            ],
+        };
+        check(union.clone(), NameField::Matched, &ordinary);
+        check(union, NameField::All, &ordinary);
+
+        let mut first = vec!["None".to_owned(), " Padded ".to_owned()];
+        first.extend(ordinary);
+        first.truncate(PROJECT_INDEX_MAX_PAGE_NAMES);
+        check(
+            QueryKind::ExactClasses {
+                values: vec!["/Script/Test.Widget".into()],
+            },
+            NameField::All,
+            &first,
+        );
+        // A blank entry in an existing catalog remains searchable, but cannot occupy a
+        // response slot or displace a requested name beyond the first 64 entries.
+        let filter = QueryKind::SerializedNames {
+            values: vec![" \t".into(), "TextProperty".into()],
+        };
+        *first.last_mut().unwrap() = "TextProperty".into();
+        check(filter.clone(), NameField::All, &first);
+        check(filter, NameField::Matched, &["TextProperty".into()]);
+        check(
+            QueryKind::SerializedNames {
+                values: vec![" \t".into()],
+            },
+            NameField::Matched,
+            &[],
+        );
     }
 
     /// Every dictionary page of a query, expanded to plain items. Each page names exactly the

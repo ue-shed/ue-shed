@@ -1361,6 +1361,36 @@
 			"required": ["name", "version"],
 			"additionalProperties": false
 		},
+		"UAssetIoExtractAssetsContract": {
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string",
+					"enum": ["uasset-io"]
+				},
+				"version": {
+					"type": "object",
+					"properties": {
+						"major": {
+							"type": "number",
+							"enum": [1]
+						},
+						"minor": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 28
+								}
+							]
+						}
+					},
+					"required": ["major", "minor"],
+					"additionalProperties": false
+				}
+			},
+			"required": ["name", "version"],
+			"additionalProperties": false
+		},
 		"UAssetIoPackageTextStagingContract": {
 			"type": "object",
 			"properties": {
@@ -5471,6 +5501,70 @@
 								}
 							},
 							"required": ["kind", "assetPath", "fileBytes"],
+							"additionalProperties": false
+						}
+					},
+					"required": ["limits", "requestId", "contract", "operation"],
+					"additionalProperties": false
+				},
+				{
+					"type": "object",
+					"properties": {
+						"limits": {
+							"$ref": "#/$defs/UAssetIoResourceLimits"
+						},
+						"requestId": {
+							"$ref": "#/$defs/UAssetIoNonEmptyString"
+						},
+						"contract": {
+							"$ref": "#/$defs/UAssetIoExtractAssetsContract"
+						},
+						"operation": {
+							"type": "object",
+							"properties": {
+								"paths": {
+									"type": "array",
+									"items": {
+										"$ref": "#/$defs/UAssetIoNonEmptyString"
+									}
+								},
+								"projectRoot": {
+									"$ref": "#/$defs/UAssetIoNonEmptyString"
+								},
+								"kind": {
+									"type": "string",
+									"enum": ["extract_assets"]
+								},
+								"classes": {
+									"type": "array",
+									"items": {
+										"$ref": "#/$defs/UAssetIoNonEmptyString"
+									},
+									"allOf": [
+										{
+											"minItems": 1
+										},
+										{
+											"maxItems": 64
+										}
+									]
+								},
+								"properties": {
+									"type": "array",
+									"items": {
+										"$ref": "#/$defs/UAssetIoNonEmptyString"
+									},
+									"allOf": [
+										{
+											"minItems": 1
+										},
+										{
+											"maxItems": 256
+										}
+									]
+								}
+							},
+							"required": ["projectRoot", "kind", "classes"],
 							"additionalProperties": false
 						}
 					},

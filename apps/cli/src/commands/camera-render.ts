@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { Cause, Effect, Layer, Schema } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { printJson } from "../cli-runtime.js";
-import { observeCliOperation } from "../cli-operation.js";
+import { observeCliOperation } from "../cli-observe.js";
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.Json);
 // Schemas arrive through this command's lazy import, so they can't be compiled at module scope.

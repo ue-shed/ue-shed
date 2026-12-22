@@ -1,5 +1,32 @@
 # @ue-shed/observability
 
+## 0.37.0
+
+No changes in this release.
+
+## 0.36.0
+
+No changes in this release.
+
+## 0.35.3
+
+No changes in this release.
+
+## 0.35.2
+
+No changes in this release.
+
+## 0.35.1
+
+No changes in this release.
+
+## 0.35.0
+
+### Patch Changes
+
+- ad5deaa: Dependencies are on their latest releases: Effect 4.1.7, OpenTelemetry 2.12 with logs 0.223,
+  p4client-ts 0.16 and unreal-rc 0.6.
+
 ## 0.34.1
 
 ## 0.34.0

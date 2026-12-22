@@ -37,6 +37,8 @@ pub(crate) struct TaggedStreamReplay<'a> {
     plans_ready: bool,
     /// How many records were not declined by header-only filter plans (independent of omission).
     requested_count: usize,
+    /// Each tag's payload span and flags in the stream being matched, reused across attempts.
+    spans: Vec<(Span, u8)>,
 }
 
 impl<'a> TaggedStreamReplay<'a> {
@@ -151,6 +153,7 @@ impl<'a> TaggedStreamReplay<'a> {
             plan_filter: None,
             plans_ready: false,
             requested_count: 0,
+            spans: Vec::new(),
         })
     }
 
@@ -427,18 +430,11 @@ impl<'a> TaggedStreamReplay<'a> {
         if self.has_skipped && !omit_unrequested {
             return None;
         }
-        // Small layouts, nearly all of them, keep their spans on the stack.
-        const STACK_TAGS: usize = 64;
-        let count = self.tags.len();
-        let mut stack = [(Span::default(), 0_u8); STACK_TAGS];
-        let mut heap = Vec::new();
-        let spans: &mut [(Span, u8)] = if count <= STACK_TAGS {
-            &mut stack[..count]
-        } else {
-            heap.resize(count, (Span::default(), 0_u8));
-            &mut heap
-        };
-        let (probe, terminator) = self.match_variable(reader, path, spans)?;
+        let mut spans = std::mem::take(&mut self.spans);
+        spans.resize(self.tags.len(), (Span::default(), 0_u8));
+        let matched = self.match_variable(reader, path, &mut spans);
+        self.spans = spans;
+        let (probe, terminator) = matched?;
         self.prepare_plans();
         if omit_unrequested && self.requested_count == 0 {
             *reader = probe;
@@ -450,7 +446,7 @@ impl<'a> TaggedStreamReplay<'a> {
             self.tags.len()
         };
         let mut records = Vec::with_capacity(capacity);
-        for (tag, &(payload, flags)) in self.tags.iter().zip(spans.iter()) {
+        for (tag, &(payload, flags)) in self.tags.iter().zip(&self.spans) {
             if Self::omits(omit_unrequested, tag.plan) {
                 continue;
             }

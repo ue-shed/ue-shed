@@ -1,33 +1,19 @@
 import { ErrorNextStep } from "@ue-shed/protocol/errors";
 import {
-	ENHANCED_INPUT_CLASS_NAME_SUFFIXES,
-	ENHANCED_INPUT_CLASS_PREFIX,
 	scanEnhancedInputFromProjectIndex,
 	type EnhancedInputRunResult as EnhancedInputRunResultValue
 } from "@ue-shed/enhanced-input";
-import { TEXTURE_CLASS } from "@ue-shed/asset-audits";
-import { STRING_TABLE_CLASS, TEXT_PROPERTY_NAME } from "@ue-shed/game-text/index";
-import { NIAGARA_SYSTEM_CLASS } from "@ue-shed/niagara";
 import type { SavedWorldMap as SavedWorldMapValue } from "@ue-shed/protocol";
 import {
 	AssetReader,
-	BLUEPRINT_ASSET_CLASS_NAME_SUFFIXES,
-	PROJECT_INDEX_MAX_PAGE_SIZE,
 	ProjectIndex,
-	ProjectIndexQuery,
 	ProjectIndexSummary,
 	SAVED_TABLE_SCAN_CLASSES,
 	getProjectIndexStatus,
-	queryProjectIndex,
-	countProjectIndex,
-	type ProjectIndexFilter,
 	refreshProjectIndex,
 	rebuildProjectIndex,
 	savedTableCatalogFromScan,
-	type ProjectIndexCursor,
 	type ProjectIndexError,
-	type ProjectIndexItem,
-	type ProjectIndexMap,
 	type SavedAssetScan,
 	type SavedTableCatalog as SavedTableCatalogValue
 } from "@ue-shed/unreal-assets";
@@ -57,44 +43,19 @@ import {
 import { ElectronDialog } from "../adapters/electron-dialog.js";
 import { savedMapLabel, WorkbenchConfiguration } from "../workbench-config.js";
 import { WorkbenchProjectHistory } from "./project-history.js";
+import {
+	countCandidates,
+	projectCandidateScan,
+	projectMapPaths,
+	type WorkbenchProjectCandidateKind
+} from "./project-index-queries.js";
+
+export type { WorkbenchProjectCandidateKind } from "./project-index-queries.js";
 
 interface ProjectSummaryInventory {
-	readonly indexSummary: ProjectIndexSummary | undefined;
+	readonly indexSummary: ProjectIndexSummary;
 	readonly maps: readonly SavedWorldMapValue[];
 	readonly project: WorkbenchProjectSummary;
-}
-
-export type WorkbenchProjectCandidateKind =
-	| "saved_review"
-	| "blueprint"
-	| "enhanced_input"
-	| "game_text"
-	| "niagara_system"
-	| "saved_tables"
-	| "texture";
-
-function candidateFilters(kind: WorkbenchProjectCandidateKind): readonly ProjectIndexFilter[] {
-	const byKind = {
-		saved_review: [
-			{ _tag: "ClassNameSuffixes", values: [...BLUEPRINT_ASSET_CLASS_NAME_SUFFIXES] },
-			{ _tag: "ExactClasses", values: ["/Script/LevelSequence.LevelSequence"] }
-		],
-		blueprint: [
-			{ _tag: "ClassNameSuffixes", values: [...BLUEPRINT_ASSET_CLASS_NAME_SUFFIXES] }
-		],
-		enhanced_input: [
-			{ _tag: "ClassPrefixes", values: [ENHANCED_INPUT_CLASS_PREFIX] },
-			{ _tag: "ClassNameSuffixes", values: [...ENHANCED_INPUT_CLASS_NAME_SUFFIXES] }
-		],
-		game_text: [
-			{ _tag: "ExactClasses", values: [STRING_TABLE_CLASS] },
-			{ _tag: "SerializedNames", values: [TEXT_PROPERTY_NAME] }
-		],
-		niagara_system: [{ _tag: "ExactClasses", values: [NIAGARA_SYSTEM_CLASS] }],
-		saved_tables: [{ _tag: "ExactClasses", values: [...SAVED_TABLE_SCAN_CLASSES] }],
-		texture: [{ _tag: "ExactClasses", values: [TEXTURE_CLASS] }]
-	} satisfies Record<WorkbenchProjectCandidateKind, readonly ProjectIndexFilter[]>;
-	return byKind[kind];
 }
 
 export class WorkbenchProjectUnavailable extends Schema.TaggedError<
@@ -111,10 +72,28 @@ export class WorkbenchProjectUnavailable extends Schema.TaggedError<
 
 export type WorkbenchProjectCandidates = SavedAssetScan & { readonly generation: number };
 
+function indexFailure(error: ProjectIndexError | WorkbenchProjectUnavailable) {
+	if (error._tag === "WorkbenchProjectUnavailable") return error;
+	return new WorkbenchProjectUnavailable({
+		cause: error,
+		retrySafe: false,
+		nextStep: "escalate",
+		code: "workbench_project_unavailable",
+		message: error.message,
+		recovery: error.recovery
+	});
+}
+
 export interface WorkbenchProjectApi {
-	readonly count: (
-		kind: WorkbenchProjectCandidateKind
-	) => Effect.Effect<number, WorkbenchProjectUnavailable>;
+	/** Check the committed generation and count without materializing package headers. */
+	readonly candidateSummary: (kind: WorkbenchProjectCandidateKind) => Effect.Effect<
+		{
+			readonly projectRoot: string;
+			readonly generation: number;
+			readonly count: number;
+		},
+		WorkbenchProjectUnavailable
+	>;
 	/** Candidate membership and generation come from the same committed index snapshot. */
 	readonly candidates: (
 		kind: WorkbenchProjectCandidateKind
@@ -255,8 +234,8 @@ export const WorkbenchProjectLive = Layer.effect(
 							return state;
 						if (
 							Option.isSome(selected.summary) &&
-							(selected.summary.value.indexSummary?.generation ?? 0) >
-								(event.inventory.indexSummary?.generation ?? 0)
+							selected.summary.value.indexSummary.generation >
+								event.inventory.indexSummary.generation
 						)
 							return state;
 						const updated = { ...selected, summary: Option.some(event.inventory) };
@@ -277,77 +256,12 @@ export const WorkbenchProjectLive = Layer.effect(
 			total: 0
 		});
 
-		const projectIndexItems = Effect.fn("Workbench.WorkbenchProject.projectIndexItems")(
-			function* (
-				summary: ProjectIndexSummary,
-				makeRequest: (cursor: ProjectIndexCursor | undefined) => ProjectIndexQuery
-			) {
-				const items = yield* Stream.paginate<
-					ProjectIndexCursor | undefined,
-					ProjectIndexItem,
-					WorkbenchProjectUnavailable | ProjectIndexError
-				>(undefined, (cursor) =>
-					queryProjectIndex(makeRequest(cursor)).pipe(
-						Effect.provideService(ProjectIndex, projectIndexImplementation),
-						Effect.flatMap((page) => {
-							if (
-								page.generation !== summary.generation ||
-								page.projectId !== summary.projectId
-							) {
-								return Effect.fail(
-									new WorkbenchProjectUnavailable({
-										retrySafe: false,
-										nextStep: "escalate",
-										code: "workbench_project_unavailable",
-										message:
-											"Project Index returned a page from a different generation.",
-										recovery:
-											"Refresh the Project Index, then retry the project summary."
-									})
-								);
-							}
-							return Effect.succeed([
-								page.items,
-								page.nextCursor === undefined
-									? Option.none<ProjectIndexCursor | undefined>()
-									: Option.some<ProjectIndexCursor | undefined>(page.nextCursor)
-							] as const);
-						})
-					)
-				).pipe(
-					Stream.runCollect,
-					Effect.mapError((error) =>
-						error._tag === "WorkbenchProjectUnavailable" ||
-						error._tag === "ProjectIndexStaleGeneration"
-							? error
-							: new WorkbenchProjectUnavailable({
-									cause: error,
-									retrySafe: false,
-									nextStep: "escalate",
-									code: "workbench_project_unavailable",
-									message: error.message,
-									recovery: error.recovery
-								})
-					)
-				);
-				return Array.from(items);
-			}
-		);
-
 		const mapsFromProjectIndex = Effect.fn("Workbench.WorkbenchProject.mapsFromProjectIndex")(
 			function* (summary: ProjectIndexSummary) {
-				const maps = yield* projectIndexItems(summary, (cursor) =>
-					ProjectIndexQuery.cases.Maps.make({
-						expectedGeneration: summary.generation,
-						limit: PROJECT_INDEX_MAX_PAGE_SIZE,
-						projectId: summary.projectId,
-						...(cursor === undefined ? undefined : { cursor })
-					})
+				const paths = yield* projectMapPaths(summary).pipe(
+					Effect.provideService(ProjectIndex, projectIndexImplementation)
 				);
-				const paths = maps
-					.filter((item): item is ProjectIndexMap => item.kind === "map")
-					.map((map) => map.mapPath)
-					.sort((left, right) => left.localeCompare(right));
+				paths.sort((left, right) => left.localeCompare(right));
 				if (paths.length !== summary.mapCount) {
 					return yield* new WorkbenchProjectUnavailable({
 						retrySafe: false,
@@ -360,83 +274,6 @@ export const WorkbenchProjectLive = Layer.effect(
 				return paths.map((mapPath) => ({ label: savedMapLabel(mapPath), mapPath }));
 			}
 		);
-
-		const headerIndexFromProjectIndex = Effect.fn(
-			"Workbench.WorkbenchProject.headerIndexFromProjectIndex"
-		)(function* (
-			projectRoot: string,
-			summary: ProjectIndexSummary,
-			kind: WorkbenchProjectCandidateKind
-		) {
-			const factories = candidateFilters(kind).map(
-				(filter) =>
-					(cursor: ProjectIndexCursor | undefined): ProjectIndexQuery => ({
-						...filter,
-						expectedGeneration: summary.generation,
-						projectId: summary.projectId,
-						limit: PROJECT_INDEX_MAX_PAGE_SIZE,
-						...(cursor === undefined ? undefined : { cursor })
-					})
-			);
-			const pages = yield* Effect.forEach(factories, (makeRequest) =>
-				projectIndexItems(summary, makeRequest)
-			);
-			const headers = new Map<
-				string,
-				{
-					readonly classes: Set<string>;
-					readonly packageName: string;
-					readonly serializedNames: Set<string>;
-				}
-			>();
-			for (const page of pages) {
-				for (const item of page) {
-					if (item.kind !== "header") continue;
-					const current = headers.get(item.packagePath) ?? {
-						classes: new Set<string>(),
-						packageName: item.packageName,
-						serializedNames: new Set<string>()
-					};
-					for (const classPath of item.classes) current.classes.add(classPath);
-					for (const name of item.serializedNames) current.serializedNames.add(name);
-					headers.set(item.packagePath, current);
-				}
-			}
-			const assets = [...headers.entries()]
-				.sort(([left], [right]) => left.localeCompare(right))
-				.map(([packagePath, header]) => ({
-					depth: "header" as const,
-					fileBytes: 0,
-					header: {
-						exports: [...header.classes].sort().map((classPath) => ({
-							class_name: classPath.slice(classPath.lastIndexOf(".") + 1),
-							class_path: classPath,
-							object_path: header.packageName
-						})),
-						matched_names: [...header.serializedNames].sort(),
-						package: { name: header.packageName },
-						path: packagePath,
-						schema_version: 8 as const
-					}
-				}));
-			return {
-				assets,
-				failures: [],
-				summary: {
-					cacheHits: 0,
-					depth: "header",
-					diagnostics: [],
-					emittedAssets: assets.length,
-					failedAssets: 0,
-					partialAssets: 0,
-					projectRoot,
-					roots: [join(projectRoot, "Content")],
-					scannedAssets: summary.packageCount,
-					schema_version: 8,
-					skippedAssets: Math.max(0, summary.packageCount - assets.length)
-				}
-			} satisfies SavedAssetScan;
-		});
 
 		const refreshSummaryNow = Effect.fn("Workbench.WorkbenchProject.refreshSummary")(function* (
 			projectRoot: string,
@@ -490,17 +327,7 @@ export const WorkbenchProjectLive = Layer.effect(
 						})
 					)
 				),
-				Effect.mapError(
-					(error) =>
-						new WorkbenchProjectUnavailable({
-							cause: error,
-							retrySafe: false,
-							nextStep: "escalate",
-							code: "workbench_project_unavailable",
-							message: error.message,
-							recovery: error.recovery
-						})
-				)
+				Effect.mapError(indexFailure)
 			);
 			if (Option.isNone(summary)) {
 				return yield* new WorkbenchProjectUnavailable({
@@ -559,78 +386,44 @@ export const WorkbenchProjectLive = Layer.effect(
 			}
 		);
 
+		const indexStatus = (projectRoot: string) =>
+			getProjectIndexStatus({ projectRoot }).pipe(
+				Effect.provideService(ProjectIndex, projectIndexImplementation),
+				Effect.mapError(indexFailure)
+			);
+
+		const latestSummary = Effect.fn("Workbench.WorkbenchProject.latestSummary")(function* (
+			projectRoot: string
+		) {
+			const status = yield* indexStatus(projectRoot);
+			return status.status === "ready" ? status.summary : yield* refreshSummary(projectRoot);
+		});
+
 		const recoverInventory = Effect.fn("Workbench.WorkbenchProject.recoverInventory")(
-			function* (projectRoot: string, summary: ProjectIndexSummary) {
-				return yield* inventoryFromSummary(projectRoot, summary);
-			},
-			(effect, projectRoot) =>
-				effect.pipe(
+			(projectRoot: string, summary: ProjectIndexSummary) =>
+				inventoryFromSummary(projectRoot, summary).pipe(
 					Effect.catchTag("ProjectIndexStaleGeneration", () =>
-						getProjectIndexStatus({ projectRoot }).pipe(
-							Effect.provideService(ProjectIndex, projectIndexImplementation),
-							Effect.mapError(
-								(error) =>
-									new WorkbenchProjectUnavailable({
-										cause: error,
-										retrySafe: false,
-										nextStep: "escalate",
-										code: "workbench_project_unavailable",
-										message: error.message,
-										recovery: error.recovery
-									})
-							),
-							Effect.flatMap((status) =>
-								status.status === "ready"
-									? inventoryFromSummary(projectRoot, status.summary)
-									: refreshSummary(projectRoot).pipe(
-											Effect.flatMap((latest) =>
-												inventoryFromSummary(projectRoot, latest)
-											)
-										)
-							)
+						latestSummary(projectRoot).pipe(
+							Effect.flatMap((latest) => inventoryFromSummary(projectRoot, latest))
 						)
 					),
-					Effect.mapError((error) =>
-						error._tag === "WorkbenchProjectUnavailable"
-							? error
-							: new WorkbenchProjectUnavailable({
-									cause: error,
-									retrySafe: false,
-									nextStep: "escalate",
-									code: "workbench_project_unavailable",
-									message: error.message,
-									recovery: error.recovery
-								})
-					)
+					Effect.mapError(indexFailure)
 				)
 		);
 
 		const loadSummaryUncached = Effect.fn("Workbench.WorkbenchProject.loadSummaryUncached")(
 			function* (projectRoot: string) {
-				const status = yield* getProjectIndexStatus({ projectRoot }).pipe(
-					Effect.provideService(ProjectIndex, projectIndexImplementation),
-					Effect.mapError(
-						(error) =>
-							new WorkbenchProjectUnavailable({
-								cause: error,
-								retrySafe: false,
-								nextStep: "escalate",
-								code: "workbench_project_unavailable",
-								message: error.message,
-								recovery: error.recovery
-							})
-					)
-				);
+				const status = yield* indexStatus(projectRoot);
 				if (status.status === "absent") {
 					return yield* recoverInventory(projectRoot, yield* refreshSummary(projectRoot));
 				}
 
 				const committed = yield* recoverInventory(projectRoot, status.summary);
 				yield* SubscriptionRef.set(projectIndexProgress, {
-					completed: status.summary.packageCount,
+					completed: committed.project.packageCount,
 					phase: "ready",
 					stage: "project_index",
-					total: status.summary.packageCount
+					total: committed.project.packageCount
 				});
 				yield* refreshSummary(projectRoot).pipe(
 					Effect.flatMap((summary) => recoverInventory(projectRoot, summary)),
@@ -662,24 +455,72 @@ export const WorkbenchProjectLive = Layer.effect(
 			}
 		);
 
-		const inputAtlasFromProjectIndex = Effect.fn(
-			"Workbench.WorkbenchProject.inputAtlasFromProjectIndex"
-		)(function* (projectRoot: string) {
-			const summary = yield* currentInventory(projectRoot);
-			if (summary.indexSummary === undefined) {
+		const selectedProject = Effect.gen(function* () {
+			const root = yield* selectedRoot;
+			if (Option.isNone(root)) {
 				return yield* new WorkbenchProjectUnavailable({
 					retrySafe: false,
 					nextStep: "escalate",
 					code: "workbench_project_unavailable",
-					message: "Project Index summary is unavailable.",
-					recovery: "Refresh the Project Index, then retry Input Atlas."
+					message: "No Workbench project is selected.",
+					recovery: "Choose a project from the Workbench header, then retry."
 				});
 			}
-			const index = yield* headerIndexFromProjectIndex(
-				projectRoot,
-				summary.indexSummary,
-				"enhanced_input"
+			return { projectName: projectName(root.value), projectRoot: root.value };
+		}).pipe(Effect.withSpan("Workbench.WorkbenchProject.selectedProject"));
+
+		// Keep the root fixed across the read. A stale cursor discards every partial result
+		// and retries once against the committed generation of that same project.
+		const withCurrentIndex = Effect.fn("Workbench.WorkbenchProject.withCurrentIndex")(
+			function* <A>(
+				projectRoot: string,
+				read: (
+					summary: ProjectIndexSummary
+				) => Effect.Effect<A, ProjectIndexError, ProjectIndex>
+			) {
+				const current = yield* currentInventory(projectRoot);
+				return yield* read(current.indexSummary).pipe(
+					Effect.catchTag("ProjectIndexStaleGeneration", () =>
+						Effect.gen(function* () {
+							const summary = yield* latestSummary(projectRoot);
+							const latest = yield* recoverInventory(projectRoot, summary);
+							return yield* read(latest.indexSummary);
+						})
+					),
+					Effect.provideService(ProjectIndex, projectIndexImplementation),
+					Effect.mapError(indexFailure)
+				);
+			}
+		);
+
+		const candidatesFor = (projectRoot: string, kind: WorkbenchProjectCandidateKind) =>
+			withCurrentIndex(projectRoot, (summary) =>
+				projectCandidateScan(projectRoot, summary, kind).pipe(
+					Effect.map((index) => ({ ...index, generation: summary.generation }))
+				)
 			);
+
+		const candidates = Effect.fn("Workbench.WorkbenchProject.candidates")(
+			(kind: WorkbenchProjectCandidateKind) =>
+				selectedProject.pipe(
+					Effect.flatMap(({ projectRoot }) => candidatesFor(projectRoot, kind))
+				)
+		);
+
+		const candidateSummary = Effect.fn("Workbench.WorkbenchProject.candidateSummary")(
+			function* (kind: WorkbenchProjectCandidateKind) {
+				const { projectRoot } = yield* selectedProject;
+				const { generation, count } = yield* withCurrentIndex(projectRoot, (summary) =>
+					countCandidates(summary, kind)
+				);
+				return { projectRoot, generation, count };
+			}
+		);
+
+		const inputAtlasFromProjectIndex = Effect.fn(
+			"Workbench.WorkbenchProject.inputAtlasFromProjectIndex"
+		)(function* (projectRoot: string) {
+			const index = yield* candidatesFor(projectRoot, "enhanced_input");
 			const report = yield* scanEnhancedInputFromProjectIndex(index, { projectRoot }).pipe(
 				Effect.provideService(AssetReader, assetReader),
 				Effect.mapError(
@@ -854,33 +695,6 @@ export const WorkbenchProjectLive = Layer.effect(
 			);
 		});
 
-		const selected = Effect.fn("Workbench.WorkbenchProject.selected")(function* () {
-			const root = yield* selectedRoot;
-			if (Option.isNone(root))
-				return yield* new WorkbenchProjectUnavailable({
-					retrySafe: false,
-					nextStep: "escalate",
-					code: "workbench_project_unavailable",
-					message: "No Workbench project is selected.",
-					recovery: "Choose a project from the Workbench header, then retry."
-				});
-			return yield* currentInventory(root.value);
-		});
-
-		const selectedProject = Effect.gen(function* () {
-			const root = yield* selectedRoot;
-			if (Option.isNone(root)) {
-				return yield* new WorkbenchProjectUnavailable({
-					retrySafe: false,
-					nextStep: "escalate",
-					code: "workbench_project_unavailable",
-					message: "No Workbench project is selected.",
-					recovery: "Choose a project from the Workbench header, then retry."
-				});
-			}
-			return { projectName: projectName(root.value), projectRoot: root.value };
-		}).pipe(Effect.withSpan("Workbench.WorkbenchProject.selectedProject"));
-
 		const inputAtlas = Effect.gen(function* () {
 			const root = yield* selectedRoot;
 			if (Option.isNone(root)) {
@@ -896,126 +710,25 @@ export const WorkbenchProjectLive = Layer.effect(
 				};
 			}
 			return yield* Cache.get(inputAtlasLoads, root.value).pipe(
-				Effect.catchTag(
-					["WorkbenchProjectUnavailable", "ProjectIndexStaleGeneration"],
-					(error) =>
-						Effect.succeed({
-							error: {
-								code: "invalid_project" as const,
-								message: error.message,
-								recovery: error.recovery,
-								retrySafe: error.retrySafe,
-								nextStep: error.nextStep
-							},
-							status: "failed" as const
-						})
+				Effect.catchTag("WorkbenchProjectUnavailable", (error) =>
+					Effect.succeed({
+						error: {
+							code: "invalid_project" as const,
+							message: error.message,
+							recovery: error.recovery,
+							retrySafe: error.retrySafe,
+							nextStep: error.nextStep
+						},
+						status: "failed" as const
+					})
 				)
 			);
 		}).pipe(Effect.withSpan("Workbench.WorkbenchProject.inputAtlas"));
 
-		const withSelectedIndex = Effect.fn("Workbench.WorkbenchProject.withSelectedIndex")(
-			function* <A>(
-				read: (
-					projectRoot: string,
-					summary: ProjectIndexSummary
-				) => Effect.Effect<A, WorkbenchProjectUnavailable | ProjectIndexError>
-			) {
-				const summary = yield* selected();
-				if (summary.indexSummary === undefined) {
-					return yield* new WorkbenchProjectUnavailable({
-						retrySafe: false,
-						nextStep: "escalate",
-						code: "workbench_project_unavailable",
-						message: "Project Index summary is unavailable.",
-						recovery: "Refresh the Project Index, then retry the feature."
-					});
-				}
-				return yield* read(summary.project.projectRoot, summary.indexSummary).pipe(
-					Effect.catchTag("ProjectIndexStaleGeneration", () =>
-						Effect.gen(function* () {
-							const projectRoot = summary.project.projectRoot;
-							const status = yield* getProjectIndexStatus({ projectRoot }).pipe(
-								Effect.provideService(ProjectIndex, projectIndexImplementation),
-								Effect.mapError(
-									(error) =>
-										new WorkbenchProjectUnavailable({
-											cause: error,
-											retrySafe: false,
-											nextStep: "escalate",
-											code: "workbench_project_unavailable",
-											message: error.message,
-											recovery: error.recovery
-										})
-								)
-							);
-							const indexSummary =
-								status.status === "ready"
-									? status.summary
-									: yield* refreshSummary(projectRoot);
-							const latest = yield* recoverInventory(projectRoot, indexSummary);
-							if (latest.indexSummary === undefined) {
-								return yield* new WorkbenchProjectUnavailable({
-									retrySafe: false,
-									nextStep: "escalate",
-									code: "workbench_project_unavailable",
-									message: "Project Index summary is unavailable.",
-									recovery: "Refresh the Project Index, then retry the feature."
-								});
-							}
-							return yield* read(latest.project.projectRoot, latest.indexSummary);
-						})
-					),
-					Effect.mapError((error) =>
-						error._tag === "WorkbenchProjectUnavailable"
-							? error
-							: new WorkbenchProjectUnavailable({
-									cause: error,
-									retrySafe: false,
-									nextStep: "escalate",
-									code: "workbench_project_unavailable",
-									message: error.message,
-									recovery: error.recovery
-								})
-					)
-				);
-			}
-		);
-
-		const candidates = Effect.fn("Workbench.WorkbenchProject.candidates")(
-			(kind: WorkbenchProjectCandidateKind) =>
-				withSelectedIndex((root, summary) =>
-					headerIndexFromProjectIndex(root, summary, kind).pipe(
-						Effect.map((index) => ({ ...index, generation: summary.generation }))
-					)
-				)
-		);
-		const count = Effect.fn("Workbench.WorkbenchProject.count")(
-			(kind: WorkbenchProjectCandidateKind) =>
-				withSelectedIndex((_root, summary) =>
-					countProjectIndex({
-						projectId: summary.projectId,
-						expectedGeneration: summary.generation,
-						filters: candidateFilters(kind)
-					}).pipe(
-						Effect.provideService(ProjectIndex, projectIndexImplementation),
-						Effect.map((result) => result.count)
-					)
-				)
-		);
-
 		const savedProject = Effect.gen(function* () {
-			const root = yield* selectedRoot;
-			if (Option.isNone(root)) {
-				return yield* new WorkbenchProjectUnavailable({
-					retrySafe: false,
-					nextStep: "escalate",
-					code: "workbench_project_unavailable",
-					message: "No Workbench project is selected.",
-					recovery: "Choose a project from the Workbench header, then retry."
-				});
-			}
-			const summary = yield* currentInventory(root.value);
-			return { maps: summary.maps, projectRoot: summary.project.projectRoot };
+			const { projectRoot } = yield* selectedProject;
+			const { maps } = yield* currentInventory(projectRoot);
+			return { maps, projectRoot };
 		}).pipe(Effect.withSpan("Workbench.WorkbenchProject.savedProject"));
 
 		const savedTables = Effect.gen(function* () {
@@ -1027,7 +740,6 @@ export const WorkbenchProjectLive = Layer.effect(
 					code: "workbench_project_unavailable",
 					...refreshed.error
 				});
-			const summary = yield* selected();
 			const index = yield* candidates("saved_tables");
 			const paths = index.assets.map((entry) => entry.header.path);
 			const headers = yield* assetReader
@@ -1035,7 +747,7 @@ export const WorkbenchProjectLive = Layer.effect(
 					classes: [...SAVED_TABLE_SCAN_CLASSES],
 					depth: "header",
 					paths,
-					projectRoot: summary.project.projectRoot
+					projectRoot: index.summary.projectRoot
 				})
 				.pipe(
 					Effect.mapError(
@@ -1055,7 +767,7 @@ export const WorkbenchProjectLive = Layer.effect(
 		}).pipe(Effect.withSpan("Workbench.WorkbenchProject.savedTables"));
 
 		return WorkbenchProject.of({
-			count,
+			candidateSummary,
 			candidates,
 			choose,
 			sample,
@@ -1082,7 +794,7 @@ export type WorkbenchProjectTestApi = Omit<
 	| "recent"
 	| "selectedProject"
 	| "refresh"
-	| "count"
+	| "candidateSummary"
 	| "sample"
 > &
 	Partial<
@@ -1093,7 +805,7 @@ export type WorkbenchProjectTestApi = Omit<
 			| "progressChanges"
 			| "selectedProject"
 			| "refresh"
-			| "count"
+			| "candidateSummary"
 			| "sample"
 		>
 	> &
@@ -1127,7 +839,16 @@ export function makeWorkbenchProjectTestLayer(
 			...service,
 			sample: service.sample ?? Effect.sync(() => ({ status: "not_configured" })),
 			refresh: service.refresh ?? (() => service.current),
-			count: service.count ?? unindexed,
+			candidateSummary:
+				service.candidateSummary ??
+				((kind) =>
+					(service.candidates ?? unindexed)(kind).pipe(
+						Effect.map(({ generation, summary }) => ({
+							projectRoot: summary.projectRoot,
+							generation,
+							count: summary.emittedAssets
+						}))
+					)),
 			candidates: service.candidates ?? unindexed,
 			progressChanges: service.progressChanges ?? Stream.empty,
 			progress:

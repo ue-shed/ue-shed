@@ -7,8 +7,9 @@ import type {
 	AuthoringTableReview,
 	AuthoringTableSnapshot
 } from "@ue-shed/protocol";
-import { authoringValueCompatibility, workingTable, type DraftSession } from "./draft.js";
+import { foldTable, type CommandEnvelope, type DraftSession } from "./draft.js";
 import type { AuthoringSessionDocument } from "./session-service.js";
+import { authoringValueCompatibility, sameAuthoringValue, tableFields } from "./values.js";
 
 export {
 	AuthoringCommandGroupReview,
@@ -19,10 +20,6 @@ export {
 	AuthoringTableChange,
 	AuthoringTableReview
 } from "@ue-shed/protocol";
-
-function valuesEqual<Left, Right>(left: Left, right: Right): boolean {
-	return JSON.stringify(left) === JSON.stringify(right);
-}
 
 function isInvalidRowName(name: string): boolean {
 	return name.length === 0 || name.toLowerCase() === "none" || name.includes("\0");
@@ -64,7 +61,8 @@ function validationDiagnostics(snapshot: AuthoringTableSnapshot): AuthoringRevie
 			names.set(normalized, row.name);
 		}
 	}
-	if (!("schema" in snapshot.table) || snapshot.table.schema.status !== "available") {
+	const schema = tableFields(snapshot);
+	if (!schema) {
 		diagnostics.push({
 			code: "schema_validation_unavailable",
 			message: "The selected authority does not expose a complete editable field schema",
@@ -74,12 +72,11 @@ function validationDiagnostics(snapshot: AuthoringTableSnapshot): AuthoringRevie
 		});
 		return diagnostics;
 	}
+	const required = schema.fields.filter((field) => field.presence === "required");
 	for (const row of snapshot.table.rows) {
-		for (const descriptor of snapshot.table.schema.fields) {
-			if (
-				descriptor.presence === "required" &&
-				!row.fields.some((field) => field.name === descriptor.name)
-			) {
+		const present = new Set(row.fields.map((field) => field.name));
+		for (const descriptor of required) {
+			if (!present.has(descriptor.name)) {
 				diagnostics.push({
 					code: "missing_field",
 					fieldName: descriptor.name,
@@ -92,9 +89,7 @@ function validationDiagnostics(snapshot: AuthoringTableSnapshot): AuthoringRevie
 			}
 		}
 		for (const field of row.fields) {
-			const descriptor = snapshot.table.schema.fields.find(
-				(candidate) => candidate.name === field.name
-			);
+			const descriptor = schema.byName.get(field.name);
 			if (descriptor === undefined) {
 				diagnostics.push({
 					code: "field_schema_missing",
@@ -133,6 +128,7 @@ export function diffAuthoringTable(
 	working: AuthoringTableSnapshot
 ): readonly AuthoringTableChange[] {
 	const changes: AuthoringTableChange[] = [];
+	if (base.table.rows === working.table.rows) return changes;
 	const baseById = new Map(base.table.rows.map((row) => [row.id, row]));
 	const workingById = new Map(working.table.rows.map((row) => [row.id, row]));
 	for (const row of base.table.rows) {
@@ -152,10 +148,12 @@ export function diffAuthoringTable(
 				rowId: row.id
 			});
 		}
+		// The fold shares unchanged field lists, including when a row was only renamed.
+		if (previous.fields === row.fields) continue;
 		const previousFields = new Map(previous.fields.map((field) => [field.name, field]));
 		for (const field of row.fields) {
 			const previousField = previousFields.get(field.name);
-			if (previousField && !valuesEqual(previousField.value, field.value)) {
+			if (previousField && !sameAuthoringValue(previousField.value, field.value)) {
 				changes.push({
 					fieldName: field.name,
 					kind: "cell_changed",
@@ -167,39 +165,53 @@ export function diffAuthoringTable(
 			}
 		}
 	}
-	const oldOrder = base.table.rows.map((row) => row.id);
-	const newOrder = working.table.rows.map((row) => row.id);
-	if (!valuesEqual(oldOrder, newOrder)) {
-		changes.push({ kind: "rows_reordered", newOrder, oldOrder });
+	if (
+		base.table.rows.length !== working.table.rows.length ||
+		base.table.rows.some((row, index) => row.id !== working.table.rows[index]?.id)
+	) {
+		changes.push({
+			kind: "rows_reordered",
+			newOrder: working.table.rows.map((row) => row.id),
+			oldOrder: base.table.rows.map((row) => row.id)
+		});
 	}
 	return changes;
 }
 
-function commandGroups(session: DraftSession): readonly AuthoringCommandGroupReview[] {
-	const groups = new Map<string, { commands: typeof session.commands; start: number }>();
+/** Review shows the full gesture history, but only active commands contribute to each table. */
+function reviewCommands(session: DraftSession) {
+	const groups = new Map<string, { commands: CommandEnvelope[]; start: number }>();
+	const activeByTable = new Map<string, CommandEnvelope[]>();
 	for (const [index, command] of session.commands.entries()) {
 		const existing = groups.get(command.groupId);
-		groups.set(command.groupId, {
-			commands: existing === undefined ? [command] : [...existing.commands, command],
-			start: existing?.start ?? index
-		});
+		if (existing) existing.commands.push(command);
+		else groups.set(command.groupId, { commands: [command], start: index });
+		if (index >= session.undoPointer) continue;
+		const active = activeByTable.get(command.tableObjectPath);
+		if (active) active.push(command);
+		else activeByTable.set(command.tableObjectPath, [command]);
 	}
-	return [...groups.entries()].map(([groupId, group]) => {
-		const first = group.commands[0];
-		if (first === undefined) throw new Error(`Command group ${groupId} is empty`);
-		return {
-			active: group.start < session.undoPointer,
-			...(first.author === undefined ? undefined : { author: first.author }),
-			authoredAt: first.authoredAt,
-			commands: group.commands.map((command) => ({
-				body: command.body,
-				id: command.id,
-				tableObjectPath: command.tableObjectPath
-			})),
-			groupId,
-			tableObjectPaths: [...new Set(group.commands.map((command) => command.tableObjectPath))]
-		};
-	});
+	const commandGroups = [...groups.entries()].map(
+		([groupId, group]): AuthoringCommandGroupReview => {
+			const first = group.commands[0];
+			if (first === undefined) throw new Error(`Command group ${groupId} is empty`);
+			return {
+				active: group.start < session.undoPointer,
+				...(first.author === undefined ? undefined : { author: first.author }),
+				authoredAt: first.authoredAt,
+				commands: group.commands.map((command) => ({
+					body: command.body,
+					id: command.id,
+					tableObjectPath: command.tableObjectPath
+				})),
+				groupId,
+				tableObjectPaths: [
+					...new Set(group.commands.map((command) => command.tableObjectPath))
+				]
+			};
+		}
+	);
+	return { activeByTable, commandGroups };
 }
 
 export function sessionPipeline(document: AuthoringSessionDocument): AuthoringSessionPipeline {
@@ -225,9 +237,11 @@ export function sessionPipeline(document: AuthoringSessionDocument): AuthoringSe
 }
 
 export function reviewAuthoringSession(document: AuthoringSessionDocument): AuthoringSessionReview {
+	const { activeByTable, commandGroups } = reviewCommands(document.draft);
 	const tables = Object.entries(document.draft.base)
 		.map(([objectPath, base]): AuthoringTableReview => {
-			const working = workingTable(document.draft, objectPath);
+			const commands = activeByTable.get(base.table.objectPath);
+			const working = commands ? foldTable(base, commands) : base;
 			const changes = diffAuthoringTable(base, working);
 			const diagnostics = validationDiagnostics(working);
 			const dirtyCells = changes
@@ -266,7 +280,7 @@ export function reviewAuthoringSession(document: AuthoringSessionDocument): Auth
 		activeCommandCount: document.draft.undoPointer,
 		canRedo: document.draft.undoPointer < document.draft.commands.length,
 		canUndo: document.draft.undoPointer > 0,
-		commandGroups: commandGroups(document.draft),
+		commandGroups,
 		createdAt: document.createdAt,
 		lifecycle: document.lifecycle,
 		pipeline: sessionPipeline(document),

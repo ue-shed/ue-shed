@@ -1,0 +1,47 @@
+{
+	"contract": { "name": "uasset-io", "version": { "major": 1, "minor": 28 } },
+	"kind": "result",
+	"requestId": "extract-assets-001",
+	"sequence": 3,
+	"result": {
+		"kind": "extract_assets",
+		"event": {
+			"event": "asset_package",
+			"fileBytes": 68932,
+			"inspection": {
+				"assets": [
+					{
+						"kind": "UObject",
+						"object_path": "T_Example",
+						"class_path": "/Script/Engine.Texture2D",
+						"properties": [
+							{
+								"name": "CompressionSettings",
+								"type": "ByteProperty",
+								"value_kind": "enum",
+								"value": "TC_Grayscale"
+							}
+						]
+					}
+				],
+				"decode_errors": [],
+				"package": {
+					"name": "/Game/T_Example",
+					"package_flags": 0,
+					"summary_size": 324,
+					"total_header_size": 18798,
+					"version": {
+						"legacy_file": -7,
+						"legacy_ue3": 864,
+						"ue4": 522,
+						"ue5": 0,
+						"licensee": 0
+					}
+				},
+				"path": "C:/Projects/Example/Content/T_Example.uasset",
+				"schema_version": 8,
+				"status": "ok"
+			}
+		}
+	}
+}

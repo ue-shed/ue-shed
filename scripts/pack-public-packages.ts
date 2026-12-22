@@ -75,6 +75,7 @@ export const PUBLIC_PACKAGES: readonly PublicPackage[] = [
 	{ name: ENGINE_WINDOWS_PACKAGE_NAME, directory: "packages/engine-win32-x64" },
 	{ name: "@ue-shed/cameras", directory: "packages/cameras" },
 	{ name: "@ue-shed/world", directory: "packages/world" },
+	{ name: "@ue-shed/scene", directory: "packages/scene" },
 	{ name: "@ue-shed/observatory", directory: "packages/observatory" },
 	{ name: WASM_PACKAGE_NAME, directory: "packages/uasset-inspection-wasm" },
 	{ name: "@ue-shed/uasset-win32-x64", directory: "packages/uasset-win32-x64" },
@@ -100,7 +101,7 @@ export const PUBLIC_VERSION = versionManifest.version;
 const localProtocolPattern = /(?:workspace|catalog|file|link|portal):/;
 const canonicalRepository = "git+https://github.com/ue-shed/ue-shed.git";
 const effectPeerRange = "^4.0.0";
-const exactUnrealRcVersion = "0.5.3";
+const exactUnrealRcVersion = "0.6.0";
 const exactTrashVersion = "10.1.1";
 const WINDOWS_GNU_TARGET = "x86_64-pc-windows-gnu";
 
@@ -509,6 +510,7 @@ function validateExactPackageGraph(manifests: readonly PackedPackage[]) {
 	}
 	requirePeerDependency(byName.get("@ue-shed/blueprints"), "effect", effectPeerRange, failures);
 	requirePeerDependency(byName.get("@ue-shed/world"), "effect", effectPeerRange, failures);
+	requirePeerDependency(byName.get("@ue-shed/scene"), "effect", effectPeerRange, failures);
 	requirePeerDependency(protocol, "effect", effectPeerRange, failures);
 	requirePeerDependency(observability, "effect", effectPeerRange, failures);
 	requirePeerDependency(observability, "@effect/opentelemetry", effectPeerRange, failures);
@@ -553,7 +555,7 @@ function validateExactPackageGraph(manifests: readonly PackedPackage[]) {
 	requireExactInternalDependency(mapHistory, "@ue-shed/protocol", byName, failures);
 	requireExactInternalDependency(mapHistory, "@ue-shed/unreal-assets", byName, failures);
 	requirePeerDependency(mapHistory, "effect", effectPeerRange, failures);
-	requireExactDependency(mapHistory, "p4client-ts", "0.15.0", failures);
+	requireExactDependency(mapHistory, "p4client-ts", "0.16.0", failures);
 	requireExactInternalDependency(configExplorer, ENGINE_PACKAGE_NAME, byName, failures);
 	requirePeerDependency(configExplorer, "effect", effectPeerRange, failures);
 	requireExactInternalDependency(localization, CONFIG_EXPLORER_PACKAGE_NAME, byName, failures);
@@ -673,6 +675,16 @@ async function packAndValidate(
 	) {
 		failures.push(`${ENGINE_WINDOWS_PACKAGE_NAME} must contain its Job Object supervisor`);
 	}
+	if (workspacePackage.name === "@ue-shed/uasset-win32-x64") {
+		if (!files.includes("package/bin/uasset.exe")) {
+			failures.push("@ue-shed/uasset-win32-x64 must contain package/bin/uasset.exe");
+		}
+		if (!files.includes("package/bin/game-text-engine.exe")) {
+			failures.push(
+				"@ue-shed/uasset-win32-x64 must contain package/bin/game-text-engine.exe"
+			);
+		}
+	}
 	if (failures.length > 0) {
 		throw new Error(
 			`${workspacePackage.name} pack validation failed:\n- ${failures.join("\n- ")}`
@@ -706,18 +718,33 @@ export async function packPublicPackages({
 	await assertPublicPackageSet();
 	if (build) {
 		const windowsTarget = process.platform === "win32" ? undefined : WINDOWS_GNU_TARGET;
-		const nativeBuildArgs = [
+		const commonNativeBuildArgs = [
 			"build",
 			"--locked",
 			...(nativeProfile === "release" ? ["--release"] : []),
-			...(windowsTarget === undefined ? [] : ["--target", windowsTarget]),
-			"-p",
-			"uasset-io",
-			"-p",
-			"engine-process-supervisor"
+			...(windowsTarget === undefined ? [] : ["--target", windowsTarget])
 		];
-		withSpan("build native executables", { "cargo.profile": nativeProfile }, () =>
-			run("cargo", nativeBuildArgs)
+		// Build `uasset-io` separately from `game-text-index` so Cargo feature unification does
+		// not enable `game-text-index`'s default `engine` feature inside `uasset.exe`.
+		withSpan("build uasset executable", { "cargo.profile": nativeProfile }, () =>
+			run("cargo", [...commonNativeBuildArgs, "-p", "uasset-io", "--bin", "uasset"])
+		);
+		withSpan(
+			"build engine and supervisor executables",
+			{ "cargo.profile": nativeProfile },
+			() =>
+				run("cargo", [
+					...commonNativeBuildArgs,
+					"-p",
+					"game-text-index",
+					"--bin",
+					"game-text-engine",
+					"-p",
+					"engine-process-supervisor",
+					// A `--bin` filter applies to every selected package, so name this one too.
+					"--bin",
+					"ue-shed-process-supervisor"
+				])
 		);
 		const cargoTargetDirectory = process.env.CARGO_TARGET_DIR
 			? resolve(repositoryRoot, process.env.CARGO_TARGET_DIR)

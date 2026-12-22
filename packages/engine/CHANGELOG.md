@@ -1,5 +1,58 @@
 # @ue-shed/engine
 
+## 0.37.0
+
+### Patch Changes
+
+- Updated dependencies [0f044a3]
+    - @ue-shed/protocol@0.37.0
+    - @ue-shed/unreal-connection@0.37.0
+
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [f6f46c8]
+    - @ue-shed/protocol@0.36.0
+    - @ue-shed/unreal-connection@0.36.0
+
+## 0.35.3
+
+### Patch Changes
+
+- fb7b076: Add `UEShedScene.UEShedSceneLibrary` to `@ue-shed/engine`'s Remote Control launch allowlist and accept read-side `resolutionQuality: 0` in `SceneScalabilityLevels` (`SceneDescribedResponse`) when stock Unreal editors report auto/default resolution quality.
+- Updated dependencies [fb7b076]
+    - @ue-shed/protocol@0.35.3
+    - @ue-shed/unreal-connection@0.35.3
+
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.2
+    - @ue-shed/unreal-connection@0.35.2
+
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.1
+    - @ue-shed/unreal-connection@0.35.1
+
+## 0.35.0
+
+### Minor Changes
+
+- bc28f99: Editor readiness can watch the editor log and process: `waitUntilReady` reports boot phases (`booting_engine`, `compiling_shaders`, `loading_map`, `waiting_remote_control`) through `onProgress`, names the last phase when the deadline passes, and fails with `process_exited` as soon as the editor exits. Launch options gain `worldPartitionRegions: "none"`, which opens a partitioned map without restoring its last loaded regions. Camera review selection reports an unloaded World Partition subject as `subject_unloaded` (selection contract minor 2) with its descriptor (GUID, container, editor bounds, data layers, unloaded reason) and recovery guidance, distinct from a missing subject; authoring resume keeps the session instead of marking it stale. Authored visibility now leaves out Nanite meshes, and offscreen captures no longer draw on-screen debug messages or stats.
+
+### Patch Changes
+
+- Updated dependencies [bc28f99]
+- Updated dependencies [ad5deaa]
+- Updated dependencies [bc28f99]
+    - @ue-shed/protocol@0.35.0
+    - @ue-shed/unreal-connection@0.35.0
+
 ## 0.34.1
 
 ### Patch Changes

@@ -484,6 +484,12 @@ pub(super) struct MergedNode {
     id: u32,
 }
 
+impl MergedNode {
+    pub(super) fn segment_and_id(self) -> (Segment, usize) {
+        (self.segment, self.id as usize)
+    }
+}
+
 /// One committed generation read as a dependency graph.
 pub(super) struct MergedGraph<'a> {
     pub(super) committed: &'a Committed,
@@ -574,6 +580,31 @@ impl DependencyGraph for MergedGraph<'_> {
             ids.sort_unstable();
             let sorted = ids.iter().map(|(id, _)| *id).collect::<Vec<_>>();
             let headers = self.committed.rows(segment)?.headers(&sorted)?;
+            for ((_, position), header) in ids.into_iter().zip(headers) {
+                evidence[position] = header;
+            }
+        }
+        Ok(evidence)
+    }
+
+    fn dependency_headers(
+        &self,
+        nodes: &[MergedNode],
+    ) -> Result<Vec<Option<HeaderEvidence>>, CatalogError> {
+        let mut evidence = vec![None; nodes.len()];
+        for segment in [Segment::Base, Segment::Delta] {
+            let mut ids = nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| node.segment == segment)
+                .map(|(position, node)| (node.id as usize, position))
+                .collect::<Vec<_>>();
+            if ids.is_empty() {
+                continue;
+            }
+            ids.sort_unstable();
+            let sorted = ids.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+            let headers = self.committed.rows(segment)?.dependency_headers(&sorted)?;
             for ((_, position), header) in ids.into_iter().zip(headers) {
                 evidence[position] = header;
             }

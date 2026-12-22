@@ -219,7 +219,7 @@ pub fn code_wrappers(request: &CodeTextRequest) -> (Vec<WrapperMacro>, String) {
         .iter()
         .map(|wrapper| format!("{wrapper:?}"))
         .collect::<Vec<_>>();
-    names.sort();
+    names.sort_unstable();
     let key = format!("{:016x}", fnv(&names.join("\n")));
     (wrappers, key)
 }

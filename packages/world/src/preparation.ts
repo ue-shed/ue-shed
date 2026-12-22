@@ -3,6 +3,7 @@ import {
 	Array,
 	type Brand,
 	Cause,
+	Clock,
 	Context,
 	Deferred,
 	Duration,
@@ -10,28 +11,35 @@ import {
 	Exit,
 	Layer,
 	Metric,
+	Option,
 	PubSub,
 	Schedule,
 	Schema,
 	Scope,
 	Semaphore,
-	Stream
+	Stream,
+	SynchronizedRef
 } from "effect";
 import {
+	type CompanionCapabilityManifest,
 	decodeCompanionCapabilityManifest,
 	ErrorCauseFields,
 	ErrorGuidanceFields
 } from "@ue-shed/protocol";
 import { RemoteControlClient, type RemoteControlClientApi } from "@ue-shed/unreal-connection";
 import {
+	WorldDescribedResponse,
 	WorldLeaseId,
 	WorldRequest,
 	WorldRequirements,
+	WorldRequirements11,
 	WorldResponse,
 	WorldSnapshot,
 	worldPreparationContract,
+	worldPreparationContract11,
+	type WorldExecutionMode,
 	type WorldIdentity,
-	type WorldTarget
+	type WorldTarget11
 } from "./schema.js";
 
 const WorldPreparationErrorCode = Schema.Literals([
@@ -212,6 +220,22 @@ const operations = Metric.frequency("ue_shed_world_preparation_operations", {
 const outcomes = Metric.frequency("ue_shed_world_preparation_outcomes", {
 	description: "Native world preparation response states"
 });
+export interface WorldAcquireOptions {
+	readonly leaseId?: WorldLeaseId;
+	readonly leaseMs?: number;
+	readonly execution?: WorldExecutionMode;
+	readonly pollInterval?: Duration.Input;
+	/** Longest time async loading may stay in progress before failing as blocked (10 minutes). */
+	readonly loadTimeout?: Duration.Input;
+	readonly onProgress?: (snapshot: WorldSnapshot) => Effect.Effect<void>;
+}
+export interface WorldReplaceOptions {
+	readonly execution?: WorldExecutionMode;
+	readonly pollInterval?: Duration.Input;
+	/** Longest time async loading may stay in progress; defaults to the lease's `loadTimeout`. */
+	readonly loadTimeout?: Duration.Input;
+	readonly onProgress?: (snapshot: WorldSnapshot) => Effect.Effect<void>;
+}
 export interface WorldLease {
 	readonly id: WorldLeaseId;
 	readonly progress: Stream.Stream<WorldSnapshot>;
@@ -219,7 +243,8 @@ export interface WorldLease {
 	/** Poll once, renew ownership, and fail with evidence if preparation is blocked. */
 	readonly checkReady: Effect.Effect<WorldSnapshot, WorldPreparationError>;
 	readonly replace: (
-		targets: ReadonlyArray<WorldTarget>
+		targets: ReadonlyArray<WorldTarget11>,
+		options?: WorldReplaceOptions
 	) => Effect.Effect<WorldSnapshot, WorldPreparationError>;
 	/** Interrupt work promptly if lease renewal fails. */
 	readonly guard: <A, E, R>(
@@ -228,15 +253,13 @@ export interface WorldLease {
 }
 export interface WorldPreparationApi {
 	readonly describe: Effect.Effect<WorldIdentity, WorldPreparationError>;
+	readonly describeDetailed: Effect.Effect<WorldDescribedResponse, WorldPreparationError>;
 	readonly plan: (
-		requirements: WorldRequirements
+		requirements: WorldRequirements | WorldRequirements11
 	) => Effect.Effect<WorldSnapshot, WorldPreparationError>;
 	readonly acquire: (
-		requirements: WorldRequirements,
-		options?: {
-			readonly leaseId?: WorldLeaseId;
-			readonly leaseMs?: number;
-		}
+		requirements: WorldRequirements | WorldRequirements11,
+		options?: WorldAcquireOptions
 	) => Effect.Effect<WorldLease, WorldPreparationError, Scope.Scope>;
 	/** Validated wire operations for non-scoped clients and recovery tools. Poll renews a lease. */
 	readonly execute: (
@@ -267,20 +290,68 @@ export const worldPreparationTestLayer = (
 	api: WorldPreparationApi
 ): Layer.Layer<WorldPreparation> => Layer.succeed(WorldPreparation, WorldPreparation.of(api));
 
+function needsWorldPreparation11(
+	requirements: WorldRequirements | WorldRequirements11,
+	execution?: WorldExecutionMode
+): boolean {
+	if (execution !== undefined || requirements.maximumActors > 100000) return true;
+	if (requirements.targets.some((target) => target.kind === "world_bounds")) return true;
+	const extended: WorldRequirements11 = requirements;
+	return (
+		extended.loaderMode !== undefined ||
+		extended.includeNestedContainers !== undefined ||
+		extended.detail !== undefined ||
+		extended.persistence !== undefined
+	);
+}
+
+interface NegotiatedManifest {
+	readonly manifest: CompanionCapabilityManifest;
+	/** Whether the manifest came from an earlier negotiation rather than this request. */
+	readonly cached: boolean;
+}
+
+/** The world preparation object path the manifest offers for this request, or why it cannot. */
+function worldPreparationObjectPath(
+	manifest: CompanionCapabilityManifest,
+	request: WorldRequest
+): Effect.Effect<string, WorldPreparationError> {
+	if (
+		!manifest.capabilities.includes("world.preparation.v1") ||
+		!manifest.worldPreparationObjectPath
+	)
+		return Effect.fail(
+			failure(
+				"capability_unavailable",
+				request.action,
+				"Enable a matching UEShedWorld plugin in the connected editor."
+			)
+		);
+	if (
+		request.contract.version.minor === 1 &&
+		!manifest.capabilities.includes("world.preparation.spatial.v1")
+	)
+		return Effect.fail(
+			failure(
+				"capability_unavailable",
+				request.action,
+				"Enable a matching UEShedWorld plugin with world.preparation.spatial.v1 in the connected editor."
+			)
+		);
+	return Effect.succeed(manifest.worldPreparationObjectPath);
+}
+
 export function makeWorldPreparation(
 	client: RemoteControlClientApi,
 	endpoint: string,
 	options: WorldPreparationOptions = {}
 ): WorldPreparationApi {
 	const requestTimeout = options.requestTimeout ?? "30 seconds";
-	const execute = Effect.fn("WorldPreparation.execute")(function* (input: WorldRequest) {
-		const request = yield* decode(WorldRequest, input, input.action);
-		yield* Metric.update(operations, request.action);
-		yield* Effect.annotateCurrentSpan({
-			"world.action": request.action,
-			"unreal.endpoint": endpoint
-		});
-		const manifest = yield* client
+	// One negotiation serves every request until a call fails or a capability looks missing:
+	// either can mean the editor restarted with a different plugin.
+	const manifestCache = SynchronizedRef.makeUnsafe(Option.none<CompanionCapabilityManifest>());
+	const fetchManifest = (action: string) =>
+		client
 			.request({
 				endpoint,
 				objectPath: "/Script/UEShedCore.Default__UEShedCoreLibrary",
@@ -294,32 +365,73 @@ export function makeWorldPreparation(
 				Effect.mapError((cause) =>
 					failure(
 						"connection_failed",
-						request.action,
+						action,
 						"The editor's world preparation capability could not be negotiated.",
 						undefined,
 						cause
 					)
 				)
 			);
-		if (
-			!manifest.capabilities.includes("world.preparation.v1") ||
-			!manifest.worldPreparationObjectPath
-		)
-			return yield* failure(
-				"capability_unavailable",
-				request.action,
-				"Enable a matching UEShedWorld plugin in the connected editor."
-			);
+	const negotiate = (action: string) =>
+		SynchronizedRef.modifyEffect(
+			manifestCache,
+			(
+				current
+			): Effect.Effect<
+				readonly [NegotiatedManifest, Option.Option<CompanionCapabilityManifest>],
+				WorldPreparationError
+			> =>
+				Option.isSome(current)
+					? Effect.succeed([{ manifest: current.value, cached: true }, current])
+					: fetchManifest(action).pipe(
+							Effect.map((manifest) => [
+								{ manifest, cached: false },
+								Option.some(manifest)
+							])
+						)
+		);
+	const invalidateManifest = SynchronizedRef.set(
+		manifestCache,
+		Option.none<CompanionCapabilityManifest>()
+	);
+	const renegotiatedObjectPath = Effect.fn("WorldPreparation.renegotiate")(function* (
+		request: WorldRequest
+	) {
+		yield* invalidateManifest;
+		const fresh = yield* negotiate(request.action);
+		return yield* worldPreparationObjectPath(fresh.manifest, request);
+	});
+	// A cached manifest that lacks a capability is renegotiated once before the request fails.
+	const resolveObjectPath = Effect.fn("WorldPreparation.negotiate")(function* (
+		request: WorldRequest
+	) {
+		const { manifest, cached } = yield* negotiate(request.action);
+		const offered = worldPreparationObjectPath(manifest, request);
+		return yield* cached
+			? offered.pipe(
+					Effect.catchTag("WorldPreparationError", () => renegotiatedObjectPath(request))
+				)
+			: offered;
+	});
+	const execute = Effect.fn("WorldPreparation.execute")(function* (input: WorldRequest) {
+		const request = yield* decode(WorldRequest, input, input.action);
+		yield* Metric.update(operations, request.action);
+		yield* Effect.annotateCurrentSpan({
+			"world.action": request.action,
+			"unreal.endpoint": endpoint
+		});
+		const objectPath = yield* resolveObjectPath(request);
 		const response = yield* client
 			.request({
 				endpoint,
-				objectPath: manifest.worldPreparationObjectPath,
+				objectPath,
 				functionName: "ExecuteWorldPreparation",
 				parameters: { RequestJson: JSON.stringify(request) },
 				operation: `world.${request.action}`,
 				timeout: requestTimeout
 			})
 			.pipe(
+				Effect.tapError(() => invalidateManifest),
 				Effect.mapError((cause) =>
 					failure(
 						"connection_failed",
@@ -365,12 +477,33 @@ export function makeWorldPreparation(
 			);
 		return result.world;
 	}).pipe(Effect.withSpan("WorldPreparation.describe"));
-	const plan = Effect.fn("WorldPreparation.plan")(function* (requirements: WorldRequirements) {
-		const result = yield* snapshot({
-			contract: worldPreparationContract,
-			action: "plan",
-			requirements
+	const describeDetailed = Effect.gen(function* () {
+		const result = yield* execute({
+			contract: worldPreparationContract11,
+			action: "describe"
 		});
+		if (result.status !== "described")
+			return yield* failure(
+				"invalid_contract",
+				"describe",
+				"Expected editor world description."
+			);
+		return result;
+	}).pipe(Effect.withSpan("WorldPreparation.describeDetailed"));
+	const plan = Effect.fn("WorldPreparation.plan")(function* (
+		requirements: WorldRequirements | WorldRequirements11
+	) {
+		const use11 = needsWorldPreparation11(requirements);
+		const request = yield* decode(
+			WorldRequest,
+			{
+				contract: use11 ? worldPreparationContract11 : worldPreparationContract,
+				action: "plan",
+				requirements
+			},
+			"plan"
+		);
+		const result = yield* snapshot(request);
 		if (
 			result.status !== "planned" ||
 			result.leaseId !== "plan" ||
@@ -386,25 +519,46 @@ export function makeWorldPreparation(
 		return result;
 	});
 	const acquire = Effect.fn("WorldPreparation.acquire")(function* (
-		input: WorldRequirements,
-		options: { readonly leaseId?: WorldLeaseId; readonly leaseMs?: number } = {}
+		input: WorldRequirements | WorldRequirements11,
+		options: WorldAcquireOptions = {}
 	) {
-		const requirements = yield* decode(WorldRequirements, input, "acquire");
+		const use11 = needsWorldPreparation11(input, options.execution);
+		const requirements = use11
+			? yield* decode(WorldRequirements11, input, "acquire")
+			: yield* decode(WorldRequirements, input, "acquire");
+		const contract = use11 ? worldPreparationContract11 : worldPreparationContract;
 		const id = options.leaseId ?? WorldLeaseId.make(randomUUID());
 		const leaseMs = options.leaseMs ?? 120000;
+		const pollInterval = options.pollInterval ?? "250 millis";
+		const loadTimeout = options.loadTimeout ?? "10 minutes";
 		const begin = yield* decode(
 			WorldRequest,
 			{
-				contract: worldPreparationContract,
+				contract,
 				action: "acquire",
 				leaseId: id,
 				leaseMs,
-				requirements
+				requirements,
+				...(options.execution === undefined ? undefined : { execution: options.execution })
 			},
 			"acquire"
 		);
+		const ownedRequest = (action: "poll" | "release"): WorldRequest =>
+			use11
+				? {
+						contract: worldPreparationContract11,
+						leaseId: id,
+						worldId: requirements.world.worldId,
+						action
+					}
+				: {
+						contract: worldPreparationContract,
+						leaseId: id,
+						worldId: requirements.world.worldId,
+						action
+					};
 		const identity = {
-			contract: worldPreparationContract,
+			contract,
 			leaseId: id,
 			worldId: requirements.world.worldId
 		};
@@ -419,7 +573,7 @@ export function makeWorldPreparation(
 		yield* Effect.addFinalizer((exit) => {
 			closed = true;
 			if (!ownsOrUncertain) return Effect.void;
-			return snapshot({ ...identity, action: "release" }).pipe(
+			return snapshot(ownedRequest("release")).pipe(
 				Effect.flatMap((result) =>
 					result.status === "released" &&
 					result.leaseId === id &&
@@ -475,7 +629,31 @@ export function makeWorldPreparation(
 				);
 			return PubSub.publish(events, result).pipe(Effect.as(result));
 		};
-		const opened = yield* snapshot(begin).pipe(
+		const awaitSettled = Effect.fn("WorldPreparation.awaitSettled")(function* (
+			initial: WorldSnapshot,
+			expectedRevision: number,
+			interval: Duration.Input,
+			timeout: Duration.Input,
+			onProgress?: (value: WorldSnapshot) => Effect.Effect<void>
+		) {
+			const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(timeout);
+			let current = initial;
+			while (current.status === "loading") {
+				if (onProgress) yield* onProgress(current);
+				if ((yield* Clock.currentTimeMillis) >= deadline)
+					return yield* failure(
+						"preparation_blocked",
+						"prepare",
+						`World loading did not settle within ${Duration.format(Duration.fromInputUnsafe(timeout))}.`,
+						current
+					);
+				yield* Effect.sleep(interval);
+				const polled = yield* snapshot(ownedRequest("poll"));
+				current = yield* check(polled, expectedRevision);
+			}
+			return current;
+		});
+		const openedRaw = yield* snapshot(begin).pipe(
 			Effect.catchIf(
 				(error) => error.code === "connection_failed",
 				() => snapshot(begin)
@@ -485,8 +663,15 @@ export function makeWorldPreparation(
 					if (error.code !== "connection_failed" && error.code !== "invalid_contract")
 						ownsOrUncertain = false;
 				})
-			),
-			Effect.flatMap((result) => check(result, 0))
+			)
+		);
+		const openedChecked = yield* check(openedRaw, 0);
+		const opened = yield* awaitSettled(
+			openedChecked,
+			0,
+			pollInterval,
+			loadTimeout,
+			options.onProgress
 		);
 		const ready = (result: WorldSnapshot) =>
 			result.status === "ready"
@@ -503,7 +688,7 @@ export function makeWorldPreparation(
 		const inspect = Effect.gen(function* () {
 			if (closed)
 				return yield* failure("lease_released", "inspect", "The lease scope has ended.");
-			return yield* snapshot({ ...identity, action: "poll" }).pipe(
+			return yield* snapshot(ownedRequest("poll")).pipe(
 				Effect.flatMap((value) => check(value, revision))
 			);
 		}).pipe(mutex.withPermits(1), Effect.withSpan("WorldLease.inspect"));
@@ -512,25 +697,41 @@ export function makeWorldPreparation(
 			return yield* ready(value);
 		}).pipe(Effect.withSpan("WorldLease.checkReady"));
 		const replace = Effect.fn("WorldLease.replace")(function* (
-			targets: ReadonlyArray<WorldTarget>
+			targets: ReadonlyArray<WorldTarget11>,
+			replaceOptions: WorldReplaceOptions = {}
 		) {
 			if (closed)
 				return yield* failure("lease_released", "replace", "The lease scope has ended.");
 			const next = revision + 1;
-			const request: WorldRequest = {
-				...identity,
-				action: "replace",
-				revision: next,
-				targets
-			};
-			const result = yield* snapshot(request).pipe(
+			const request = yield* decode(
+				WorldRequest,
+				{
+					...identity,
+					action: "replace",
+					revision: next,
+					targets,
+					...(replaceOptions.execution === undefined
+						? undefined
+						: { execution: replaceOptions.execution })
+				},
+				"replace"
+			);
+			const replacedRaw = yield* snapshot(request).pipe(
 				Effect.catchIf(
 					(error) => error.code === "connection_failed",
 					() => snapshot(request)
-				),
-				Effect.flatMap((value) => check(value, next))
+				)
 			);
+			const replacedChecked = yield* check(replacedRaw, next);
+			// The editor accepted the new revision; later polls must expect it even if loading stalls.
 			revision = next;
+			const result = yield* awaitSettled(
+				replacedChecked,
+				next,
+				replaceOptions.pollInterval ?? pollInterval,
+				replaceOptions.loadTimeout ?? loadTimeout,
+				replaceOptions.onProgress
+			);
 			return yield* ready(result);
 		}, mutex.withPermits(1));
 		const guard = <A, E, R>(work: Effect.Effect<A, E, R>) =>
@@ -549,21 +750,21 @@ export function makeWorldPreparation(
 			progress: Stream.fromPubSub(events)
 		} satisfies WorldLease;
 	});
-	return WorldPreparation.of({ execute, describe, plan, acquire });
+	return WorldPreparation.of({ execute, describe, describeDetailed, plan, acquire });
 }
 
 /**
  * Run guarded work and report expected restoration failures without hiding defects or interruption.
- * `leaseOptions` passes a lease ID or duration to `acquire` (default 120 seconds).
+ * `leaseOptions` passes a lease ID, duration, or async execution options to `acquire` (default 120 seconds).
  */
 export const withPreparedWorld = Effect.fn("WorldPreparation.withPreparedWorld")(function* <
 	A,
 	E,
 	R
 >(
-	requirements: WorldRequirements,
+	requirements: WorldRequirements | WorldRequirements11,
 	use: (lease: WorldLease) => Effect.Effect<A, E, R>,
-	leaseOptions: { readonly leaseId?: WorldLeaseId; readonly leaseMs?: number } = {}
+	leaseOptions: WorldAcquireOptions = {}
 ) {
 	return yield* Effect.uninterruptibleMask((restore) =>
 		Effect.gen(function* () {

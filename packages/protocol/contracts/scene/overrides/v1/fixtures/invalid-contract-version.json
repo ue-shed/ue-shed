@@ -1,0 +1,10 @@
+{
+	"contract": {
+		"name": "ue-shed-scene-overrides",
+		"version": {
+			"major": 2,
+			"minor": 0
+		}
+	},
+	"action": "describe"
+}

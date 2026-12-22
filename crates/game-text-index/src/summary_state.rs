@@ -3,7 +3,9 @@ use crate::join_columns::{column, layer};
 use crate::store::Store;
 use crate::{Result, require};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(feature = "engine")]
+use serde_json::json;
 
 pub(crate) const RAW_FIELDS: [&str; 7] = [
     "visible",
@@ -14,6 +16,7 @@ pub(crate) const RAW_FIELDS: [&str; 7] = [
     "member_start",
     "member_end",
 ];
+#[cfg(feature = "engine")]
 const LABELS: [&str; 6] = [
     "all",
     "unresolved",
@@ -44,6 +47,7 @@ pub(crate) struct Coverage {
 }
 
 #[cfg(test)]
+#[cfg(feature = "engine")]
 mod tests {
     use super::*;
     #[test]
@@ -243,6 +247,7 @@ impl SummaryState {
         }
         self.validate()
     }
+    #[cfg(feature = "engine")]
     pub(crate) fn response(&self) -> Result<Value> {
         self.validate()?;
         let c = &self.coverage;

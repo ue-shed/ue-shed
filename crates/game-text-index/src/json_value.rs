@@ -5,6 +5,7 @@ use serde::Deserialize;
 
 /// A dictionary string wraps the entire JSON document in one scalar view. Remove that outer
 /// encoding before parsing, so literal reserved scalars in nested strings are escaped once.
+#[cfg(feature = "engine")]
 pub(crate) fn parse_stored(view: &str) -> Result<serde_json::Value> {
     let text = Wtf8Buf::from_view(view);
     parse(text.to_utf8()?)
@@ -16,7 +17,7 @@ pub(crate) fn parse(text: &str) -> Result<serde_json::Value> {
 
 /// Decode reversible string views directly into a caller's typed representation.
 pub(crate) fn parse_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> {
-    let mut decoder = serde_json::Deserializer::from_str(text);
+    let mut decoder = serde_json::Deserializer::from_slice(text.as_bytes());
     serde::de::IgnoredAny::deserialize(&mut decoder)?;
     decoder.end()?;
     let mut output = String::with_capacity(text.len());
@@ -64,9 +65,10 @@ pub(crate) fn parse_as<T: serde::de::DeserializeOwned>(text: &str) -> Result<T> 
             &Wtf8Buf::from_utf16(&units).into_view(),
         )?);
     }
-    Ok(serde_json::from_str(&output)?)
+    Ok(serde_json::from_slice(output.as_bytes())?)
 }
 
+#[cfg(feature = "engine")]
 pub(crate) fn parse_stored_as<T: serde::de::DeserializeOwned>(view: &str) -> Result<T> {
     let text = Wtf8Buf::from_view(view);
     parse_as(text.to_utf8()?)

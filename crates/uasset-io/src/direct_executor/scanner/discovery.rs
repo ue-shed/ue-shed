@@ -395,6 +395,59 @@ mod tests {
     }
 
     #[test]
+    fn listed_files_match_a_serial_walk_and_carry_their_sizes() {
+        use super::super::{discover_files, visit_scan_files};
+        let project = TemporaryProject::new();
+        let content = project.0.join("Content");
+        for i in 0..40 {
+            let directory = content.join(format!("Tree{}/Branch{i}/Nested", i % 7));
+            fs::create_dir_all(&directory).unwrap();
+            for (extra, name) in ["Asset.UASSET", "Map.umap", "Asset.uexp", "Ignore.txt"]
+                .into_iter()
+                .enumerate()
+            {
+                fs::write(directory.join(name), vec![7; i * 10 + extra]).unwrap();
+            }
+        }
+        let token = CancellationToken::new();
+        let (mut packages, mut sidecars) = (Vec::new(), Vec::new());
+        visit_scan_files(&content, &token, &mut |entry, path| {
+            let file = (path.clone(), Some(entry.metadata().unwrap().len()));
+            if is_package_path(&path) {
+                packages.push(file);
+            } else if is_sidecar_path(&path) {
+                sidecars.push(file);
+            }
+            Ok(())
+        })
+        .unwrap();
+        packages.sort();
+        sidecars.sort();
+        assert_eq!((packages.len(), sidecars.len()), (80, 40));
+        // Overlapping roots and a root that is itself a file still name each package once.
+        let single = content.join("Tree0/Branch0/Nested/Map.umap");
+        let roots = [content.join("Tree3"), content.clone(), single];
+        let pairs = |files: Vec<super::super::ListedFile>| {
+            files
+                .into_iter()
+                .map(|file| (file.path, file.size))
+                .collect::<Vec<_>>()
+        };
+        let found = discover_files(&roots, true, &token).unwrap();
+        assert_eq!(pairs(found.packages), packages);
+        assert_eq!(pairs(found.sidecars), sidecars);
+        let found = discover_files(&roots, false, &token).unwrap();
+        assert_eq!(pairs(found.packages), packages);
+        assert!(found.sidecars.is_empty());
+
+        let missing = discover_files(&[project.0.join("Missing")], false, &token);
+        assert_eq!(missing.map(|_| ()).unwrap_err().code, "discovery");
+        token.cancel();
+        let cancelled = discover_files(&roots, false, &token);
+        assert_eq!(cancelled.map(|_| ()).unwrap_err().code, "cancelled");
+    }
+
+    #[test]
     fn discovery_failure_releases_waiting_workers_and_cancellation_is_typed() {
         let project = TemporaryProject::new();
         // A file where a directory is required must fail cleanly with multiple discovery workers.
@@ -414,6 +467,41 @@ mod tests {
         assert_eq!(error.code, "cancelled");
     }
 
+    /// A folder that can be listed but not entered: its files are named, their sizes are not.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_size_cannot_be_read_is_still_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let project = TemporaryProject::new();
+        let content = project.0.join("Content");
+        let closed = content.join("Closed");
+        fs::create_dir_all(&closed).unwrap();
+        fs::write(content.join("Open.uasset"), [1, 2, 3]).unwrap();
+        fs::write(closed.join("Hidden.uasset"), [1, 2, 3]).unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o400)).unwrap();
+        // A user the permission does not bind (root) reads the size anyway.
+        let bound = fs::metadata(closed.join("Hidden.uasset")).is_err();
+        let listed = super::super::discover_files(
+            std::slice::from_ref(&content),
+            false,
+            &CancellationToken::new(),
+        );
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+        let listed = listed
+            .unwrap()
+            .packages
+            .into_iter()
+            .map(|file| (file.path, file.size))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            listed,
+            [
+                (closed.join("Hidden.uasset"), (!bound).then_some(3)),
+                (content.join("Open.uasset"), Some(3)),
+            ]
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn discovery_does_not_follow_directory_symlinks() {
@@ -428,5 +516,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let content = project.0.join("Content");
+        let listed = super::super::discover_files(&[content], false, &CancellationToken::new());
+        assert!(listed.unwrap().packages.is_empty());
     }
 }

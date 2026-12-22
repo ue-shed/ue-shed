@@ -1,0 +1,23 @@
+{
+	"contract": {
+		"name": "ue-shed-review-selection",
+		"version": { "major": 1, "minor": 2 }
+	},
+	"status": "failed",
+	"code": "subject_unloaded",
+	"message": "The review subject exists in this World Partition map but is not loaded.",
+	"recovery": "Load the subject's region, for example with world preparation targeting its actorGuid and containerId, then try again.",
+	"retrySafe": true,
+	"unloadedSubject": {
+		"actorGuid": "00000001-00000002-00000003-00000004",
+		"containerId": "/Game/Fixture/Maps/L_Partitioned:00000000000000000000000000000000",
+		"label": "Review Subject",
+		"editorBounds": {
+			"center": { "x": 200, "y": -300, "z": 100 },
+			"extent": { "x": 50, "y": 50, "z": 50 }
+		},
+		"dataLayers": ["DL_Fixture"],
+		"spatiallyLoaded": true,
+		"unloadedReason": "The actor's World Partition region or data layers are not loaded in the editor."
+	}
+}

@@ -325,7 +325,7 @@ function readinessError(
 		"readiness_failed",
 		"readiness",
 		cause.code === "readiness_timeout"
-			? `The editor did not become ready within readinessTimeoutMs (${readinessTimeoutMs} ms).`
+			? `The editor did not become ready within readinessTimeoutMs (${readinessTimeoutMs} ms)${cause.bootProgress === undefined ? "" : `; it was last ${cause.bootProgress.phase.replaceAll("_", " ")}`}.`
 			: cause.message,
 		cause.code === "readiness_timeout"
 			? `${cause.recovery} A first open with an empty DDC or shader cache can take longer: raise readinessTimeoutMs (up to 86,400,000 ms).`
@@ -898,6 +898,7 @@ export const SupervisedEditorSessionLive = Layer.effect(
 							startupMap: request.startupMap,
 							logPath: request.logPath,
 							sourceControl: request.sourceControl,
+							worldPartitionRegions: request.worldPartitionRegions,
 							additionalArguments: request.additionalArguments
 						}),
 						...(request.unattended === true ? ["-unattended"] : []),
@@ -919,7 +920,9 @@ export const SupervisedEditorSessionLive = Layer.effect(
 					? undefined
 					: { expectedProjectName: request.expectedProjectName }),
 				pollInterval: Duration.millis(request.readinessPollIntervalMs ?? 500),
-				timeout: Duration.millis(readinessTimeoutMs)
+				timeout: Duration.millis(readinessTimeoutMs),
+				// The log names the boot phase a timeout stopped in; process exit is raced below.
+				...(logPath === undefined ? undefined : { logPath })
 			};
 			const manifest = yield* Effect.raceFirst(
 				connections

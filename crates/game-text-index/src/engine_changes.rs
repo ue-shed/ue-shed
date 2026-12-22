@@ -71,15 +71,8 @@ impl ChangedSinceRequest {
     }
 }
 
-/// How an item differs between the two generations, or between the disk and the index.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "snake_case")]
-pub enum Change {
-    Added,
-    Changed,
-    Removed,
-}
+use crate::disk_changes::package_shards;
+pub use crate::disk_changes::{Change, ChangeCounts};
 
 /// Why the engine can't diff against a generation; the host decides what to do instead.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -93,16 +86,6 @@ pub enum TooOldReason {
     Format,
     /// The string is not a generation this store produced for this target and view.
     Unknown,
-}
-
-/// Every change between the two generations, not only the page's.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[cfg_attr(test, derive(TS))]
-#[serde(rename_all = "camelCase")]
-pub struct ChangeCounts {
-    pub added: u32,
-    pub changed: u32,
-    pub removed: u32,
 }
 
 /// One changed line or package.
@@ -187,24 +170,6 @@ fn dependencies(meta: &Value) -> Result<&serde_json::Map<String, Value>> {
     Ok(meta["dependencies"]
         .as_object()
         .ok_or("Invalid joined dependencies.")?)
-}
-
-/// The package-text shards a joined layer read, as (name, key), from its `join.meta`
-/// `dependencies`: the saved packages that generation shows, whatever the store has published
-/// since.
-pub(crate) fn package_shards(dependencies: &Value) -> Result<Vec<(String, String)>> {
-    dependencies
-        .as_object()
-        .ok_or("Invalid joined dependencies.")?
-        .iter()
-        .filter(|(name, _)| name.starts_with("package-text."))
-        .map(|(name, key)| {
-            Ok((
-                name.clone(),
-                key.as_str().ok_or("Invalid dependency key.")?.to_owned(),
-            ))
-        })
-        .collect()
 }
 
 impl EngineQuery {

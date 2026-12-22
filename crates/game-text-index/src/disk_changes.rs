@@ -4,7 +4,6 @@
 //! Read-only: the store is opened from its committed root without a writer lease, and nothing is
 //! written. The reader observes the disk (its Project Index walk or the paths a host names) and
 //! hands the packages here; localization files are stated here, since they need no walk.
-use crate::engine_types::invalid;
 use crate::join_policy::characters;
 use crate::package_text_plan::{SHARDS, shard};
 use crate::snapshot::Reader;
@@ -18,7 +17,47 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 use ts_rs::TS;
 
-pub use crate::engine_changes::{Change, ChangeCounts};
+/// How an item differs between the two generations, or between the disk and the index.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Added,
+    Changed,
+    Removed,
+}
+
+/// Every change between the two generations, not only the page's.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(test, derive(TS))]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeCounts {
+    pub added: u32,
+    pub changed: u32,
+    pub removed: u32,
+}
+
+fn invalid(message: &str) -> Error {
+    Error::new(ErrorCode::InvalidInput, message)
+}
+
+/// The package-text shards a joined layer read, as (name, key), from its `join.meta`
+/// `dependencies`: the saved packages that generation shows, whatever the store has published
+/// since.
+pub(crate) fn package_shards(dependencies: &Value) -> Result<Vec<(String, String)>> {
+    dependencies
+        .as_object()
+        .ok_or("Invalid joined dependencies.")?
+        .iter()
+        .filter(|(name, _)| name.starts_with("package-text."))
+        .map(|(name, key)| {
+            Ok((
+                name.clone(),
+                key.as_str().ok_or("Invalid dependency key.")?.to_owned(),
+            ))
+        })
+        .collect()
+}
 
 /// The most changes one page lists.
 pub const MAX_DISK_CHANGES_PAGE: u32 = 1000;
@@ -628,9 +667,7 @@ fn joined_input(
         .as_str()
         .ok_or("Joined target name.")?
         .to_owned();
-    let shards = crate::engine_changes::package_shards(&meta.dependencies)?
-        .into_iter()
-        .collect();
+    let shards = package_shards(&meta.dependencies)?.into_iter().collect();
     let inputs = Inputs {
         target,
         paths,

@@ -254,6 +254,10 @@ describe("shared renderer lifecycle", () => {
 		};
 		const service = WorldPreparation.of({
 			describe: Effect.sync(() => preparation.world),
+			describeDetailed: Effect.sync(() => ({
+				status: "described" as const,
+				world: preparation.world
+			})),
 			plan: () => Effect.succeed(snapshot),
 			execute: () => Effect.succeed(snapshot),
 			acquire: (requirements) =>

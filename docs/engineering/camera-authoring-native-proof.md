@@ -43,7 +43,8 @@ that view's `HiddenPrimitives`. SceneCapture uses its own `HiddenActors` list.
 | Masked and translucent materials, instanced and skeletal meshes | Same visible / excluded / restored pixel comparison in both backends                  | Supported               |
 | A mesh beside a collision shape and an editor icon              | Same pixel comparison; components that draw nothing no longer refuse the actor        | Supported               |
 | A parent whose only geometry is a child actor                   | Same pixel comparison; a protected child stays in                                     | Supported               |
-| Nanite-specific assets, terrain, World Partition loading        | Not established by this fixture                                                       | Refused / unadvertised  |
+| Nanite-enabled static mesh                                      | Same pixel comparison in viewport, offscreen and SceneCapture; map stays clean        | Supported               |
+| Terrain, World Partition loading                                | Not established by this fixture                                                       | Refused / unadvertised  |
 | Full authored viewport culling policy                           | Shared policy integrated in phase 5                                                   | `viewportCulling: true` |
 
 The phase-5 fixture uses actual shared render sessions for visible, excluded, and restored frames in
@@ -55,8 +56,13 @@ skips the same IDs (`ShadowSetup.cpp`). A SceneCapture's `HiddenActors` adds eve
 component of each listed actor to that set (`GetShowOnlyAndHiddenComponents` in
 `SceneCaptureRendering.cpp`). So an actor is left out with all its primitive components and those
 of its child actors. The fixture proves that with pixels for each row marked Supported above.
-Nanite meshes and terrain stay refused: UE 5.7 and 5.8 pass the hidden set to Nanite's cull pass,
-but this fixture draws neither.
+Nanite meshes are left out the same way: Nanite's primitive filter (`FPrimitiveFilter_CS` in
+`NaniteCullRaster.cpp`) reads the view's hidden set in UE 5.7 and 5.8. The fixture duplicates the
+cube with Nanite enabled and proves it in all three backends, asserting a Nanite scene proxy when the
+RHI supports Nanite. The plugin test project targets the engine default (`PCD3D_SM5`), where Nanite is
+unavailable and the mesh draws its fallback, so that run proves the fallback path; a project that
+targets SM6 exercises the Nanite raster itself. Shadows a hidden Nanite mesh would cast into Virtual
+Shadow Maps or Lumen are not pixel-proven: the stage has no shadow receiver. Terrain stays refused.
 
 ## Engine source checked
 
@@ -209,8 +215,8 @@ captures with Core+Cameras only. The reference menu and Workbench are absent fro
 `ScaleAndCleanup` measures transform callbacks against an unattached camera in the same stock scene,
 verifies per-camera coalescing and one live preview capture, completes 1/6/37-view batches, and checks
 cache release, PIE cleanup, unchanged viewport and map dirt. The visibility proof refuses
-Nanite-configured meshes and actors that draw nothing explicitly. This delimits support; it does not
-claim rendered exclusion support for Nanite or terrain.
+actors that draw nothing explicitly and proves a Nanite-enabled mesh with pixels. It does not claim
+rendered exclusion support for terrain.
 
 Initial measurements on this machine:
 

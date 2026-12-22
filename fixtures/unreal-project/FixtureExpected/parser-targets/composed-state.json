@@ -1,0 +1,2184 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 loaded components",
+	"map": "/Game/Fixture/Composed/L_ComposedState",
+	"components": [
+		{
+			"actor": "Brush_0",
+			"name": "BrushComponent0",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.Brush_0.BrushComponent0",
+			"class": "/Script/Engine.BrushComponent",
+			"actor_class": "/Script/Engine.Brush",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 0,
+				"y": 0,
+				"z": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0,
+				"w": 1
+			},
+			"archetypes": [
+				"/Script/Engine.Default__Brush:BrushComponent0",
+				"/Script/Engine.Default__BrushComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "BlockAll",
+				"enabled": "QueryAndPhysics",
+				"object_type": 0,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			}
+		},
+		{
+			"actor": "ComposedPlain",
+			"name": "ComposedAbsoluteBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedAbsoluteBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": true,
+			"absolute_scale": true,
+			"location": {
+				"x": 977.67949192431126,
+				"y": 98.660254037844368,
+				"z": 30
+			},
+			"scale": {
+				"x": 1.5,
+				"y": 1.5,
+				"z": 1.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 59.999999999999993
+			},
+			"quaternion": {
+				"x": -0.5,
+				"y": -0,
+				"z": 0,
+				"w": 0.86602540378443849
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedAbsoluteBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "OverlapAllDynamic",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 5,
+					"y": 6,
+					"z": 7
+				},
+				"scaled": {
+					"x": 7.5,
+					"y": 9,
+					"z": 10.5
+				},
+				"bounds_origin": {
+					"x": 977.67949192431126,
+					"y": 98.660254037844368,
+					"z": 30
+				},
+				"bounds_extent": {
+					"x": 7.5,
+					"y": 13.593266739736604,
+					"z": 13.044228634059946
+				},
+				"bounds_radius": 15.732132722552272,
+				"collision_profile": "OverlapAllDynamic"
+			}
+		},
+		{
+			"actor": "ComposedPlain",
+			"name": "ComposedBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 1000,
+				"y": 100,
+				"z": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 120.00000000000001,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.86602540378443882,
+				"w": 0.50000000000000011
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 50,
+					"y": 60,
+					"z": 70
+				},
+				"scaled": {
+					"x": 50,
+					"y": 60,
+					"z": 70
+				},
+				"bounds_origin": {
+					"x": 1000,
+					"y": 100,
+					"z": 0
+				},
+				"bounds_extent": {
+					"x": 76.961524227066377,
+					"y": 73.301270189221995,
+					"z": 70
+				},
+				"bounds_radius": 104.88088481701523,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedPlain",
+			"name": "ComposedCapsule",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedCapsule",
+			"class": "/Script/Engine.CapsuleComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 1150,
+				"y": -2.8421709430404007e-14,
+				"z": 20
+			},
+			"scale": {
+				"x": 1,
+				"y": 2,
+				"z": 3
+			},
+			"rotation": {
+				"pitch": 45.00000000000005,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"quaternion": {
+				"x": 0.27059805007309867,
+				"y": -0.27059805007309878,
+				"z": 0.65328148243818807,
+				"w": 0.65328148243818829
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedCapsule_GEN_VARIABLE",
+				"/Script/Engine.Default__CapsuleComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Custom",
+				"enabled": "QueryOnly",
+				"object_type": 6,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "capsule",
+				"unscaled_radius": 30,
+				"unscaled_half_height": 80,
+				"scaled_radius": 30,
+				"scaled_half_height": 240,
+				"bounds_origin": {
+					"x": 1150,
+					"y": -2.8421709430404007e-14,
+					"z": 20
+				},
+				"bounds_extent": {
+					"x": 60.000000000000071,
+					"y": 190.91883092036795,
+					"z": 190.91883092036775
+				},
+				"bounds_radius": 178.8854381999833,
+				"collision_profile": "Custom"
+			}
+		},
+		{
+			"actor": "ComposedPlain",
+			"name": "ComposedRoot",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedRoot",
+			"class": "/Script/Engine.SceneComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 1000,
+				"y": 0,
+				"z": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 89.999999999999986,
+				"roll": 0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": -0,
+				"z": 0.70710678118654746,
+				"w": 0.70710678118654768
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedRoot_GEN_VARIABLE",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			]
+		},
+		{
+			"actor": "ComposedPlain",
+			"name": "ComposedSphere",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedSphere",
+			"class": "/Script/Engine.SphereComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 826.79491924311219,
+				"y": -1.1368683772161603e-13,
+				"z": 0
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 120.00000000000001,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.86602540378443882,
+				"w": 0.50000000000000011
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedSphere_GEN_VARIABLE",
+				"/Script/Engine.Default__SphereComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "OverlapAllDynamic",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "sphere",
+				"unscaled_radius": 32,
+				"scaled_radius": 64,
+				"bounds_origin": {
+					"x": 826.79491924311219,
+					"y": -1.1368683772161603e-13,
+					"z": 0
+				},
+				"bounds_extent": {
+					"x": 87.425625842204141,
+					"y": 87.425625842204141,
+					"z": 64
+				},
+				"bounds_radius": 64.000000000000043,
+				"collision_profile": "OverlapAllDynamic"
+			}
+		},
+		{
+			"actor": "ComposedMirrored",
+			"name": "ComposedAbsoluteBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedAbsoluteBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": true,
+			"absolute_scale": true,
+			"location": {
+				"x": -98.419762784094829,
+				"y": 1016.7428390708729,
+				"z": -12.595934142643817
+			},
+			"scale": {
+				"x": 1.5,
+				"y": 1.5,
+				"z": 1.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 59.999999999999993
+			},
+			"quaternion": {
+				"x": -0.5,
+				"y": -0,
+				"z": 0,
+				"w": 0.86602540378443849
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedAbsoluteBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "OverlapAllDynamic",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 5,
+					"y": 6,
+					"z": 7
+				},
+				"scaled": {
+					"x": 7.5,
+					"y": 9,
+					"z": 10.5
+				},
+				"bounds_origin": {
+					"x": -98.419762784094829,
+					"y": 1016.7428390708729,
+					"z": -12.595934142643817
+				},
+				"bounds_extent": {
+					"x": 7.5,
+					"y": 13.593266739736604,
+					"z": 13.044228634059946
+				},
+				"bounds_radius": 15.732132722552272,
+				"collision_profile": "OverlapAllDynamic"
+			}
+		},
+		{
+			"actor": "ComposedMirrored",
+			"name": "ComposedBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -92.541657839832325,
+				"y": 966.31759111665349,
+				"z": -17.364817766693051
+			},
+			"scale": {
+				"x": -1,
+				"y": 2,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 27.294759572672749,
+				"yaw": -9.0231818137808677,
+				"roll": 24.716358204025511
+			},
+			"quaternion": {
+				"x": -0.22546491270414071,
+				"y": -0.21340462546642996,
+				"z": -0.12500988053738038,
+				"w": 0.94233569853681998
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 50,
+					"y": 60,
+					"z": 70
+				},
+				"scaled": {
+					"x": -50,
+					"y": 120,
+					"z": 70
+				},
+				"bounds_origin": {
+					"x": -92.541657839832325,
+					"y": 966.31759111665349,
+					"z": -17.364817766693051
+				},
+				"bounds_extent": {
+					"x": 107.91095006518448,
+					"y": 144.49753166683692,
+					"z": 124.02440714237981
+				},
+				"bounds_radius": 189.23556177624187,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedMirrored",
+			"name": "ComposedCapsule",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedCapsule",
+			"class": "/Script/Engine.CapsuleComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 58.136562022452388,
+				"y": 755.32026029143981,
+				"z": 164.7785335908801
+			},
+			"scale": {
+				"x": -1,
+				"y": 4,
+				"z": 3
+			},
+			"rotation": {
+				"pitch": -28.703776974389257,
+				"yaw": -3.7712995826167939,
+				"roll": 34.152024665076681
+			},
+			"quaternion": {
+				"x": -0.27652529471566833,
+				"y": 0.24618143349130195,
+				"z": 0.04227442553429666,
+				"w": 0.92797701271762423
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedCapsule_GEN_VARIABLE",
+				"/Script/Engine.Default__CapsuleComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Custom",
+				"enabled": "QueryOnly",
+				"object_type": 6,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "capsule",
+				"unscaled_radius": 30,
+				"unscaled_half_height": 80,
+				"scaled_radius": -30,
+				"scaled_half_height": 240,
+				"bounds_origin": {
+					"x": 58.136562022452388,
+					"y": 755.32026029143981,
+					"z": 164.7785335908801
+				},
+				"bounds_extent": {
+					"x": 156.05484210596262,
+					"y": 231.11775603083746,
+					"z": 247.7025670633476
+				},
+				"bounds_radius": 298.83764027331847,
+				"collision_profile": "Custom"
+			}
+		},
+		{
+			"actor": "ComposedMirrored",
+			"name": "ComposedRoot",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedRoot",
+			"class": "/Script/Engine.SceneComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 0,
+				"y": 1000,
+				"z": 0
+			},
+			"scale": {
+				"x": -1,
+				"y": 2,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 10.000000000000011,
+				"yaw": 20.000000000000011,
+				"roll": 30.000000000000011
+			},
+			"quaternion": {
+				"x": -0.23929833774473039,
+				"y": -0.1276794406957808,
+				"z": 0.14487812541736925,
+				"w": 0.95154852464378836
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedRoot_GEN_VARIABLE",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			]
+		},
+		{
+			"actor": "ComposedMirrored",
+			"name": "ComposedSphere",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedSphere",
+			"class": "/Script/Engine.SphereComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedMirrored.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 40.191564841483839,
+				"y": 1313.1480734425288,
+				"z": -165.99357718502645
+			},
+			"scale": {
+				"x": -2,
+				"y": 4,
+				"z": 2
+			},
+			"rotation": {
+				"pitch": 27.294759572672753,
+				"yaw": -9.0231818137808677,
+				"roll": 24.716358204025525
+			},
+			"quaternion": {
+				"x": -0.22546491270414074,
+				"y": -0.21340462546642994,
+				"z": -0.12500988053738035,
+				"w": 0.9423356985368202
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedSphere_GEN_VARIABLE",
+				"/Script/Engine.Default__SphereComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "FixtureSensor",
+				"enabled": "QueryOnly",
+				"object_type": 14,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "sphere",
+				"unscaled_radius": 32,
+				"scaled_radius": 64,
+				"bounds_origin": {
+					"x": 40.191564841483839,
+					"y": 1313.1480734425288,
+					"z": -165.99357718502645
+				},
+				"bounds_extent": {
+					"x": 120.77792093545399,
+					"y": 150.51565394018803,
+					"z": 128.57344974426789
+				},
+				"bounds_radius": 115.47457837345267,
+				"collision_profile": "FixtureSensor"
+			}
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ComposedAbsoluteBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedAbsoluteBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": true,
+			"absolute_scale": true,
+			"location": {
+				"x": -302.67949192431126,
+				"y": -355.35898384862247,
+				"z": 110
+			},
+			"scale": {
+				"x": 1.5,
+				"y": 1.5,
+				"z": 1.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": 59.999999999999993
+			},
+			"quaternion": {
+				"x": -0.5,
+				"y": -0,
+				"z": 0,
+				"w": 0.86602540378443849
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedAbsoluteBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "OverlapAllDynamic",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 5,
+					"y": 6,
+					"z": 7
+				},
+				"scaled": {
+					"x": 7.5,
+					"y": 9,
+					"z": 10.5
+				},
+				"bounds_origin": {
+					"x": -302.67949192431126,
+					"y": -355.35898384862247,
+					"z": 110
+				},
+				"bounds_extent": {
+					"x": 7.5,
+					"y": 13.593266739736604,
+					"z": 13.044228634059946
+				},
+				"bounds_radius": 15.732132722552272,
+				"collision_profile": "OverlapAllDynamic"
+			}
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ComposedBox",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedBox",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -300,
+				"y": -400,
+				"z": 50
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 30.000000000000025,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.25881904510252091,
+				"w": 0.96592582628906842
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C:ComposedBox_GEN_VARIABLE",
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedBox_GEN_VARIABLE",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 10,
+					"y": 20,
+					"z": 30
+				},
+				"scaled": {
+					"x": 20,
+					"y": 40,
+					"z": 60
+				},
+				"bounds_origin": {
+					"x": -300,
+					"y": -400,
+					"z": 50
+				},
+				"bounds_extent": {
+					"x": 37.320508075688785,
+					"y": 44.641016151377549,
+					"z": 60
+				},
+				"bounds_radius": 74.833147735478832,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ComposedCapsule",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedCapsule",
+			"class": "/Script/Engine.CapsuleComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedRoot",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -490,
+				"y": -488,
+				"z": 64
+			},
+			"scale": {
+				"x": 2,
+				"y": 4,
+				"z": 6
+			},
+			"rotation": {
+				"pitch": 45.000000000000028,
+				"yaw": 0,
+				"roll": 0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": -0.38268343236509006,
+				"z": 0,
+				"w": 0.92387953251128652
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedCapsule_GEN_VARIABLE",
+				"/Script/Engine.Default__CapsuleComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Custom",
+				"enabled": "QueryOnly",
+				"object_type": 6,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "capsule",
+				"unscaled_radius": 30,
+				"unscaled_half_height": 80,
+				"scaled_radius": 60,
+				"scaled_half_height": 480,
+				"bounds_origin": {
+					"x": -490,
+					"y": -488,
+					"z": 64
+				},
+				"bounds_extent": {
+					"x": 381.83766184073579,
+					"y": 120,
+					"z": 381.83766184073545
+				},
+				"bounds_radius": 357.77087639996648,
+				"collision_profile": "Custom"
+			}
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ComposedRoot",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedRoot",
+			"class": "/Script/Engine.SceneComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -500,
+				"y": -500,
+				"z": 50
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0,
+				"w": 1
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedRoot_GEN_VARIABLE",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			]
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ChildSphere",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ChildSphere",
+			"class": "/Script/Engine.SphereComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -300,
+				"y": -400,
+				"z": 290
+			},
+			"scale": {
+				"x": 2,
+				"y": 2,
+				"z": 2
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 30.000000000000025,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.25881904510252091,
+				"w": 0.96592582628906842
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C:ChildSphere_GEN_VARIABLE",
+				"/Script/Engine.Default__SphereComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "FixtureSensor",
+				"enabled": "QueryOnly",
+				"object_type": 14,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "sphere",
+				"unscaled_radius": 75,
+				"scaled_radius": 150,
+				"bounds_origin": {
+					"x": -300,
+					"y": -400,
+					"z": 290
+				},
+				"bounds_extent": {
+					"x": 204.90381056766583,
+					"y": 204.90381056766583,
+					"z": 150
+				},
+				"bounds_radius": 150,
+				"collision_profile": "FixtureSensor"
+			}
+		},
+		{
+			"actor": "ComposedDerived",
+			"name": "ComposedSphere",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedSphere",
+			"class": "/Script/Engine.SphereComponent",
+			"actor_class": "/Game/Fixture/Composed/BP_ComposedChild.BP_ComposedChild_C",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedDerived.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -500.00000000000011,
+				"y": -53.589838486224608,
+				"z": 50
+			},
+			"scale": {
+				"x": 4,
+				"y": 4,
+				"z": 4
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 30.000000000000025,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.25881904510252091,
+				"w": 0.96592582628906842
+			},
+			"archetypes": [
+				"/Game/Fixture/Composed/BP_ComposedParent.BP_ComposedParent_C:ComposedSphere_GEN_VARIABLE",
+				"/Script/Engine.Default__SphereComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "OverlapAllDynamic",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "sphere",
+				"unscaled_radius": 99,
+				"scaled_radius": 396,
+				"bounds_origin": {
+					"x": -500.00000000000011,
+					"y": -53.589838486224608,
+					"z": 50
+				},
+				"bounds_extent": {
+					"x": 540.94605989863783,
+					"y": 540.94605989863783,
+					"z": 396
+				},
+				"bounds_radius": 396,
+				"collision_profile": "OverlapAllDynamic"
+			}
+		},
+		{
+			"actor": "ComposedTrigger",
+			"name": "CollisionComp",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedTrigger.CollisionComp",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Script/Engine.TriggerBox",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 300,
+				"y": 300,
+				"z": 300
+			},
+			"scale": {
+				"x": 1,
+				"y": 2,
+				"z": 3
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 45.000000000000028,
+				"roll": 0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": -0,
+				"z": 0.38268343236509,
+				"w": 0.92387953251128652
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerBox:CollisionComp",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 40,
+					"y": 40,
+					"z": 40
+				},
+				"scaled": {
+					"x": 40,
+					"y": 80,
+					"z": 120
+				},
+				"bounds_origin": {
+					"x": 300,
+					"y": 300,
+					"z": 300
+				},
+				"bounds_extent": {
+					"x": 84.852813742385706,
+					"y": 84.852813742385692,
+					"z": 120
+				},
+				"bounds_radius": 169.70562748477141,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedTrigger",
+			"name": "Sprite",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedTrigger.Sprite",
+			"class": "/Script/Engine.BillboardComponent",
+			"actor_class": "/Script/Engine.TriggerBox",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedTrigger.CollisionComp",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": true,
+			"location": {
+				"x": 300,
+				"y": 300,
+				"z": 300
+			},
+			"scale": {
+				"x": 0.5,
+				"y": 0.5,
+				"z": 0.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 45.000000000000028,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.38268343236509,
+				"w": 0.92387953251128652
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerBox:Sprite",
+				"/Script/Engine.Default__TriggerBase:Sprite",
+				"/Script/Engine.Default__BillboardComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "NoCollision",
+				"enabled": "NoCollision",
+				"object_type": 0,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			}
+		},
+		{
+			"actor": "ComposedSizedTrigger",
+			"name": "CollisionComp",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedSizedTrigger.CollisionComp",
+			"class": "/Script/Engine.BoxComponent",
+			"actor_class": "/Script/Engine.TriggerBox",
+			"is_root": true,
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": -300,
+				"y": 300,
+				"z": 0
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0,
+				"w": 1
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerBox:CollisionComp",
+				"/Script/Engine.Default__BoxComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "box",
+				"unscaled": {
+					"x": 40,
+					"y": 50,
+					"z": 60
+				},
+				"scaled": {
+					"x": 40,
+					"y": 50,
+					"z": 60
+				},
+				"bounds_origin": {
+					"x": -300,
+					"y": 300,
+					"z": 0
+				},
+				"bounds_extent": {
+					"x": 40,
+					"y": 50,
+					"z": 60
+				},
+				"bounds_radius": 87.749643873921215,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedSizedTrigger",
+			"name": "Sprite",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedSizedTrigger.Sprite",
+			"class": "/Script/Engine.BillboardComponent",
+			"actor_class": "/Script/Engine.TriggerBox",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedSizedTrigger.CollisionComp",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": true,
+			"location": {
+				"x": -300,
+				"y": 300,
+				"z": 0
+			},
+			"scale": {
+				"x": 0.5,
+				"y": 0.5,
+				"z": 0.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 0,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0,
+				"w": 1
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerBox:Sprite",
+				"/Script/Engine.Default__TriggerBase:Sprite",
+				"/Script/Engine.Default__BillboardComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "NoCollision",
+				"enabled": "NoCollision",
+				"object_type": 0,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			}
+		},
+		{
+			"actor": "ComposedAttached",
+			"name": "CollisionComp",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedAttached.CollisionComp",
+			"class": "/Script/Engine.SphereComponent",
+			"actor_class": "/Script/Engine.TriggerSphere",
+			"is_root": true,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedPlain.ComposedBox",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": false,
+			"location": {
+				"x": 1000,
+				"y": 100,
+				"z": 50
+			},
+			"scale": {
+				"x": 1,
+				"y": 1,
+				"z": 1
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 120.00000000000001,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.86602540378443882,
+				"w": 0.50000000000000011
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerSphere:CollisionComp",
+				"/Script/Engine.Default__SphereComponent",
+				"/Script/Engine.Default__ShapeComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "Trigger",
+				"enabled": "QueryOnly",
+				"object_type": 1,
+				"responses": [
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			},
+			"shape": {
+				"kind": "sphere",
+				"unscaled_radius": 40,
+				"scaled_radius": 40,
+				"bounds_origin": {
+					"x": 1000,
+					"y": 100,
+					"z": 50
+				},
+				"bounds_extent": {
+					"x": 54.641016151377592,
+					"y": 54.641016151377592,
+					"z": 40
+				},
+				"bounds_radius": 40.000000000000028,
+				"collision_profile": "Trigger"
+			}
+		},
+		{
+			"actor": "ComposedAttached",
+			"name": "Sprite",
+			"path": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedAttached.Sprite",
+			"class": "/Script/Engine.BillboardComponent",
+			"actor_class": "/Script/Engine.TriggerSphere",
+			"is_root": false,
+			"attach_parent": "/Game/Fixture/Composed/L_ComposedState.L_ComposedState:PersistentLevel.ComposedAttached.CollisionComp",
+			"attach_socket": "None",
+			"absolute_location": false,
+			"absolute_rotation": false,
+			"absolute_scale": true,
+			"location": {
+				"x": 1000,
+				"y": 100,
+				"z": 50
+			},
+			"scale": {
+				"x": 0.5,
+				"y": 0.5,
+				"z": 0.5
+			},
+			"rotation": {
+				"pitch": 0,
+				"yaw": 120.00000000000001,
+				"roll": -0
+			},
+			"quaternion": {
+				"x": 0,
+				"y": 0,
+				"z": 0.86602540378443882,
+				"w": 0.50000000000000011
+			},
+			"archetypes": [
+				"/Script/Engine.Default__TriggerSphere:Sprite",
+				"/Script/Engine.Default__TriggerBase:Sprite",
+				"/Script/Engine.Default__BillboardComponent",
+				"/Script/Engine.Default__PrimitiveComponent",
+				"/Script/Engine.Default__SceneComponent",
+				"/Script/Engine.Default__ActorComponent",
+				"/Script/CoreUObject.Default__Object"
+			],
+			"collision": {
+				"profile": "NoCollision",
+				"enabled": "NoCollision",
+				"object_type": 0,
+				"responses": [
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Overlap",
+					"ECR_Ignore",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block",
+					"ECR_Block"
+				]
+			}
+		}
+	],
+	"collision_config": {
+		"values": {
+			"Profiles": [
+				"(Name=\"NoCollision\",CollisionEnabled=NoCollision,ObjectTypeName=\"WorldStatic\",CustomResponses=((Channel=\"Visibility\",Response=ECR_Ignore),(Channel=\"Camera\",Response=ECR_Ignore)),HelpMessage=\"No collision\",bCanModify=False)",
+				"(Name=\"BlockAll\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"WorldStatic\",CustomResponses=,HelpMessage=\"WorldStatic object that blocks all actors by default. All new custom channels will use its own default response. \",bCanModify=False)",
+				"(Name=\"OverlapAll\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldStatic\",CustomResponses=((Channel=\"WorldStatic\",Response=ECR_Overlap),(Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"Visibility\",Response=ECR_Overlap),(Channel=\"WorldDynamic\",Response=ECR_Overlap),(Channel=\"Camera\",Response=ECR_Overlap),(Channel=\"PhysicsBody\",Response=ECR_Overlap),(Channel=\"Vehicle\",Response=ECR_Overlap),(Channel=\"Destructible\",Response=ECR_Overlap)),HelpMessage=\"WorldStatic object that overlaps all actors by default. All new custom channels will use its own default response. \",bCanModify=False)",
+				"(Name=\"BlockAllDynamic\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"WorldDynamic\",CustomResponses=,HelpMessage=\"WorldDynamic object that blocks all actors by default. All new custom channels will use its own default response. \",bCanModify=False)",
+				"(Name=\"OverlapAllDynamic\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"WorldStatic\",Response=ECR_Overlap),(Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"Visibility\",Response=ECR_Overlap),(Channel=\"WorldDynamic\",Response=ECR_Overlap),(Channel=\"Camera\",Response=ECR_Overlap),(Channel=\"PhysicsBody\",Response=ECR_Overlap),(Channel=\"Vehicle\",Response=ECR_Overlap),(Channel=\"Destructible\",Response=ECR_Overlap)),HelpMessage=\"WorldDynamic object that overlaps all actors by default. All new custom channels will use its own default response. \",bCanModify=False)",
+				"(Name=\"IgnoreOnlyPawn\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"Pawn\",Response=ECR_Ignore),(Channel=\"Vehicle\",Response=ECR_Ignore)),HelpMessage=\"WorldDynamic object that ignores Pawn and Vehicle. All other channels will be set to default.\",bCanModify=False)",
+				"(Name=\"OverlapOnlyPawn\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"Vehicle\",Response=ECR_Overlap),(Channel=\"Camera\",Response=ECR_Ignore)),HelpMessage=\"WorldDynamic object that overlaps Pawn, Camera, and Vehicle. All other channels will be set to default. \",bCanModify=False)",
+				"(Name=\"Pawn\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"Pawn\",CustomResponses=((Channel=\"Visibility\",Response=ECR_Ignore)),HelpMessage=\"Pawn object. Can be used for capsule of any playerable character or AI. \",bCanModify=False)",
+				"(Name=\"Spectator\",CollisionEnabled=QueryOnly,ObjectTypeName=\"Pawn\",CustomResponses=((Channel=\"WorldStatic\",Response=ECR_Block),(Channel=\"Pawn\",Response=ECR_Ignore),(Channel=\"Visibility\",Response=ECR_Ignore),(Channel=\"WorldDynamic\",Response=ECR_Ignore),(Channel=\"Camera\",Response=ECR_Ignore),(Channel=\"PhysicsBody\",Response=ECR_Ignore),(Channel=\"Vehicle\",Response=ECR_Ignore),(Channel=\"Destructible\",Response=ECR_Ignore)),HelpMessage=\"Pawn object that ignores all other actors except WorldStatic.\",bCanModify=False)",
+				"(Name=\"CharacterMesh\",CollisionEnabled=QueryOnly,ObjectTypeName=\"Pawn\",CustomResponses=((Channel=\"Pawn\",Response=ECR_Ignore),(Channel=\"Vehicle\",Response=ECR_Ignore),(Channel=\"Visibility\",Response=ECR_Ignore)),HelpMessage=\"Pawn object that is used for Character Mesh. All other channels will be set to default.\",bCanModify=False)",
+				"(Name=\"PhysicsActor\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"PhysicsBody\",CustomResponses=,HelpMessage=\"Simulating actors\",bCanModify=False)",
+				"(Name=\"Destructible\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"Destructible\",CustomResponses=,HelpMessage=\"Destructible actors\",bCanModify=False)",
+				"(Name=\"InvisibleWall\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"WorldStatic\",CustomResponses=((Channel=\"Visibility\",Response=ECR_Ignore)),HelpMessage=\"WorldStatic object that is invisible.\",bCanModify=False)",
+				"(Name=\"InvisibleWallDynamic\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"Visibility\",Response=ECR_Ignore)),HelpMessage=\"WorldDynamic object that is invisible.\",bCanModify=False)",
+				"(Name=\"Trigger\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"WorldStatic\",Response=ECR_Overlap),(Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"Visibility\",Response=ECR_Ignore),(Channel=\"WorldDynamic\",Response=ECR_Overlap),(Channel=\"Camera\",Response=ECR_Overlap),(Channel=\"PhysicsBody\",Response=ECR_Overlap),(Channel=\"Vehicle\",Response=ECR_Overlap),(Channel=\"Destructible\",Response=ECR_Overlap)),HelpMessage=\"WorldDynamic object that is used for trigger. All other channels will be set to default.\",bCanModify=False)",
+				"(Name=\"Ragdoll\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"PhysicsBody\",CustomResponses=((Channel=\"Pawn\",Response=ECR_Ignore),(Channel=\"Visibility\",Response=ECR_Ignore)),HelpMessage=\"Simulating Skeletal Mesh Component. All other channels will be set to default.\",bCanModify=False)",
+				"(Name=\"Vehicle\",CollisionEnabled=QueryAndPhysics,ObjectTypeName=\"Vehicle\",CustomResponses=,HelpMessage=\"Vehicle object that blocks Vehicle, WorldStatic, and WorldDynamic. All other channels will be set to default.\",bCanModify=False)",
+				"(Name=\"UI\",CollisionEnabled=QueryOnly,ObjectTypeName=\"WorldDynamic\",CustomResponses=((Channel=\"WorldStatic\",Response=ECR_Overlap),(Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"Visibility\",Response=ECR_Block),(Channel=\"WorldDynamic\",Response=ECR_Overlap),(Channel=\"Camera\",Response=ECR_Overlap),(Channel=\"PhysicsBody\",Response=ECR_Overlap),(Channel=\"Vehicle\",Response=ECR_Overlap),(Channel=\"Destructible\",Response=ECR_Overlap)),HelpMessage=\"WorldStatic object that overlaps all actors by default. All new custom channels will use its own default response. \",bCanModify=False)",
+				"(Name=\"FixtureSensor\",CollisionEnabled=QueryOnly,bCanModify=True,ObjectTypeName=\"FixtureProbe\",CustomResponses=((Channel=\"Pawn\",Response=ECR_Overlap),(Channel=\"VehicleMovement\",Response=ECR_Ignore),(Channel=\"FixtureSight\",Response=ECR_Block),(Channel=\"FixtureLegacyProbe\",Response=ECR_Ignore)),HelpMessage=\"Composed-state fixture sensor.\")"
+			],
+			"DefaultChannelResponses": [
+				"(Channel=ECC_GameTraceChannel1,DefaultResponse=ECR_Overlap,bTraceType=False,bStaticObject=False,Name=\"FixtureProbe\")",
+				"(Channel=ECC_GameTraceChannel2,DefaultResponse=ECR_Ignore,bTraceType=True,bStaticObject=False,Name=\"FixtureSight\")"
+			],
+			"EditProfiles": [
+				"(Name=\"Trigger\",CustomResponses=((Channel=\"FixtureProbe\",Response=ECR_Block),(Channel=\"Visibility\",Response=ECR_Block)))"
+			],
+			"ProfileRedirects": [
+				"(OldName=\"BlockingVolume\",NewName=\"InvisibleWall\")",
+				"(OldName=\"InterpActor\",NewName=\"IgnoreOnlyPawn\")",
+				"(OldName=\"StaticMeshComponent\",NewName=\"BlockAllDynamic\")",
+				"(OldName=\"SkeletalMeshActor\",NewName=\"PhysicsActor\")",
+				"(OldName=\"InvisibleActor\",NewName=\"InvisibleWallDynamic\")",
+				"(OldName=\"FixtureOldSensor\",NewName=\"FixtureSensor\")"
+			],
+			"CollisionChannelRedirects": [
+				"(OldName=\"Static\",NewName=\"WorldStatic\")",
+				"(OldName=\"Dynamic\",NewName=\"WorldDynamic\")",
+				"(OldName=\"VehicleMovement\",NewName=\"Vehicle\")",
+				"(OldName=\"PawnMovement\",NewName=\"Pawn\")",
+				"(OldName=\"FixtureLegacyProbe\",NewName=\"FixtureProbe\")"
+			]
+		},
+		"channels": [
+			"WorldStatic",
+			"WorldDynamic",
+			"Pawn",
+			"Visibility",
+			"Camera",
+			"PhysicsBody",
+			"Vehicle",
+			"Destructible",
+			"EngineTraceChannel1",
+			"EngineTraceChannel2",
+			"EngineTraceChannel3",
+			"EngineTraceChannel4",
+			"EngineTraceChannel5",
+			"EngineTraceChannel6",
+			"FixtureProbe",
+			"FixtureSight",
+			"GameTraceChannel3",
+			"GameTraceChannel4",
+			"GameTraceChannel5",
+			"GameTraceChannel6",
+			"GameTraceChannel7",
+			"GameTraceChannel8",
+			"GameTraceChannel9",
+			"GameTraceChannel10",
+			"GameTraceChannel11",
+			"GameTraceChannel12",
+			"GameTraceChannel13",
+			"GameTraceChannel14",
+			"GameTraceChannel15",
+			"GameTraceChannel16",
+			"GameTraceChannel17",
+			"GameTraceChannel18"
+		]
+	},
+	"native_collision_profiles": {
+		"/Script/Engine.BrushComponent": "BlockAll",
+		"/Script/Engine.BoxComponent": "OverlapAllDynamic",
+		"/Script/Engine.CapsuleComponent": "OverlapAllDynamic",
+		"/Script/Engine.SphereComponent": "OverlapAllDynamic",
+		"/Script/Engine.BillboardComponent": "NoCollision"
+	}
+}

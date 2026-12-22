@@ -74,6 +74,10 @@ a Layer and exported `make*` functions no other module uses.
 
 - The CLI builds `CliLive` once and exits through the single `Effect.runPromiseExit` in
   `apps/cli/src/index.ts`.
+- `apps/cli/src/command.ts` loads only the top-level command the arguments name, and help loads
+  them all. Keep command modules' imports to flag schemas and put workflows behind `lazyWorkflow`.
+  `scripts/ue-shed.ts` runs a bundle of the CLI that `scripts/cli-bundle.ts` builds into
+  `apps/cli/dist` and rebuilds whenever one of its inputs changes.
 - Workbench main builds `WorkbenchLive` once as a `ManagedRuntime`; Electron lifecycle adaptation and
   disposal stay in `apps/workbench/src/main/main.ts`.
 - The renderer builds one `ManagedRuntime` from browser-safe client services. Promise-shaped preload

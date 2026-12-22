@@ -160,9 +160,14 @@ describe("gather coverage", () => {
 		}
 	}, 15000);
 
-	it.each(["package-text-v1", "package-text-v2"])(
+	it.each([
+		["package-text-v1", "old"],
+		["package-text-v2", "old"],
+		// The key v10 gave this inventory: only the format says the unchanged package is stale.
+		["package-text-v10", "cbadda4b8fbf31146a190e23b6466fd5625b2e531c31d18a6c6206ba137c4b24"]
+	])(
 		"reads packages again when the cache holds %s shards",
-		async (format) => {
+		async (format, digest) => {
 			const root = await mkdtemp(join(tmpdir(), "ue-shed-gather-upgrade-"));
 			const path = "Content/UI/E_Style.uasset";
 			const entry: PackageTextInventoryEntry = {
@@ -205,13 +210,14 @@ describe("gather coverage", () => {
 			const stale = {
 				columns: previous.columns.filter(
 					(column) =>
-						!/^occurrence\.(?:gather|audience)$/u.test(column.name) &&
-						column.name !== "package.name" &&
-						column.name !== "package.asset_class" &&
-						(format !== "package-text-v1" ||
-							!/^(?:package\.gather|package\.missing_start|missing\.)/u.test(
-								column.name
-							))
+						format === "package-text-v10" ||
+						(!/^occurrence\.(?:gather|audience)$/u.test(column.name) &&
+							column.name !== "package.name" &&
+							column.name !== "package.asset_class" &&
+							(format !== "package-text-v1" ||
+								!/^(?:package\.gather|package\.missing_start|missing\.)/u.test(
+									column.name
+								)))
 				)
 			};
 			const reads: string[] = [];
@@ -226,7 +232,7 @@ describe("gather coverage", () => {
 									yield* writer.publishCold([
 										{
 											name: `package-text.${packageTextShard(path)}`,
-											key: `${format}:${packageTextShard(path)}:old`,
+											key: `${format}:${packageTextShard(path)}:${digest}`,
 											source: stale
 										}
 									]);

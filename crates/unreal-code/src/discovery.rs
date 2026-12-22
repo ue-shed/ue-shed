@@ -241,9 +241,13 @@ fn entries(
             .map(|name| name.to_string_lossy().to_ascii_uppercase())
             .unwrap_or_default()
     };
-    files.sort_by_key(key);
-    folders.sort_by_key(key);
+    files.sort_unstable_by_key(key);
+    folders.sort_unstable_by_key(key);
     (files, folders)
+}
+
+fn sort_by_folded_path(paths: &mut [String]) {
+    paths.sort_unstable_by_key(|file| fold(file));
 }
 
 fn file_name(path: &Path) -> String {
@@ -428,7 +432,7 @@ pub fn step_files(
     found.retain(|file| matcher.includes(file));
     let excluded = total - found.len();
     if engine != EngineLine::Ue4_27 {
-        found.sort_by_key(|file| fold(file));
+        sort_by_folded_path(&mut found);
         found.dedup_by(|right, left| right.eq_ignore_ascii_case(left));
     }
     let base = absolute(project);
@@ -469,7 +473,7 @@ pub(crate) fn wrapper_files_listed(
         );
     }
     found.retain(|file| !fold(file).starts_with(&third_party));
-    found.sort_by_key(|file| fold(file));
+    sort_by_folded_path(&mut found);
     let base = absolute(project);
     let files = found
         .into_iter()

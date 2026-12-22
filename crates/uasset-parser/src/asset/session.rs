@@ -13,8 +13,9 @@ use super::{
     is_binary_only_export_class, is_blueprint_graph_node_class,
 };
 
-/// FNV-1a, for the session's small maps keyed by package indexes. Their keys come from one
-/// package's own tables, so a keyed hash buys nothing over a cheap one.
+/// FNV-1a for bytes and one multiply per word, for the session's small maps keyed by package
+/// indexes. Their keys come from one package's own tables, so a keyed hash buys nothing over a
+/// cheap one.
 pub(crate) struct FnvHasher(u64);
 
 impl Default for FnvHasher {
@@ -33,6 +34,20 @@ impl Hasher for FnvHasher {
             self.0 ^= u64::from(*byte);
             self.0 = self.0.wrapping_mul(0x0100_0000_01b3);
         }
+    }
+
+    // Name and package indices are whole words; one round mixes each instead of four or eight. The
+    // FNV prime would leave a small word out of the top bits, which `HashMap` compares first.
+    fn write_u32(&mut self, word: u32) {
+        self.write_u64(word.into());
+    }
+
+    fn write_u64(&mut self, word: u64) {
+        self.0 = (self.0 ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+
+    fn write_isize(&mut self, word: isize) {
+        self.write_u64(word as u64);
     }
 }
 
@@ -196,5 +211,10 @@ mod tests {
             index(PackageIndex::from_raw(0)),
             index(PackageIndex::from_raw(1))
         );
+        // `HashMap` tells the entries of one group apart by the top seven bits.
+        let tags: std::collections::HashSet<u64> = (1..=64)
+            .map(|raw| index(PackageIndex::from_raw(raw)) >> 57)
+            .collect();
+        assert!(tags.len() > 32, "{} distinct tags", tags.len());
     }
 }

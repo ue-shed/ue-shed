@@ -15,6 +15,7 @@ import {
 	MAP_REVIEW_PLUGIN_IDS,
 	NIAGARA_PLUGIN_IDS,
 	OBSERVATORY_PLUGIN_IDS,
+	SCENE_PLUGIN_IDS,
 	validatePublicPluginBundle
 } from "./plugin-bundle.ts";
 import { PUBLIC_VERSION } from "./pack-public-packages.ts";
@@ -320,7 +321,8 @@ void test("every plugin belongs to a preset or is explicitly full-bundle-only", 
 		...AUTHORING_AUTOMATION_PLUGIN_IDS,
 		...EDITOR_HOST_PLUGIN_IDS,
 		...NIAGARA_PLUGIN_IDS,
-		...OBSERVATORY_PLUGIN_IDS
+		...OBSERVATORY_PLUGIN_IDS,
+		...SCENE_PLUGIN_IDS
 	]);
 	const plugins = await readdir(join(import.meta.dirname, "..", "unreal", "Plugins"));
 	// A new plugin otherwise ships only in the full bundle without anyone deciding so.
@@ -497,6 +499,56 @@ void test("separates Niagara's stock engine dependency from the bundle graph", a
 		);
 	} finally {
 		await rm(fixture.root, { recursive: true, force: true });
+	}
+});
+
+void test("selects scene overrides with its Core dependency and attests its contract", async () => {
+	const output = await mkdtemp(join(tmpdir(), "ue-shed-scene-plugin-"));
+	try {
+		const pluginRoot = join(output, "Plugins");
+		const repository = join(import.meta.dirname, "..");
+		for (const id of SCENE_PLUGIN_IDS) {
+			await cp(join(repository, "unreal/Plugins", id), join(pluginRoot, id), {
+				recursive: true,
+				filter: (path) => !/[/\\](Binaries|Intermediate)([/\\]|$)/u.test(path)
+			});
+		}
+		const candidateManifest = join(output, "candidate-manifest.json");
+		await writeFile(
+			candidateManifest,
+			JSON.stringify({ candidateVersion: PUBLIC_VERSION, packages: [] })
+		);
+		const result = await buildPluginBundle({
+			output: join(output, "bundle"),
+			pluginRoot,
+			candidateManifest,
+			licensePath: join(repository, "LICENSE"),
+			releaseAssetStem: `ue-shed-plugins-scene-${PUBLIC_VERSION}`,
+			releaseVersion: PUBLIC_VERSION,
+			requestedPlugins: [...SCENE_PLUGIN_IDS],
+			sourceCommit: "a".repeat(40),
+			sourceRef: `refs/tags/v${PUBLIC_VERSION}`,
+			unreal: { minimum: "5.7", maximum: "5.8" }
+		});
+		await validatePublicPluginBundle(result);
+		assert.deepEqual(
+			result.manifest.plugins.map(({ id, dependencies }) => ({ id, dependencies })),
+			[
+				{ id: "UEShedCore", dependencies: [] },
+				{ id: "UEShedScene", dependencies: ["UEShedCore"] }
+			]
+		);
+		assert.ok("contracts" in result.manifest);
+		if ("contracts" in result.manifest) {
+			assert.deepEqual(result.manifest.contracts, [
+				{ name: "ue-shed-scene-overrides", version: { major: 1, minor: 0 } }
+			]);
+		}
+		const entries = archiveEntries(result.archivePath);
+		assert.ok(entries.some((entry) => entry.includes("UEShedCore/")));
+		assert.ok(entries.some((entry) => entry.includes("UEShedScene/")));
+	} finally {
+		await rm(output, { recursive: true, force: true });
 	}
 });
 

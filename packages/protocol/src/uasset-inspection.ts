@@ -871,6 +871,25 @@ export type SavedAssetTextureExtractionEvent = Schema.Schema.Type<
 >;
 
 /**
+ * One v1.28 `extract_assets` stream event: a package's exports of the requested classes as an
+ * inspection without package metadata, or the closing `asset_summary`. Packages without such an
+ * export are not reported.
+ */
+export const SavedAssetExtractionEvent = Schema.Union([
+	Schema.Struct({
+		event: Schema.Literal("asset_package"),
+		fileBytes: NonNegativeInt,
+		inspection: SavedAssetInspection
+	}),
+	Schema.Struct({
+		event: Schema.Literal("asset_summary"),
+		...SavedAssetScanSummary.fields,
+		depth: Schema.Literal("assets")
+	})
+]).annotate({ identifier: "SavedAssetExtractionEvent" });
+export type SavedAssetExtractionEvent = Schema.Schema.Type<typeof SavedAssetExtractionEvent>;
+
+/**
  * Decodes untrusted inspection JSON into a value detached from `input`. Fails with a
  * `ContractParseError` when the shape does not match or `schema_version` is not 8.
  *

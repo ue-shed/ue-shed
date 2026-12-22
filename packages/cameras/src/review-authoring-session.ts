@@ -989,9 +989,20 @@ export const ReviewAuthoringSessionsLive = Layer.effect(
 					)
 				);
 			if (subject.status === "failed") {
-				reasons.push(
-					subject.code === "subject_not_found" ? "actor_missing" : "map_changed"
-				);
+				// An unloaded World Partition subject is not missing: the draft stays as it is
+				// until its region is loaded, unless the Review Set already makes it stale.
+				if (subject.code === "subject_unloaded") {
+					if (reasons.length === 0)
+						return {
+							recovery: `${subject.recovery} The draft is unchanged; resume again once the subject is loaded.`,
+							session,
+							status: "subject_unloaded" as const,
+							unloadedSubject: subject.unloadedSubject
+						};
+				} else
+					reasons.push(
+						subject.code === "subject_not_found" ? "actor_missing" : "map_changed"
+					);
 			} else {
 				if (subject.mapPath !== session.subject.mapPath) reasons.push("map_changed");
 				if (boundsChanged(session.subject.bounds, subject.bounds))

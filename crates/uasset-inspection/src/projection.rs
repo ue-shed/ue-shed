@@ -13,9 +13,10 @@ use serde::Serialize;
 use uasset_parser::archive::NameRef;
 use uasset_parser::asset::{
     ANIM_SEQUENCE_CLASS, CURVETABLE_CLASS, DecodedAsset, DecodedUObject, PropertyDecodeFilter,
-    SKELETON_CLASS, USERDEFINEDENUM_CLASS, USERDEFINEDSTRUCT_CLASS,
+    SKELETON_CLASS, USERDEFINEDENUM_CLASS, USERDEFINEDSTRUCT_CLASS, is_blueprint_owned_export,
+    saved_native_class,
 };
-use uasset_parser::package::Package;
+use uasset_parser::package::{Export, Package};
 use uasset_parser::property::{
     PropertyRecord, PropertyStream, PropertyTypeName, PropertyValue, RawReason, TextHistory,
     TextValue,
@@ -65,12 +66,61 @@ impl PropertyDecodeFilter for TextDecodeFilter {
     fn omit_non_text_pin_fields(&self) -> bool {
         true
     }
+
+    // Mesh vertices, transforms and cluster trees are numbers.
+    fn omit_native_bulk_arrays(&self) -> bool {
+        true
+    }
 }
 
 fn is_text_projection_read_property(package: &Package, name: NameRef) -> bool {
     package
         .resolve_name_str(name)
         .is_some_and(|name| TEXT_PROJECTION_READ_PROPERTIES.contains(&name))
+}
+
+/// Materializes only the tagged properties named in its list, at every depth: the fields of a
+/// tagged struct are matched by their own names, so a caller lists a struct and the fields it
+/// reads in it. Other records are read and validated but left out of the property streams.
+/// Properties the parser's own decoders read are decoded whatever their names.
+#[derive(Clone, Debug, Default)]
+pub struct NamedPropertyFilter {
+    names: HashSet<String>,
+}
+
+impl NamedPropertyFilter {
+    #[must_use]
+    pub fn new(names: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            names: names.into_iter().collect(),
+        }
+    }
+
+    fn named(&self, package: &Package, name: NameRef) -> bool {
+        package
+            .resolve_name_str(name)
+            .is_some_and(|name| self.names.contains(name))
+    }
+}
+
+impl PropertyDecodeFilter for NamedPropertyFilter {
+    fn decode(&self, package: &Package, record: &PropertyRecord) -> bool {
+        self.named(package, record.name)
+    }
+
+    // Reads only the record's name and keeps no state.
+    fn depends_only_on_record_header(&self) -> bool {
+        true
+    }
+
+    // Callers read the listed properties by name and never the records left out.
+    fn omit_unrequested_records(&self) -> bool {
+        true
+    }
+
+    fn may_decode_tag(&self, package: &Package, name: NameRef, _top_type: NameRef) -> bool {
+        self.named(package, name)
+    }
 }
 
 /// The property path of a text literal in a compiled function's script bytecode.
@@ -168,6 +218,26 @@ pub enum TextCoverageGapReason {
 /// unrelated properties, rows, exports, raw payloads, or package implementation details.
 #[must_use]
 pub fn project_text_asset(package: &Package, asset: &DecodedAsset) -> TextAssetProjection {
+    project_text(package, None, asset)
+}
+
+/// [`project_text_asset`] for a caller that knows which export `asset` was decoded from. Without
+/// it, an object with unread native bytes searches the package for its own export, which adds up
+/// to every pair of exports in a large map.
+#[must_use]
+pub fn project_text_export(
+    package: &Package,
+    export: &Export,
+    asset: &DecodedAsset,
+) -> TextAssetProjection {
+    project_text(package, Some(export), asset)
+}
+
+fn project_text(
+    package: &Package,
+    export: Option<&Export>,
+    asset: &DecodedAsset,
+) -> TextAssetProjection {
     let mut output = TextAssetProjection {
         occurrences: Vec::new(),
         coverage_gaps: Vec::new(),
@@ -229,10 +299,15 @@ pub fn project_text_asset(package: &Package, asset: &DecodedAsset) -> TextAssetP
                 package.resolve_name_str(property.name) == Some("Nodes")
                     && !matches!(property.value, PropertyValue::Array(_))
             }) && (object.class_path.as_str() == uasset_parser::asset::ED_GRAPH_CLASS
-                || package.exports.iter().any(|export| {
-                    export.object_path == object.object_path
-                        && uasset_parser::asset::is_blueprint_owned_export(package, export)
-                }))
+                || export.map_or_else(
+                    || {
+                        package.exports.iter().any(|export| {
+                            export.object_path == object.object_path
+                                && is_blueprint_owned_export(package, export)
+                        })
+                    },
+                    |export| is_blueprint_owned_export(package, export),
+                ))
             {
                 output.coverage_gaps.push(TextCoverageGap {
                     may_contain_text: true,
@@ -243,7 +318,7 @@ pub fn project_text_asset(package: &Package, asset: &DecodedAsset) -> TextAssetP
             }
             if package.summary.versions.uses_legacy_property_tags() && !object.tail.is_empty() {
                 output.coverage_gaps.push(TextCoverageGap {
-                    may_contain_text: legacy_tail_may_contain_text(package, object),
+                    may_contain_text: legacy_tail_may_contain_text(package, export, object),
                     object_path: object.object_path.as_str().to_owned(),
                     property_path: String::new(),
                     reason: TextCoverageGapReason::FeatureUnavailableForEngineVersion,
@@ -703,7 +778,14 @@ fn visit_text_value<F>(
     }
 }
 
-fn legacy_tail_may_contain_text(package: &Package, object: &DecodedUObject) -> bool {
+fn legacy_tail_may_contain_text(
+    package: &Package,
+    export: Option<&Export>,
+    object: &DecodedUObject,
+) -> bool {
+    if package.summary.versions.ue5 != 0 {
+        return true;
+    }
     // UE 4.27 Components/StaticMeshComponent.cpp UStaticMeshComponent::Serialize and
     // operator<<(FStaticMeshComponentLODInfo&): LOD build GUIDs, vertex colors, painted vertices;
     // InstancedStaticMesh.cpp UInstancedStaticMeshComponent::Serialize: cooked bool and bulk
@@ -712,23 +794,30 @@ fn legacy_tail_may_contain_text(package: &Package, object: &DecodedUObject) -> b
     // Their UObject/ActorComponent/PrimitiveComponent bases add no native FText. Restrict this
     // proof to exact native owners, including saved Blueprint-only inheritance. Imported
     // content classes and unknown native subclasses stay text-capable.
-    let native_class = package
-        .exports
-        .iter()
-        .find(|export| export.object_path == object.object_path)
-        .and_then(|export| uasset_parser::asset::saved_native_class(package, export))
-        .unwrap_or(object.class_path.as_str());
-    !(package.summary.versions.ue5 == 0
-        && matches!(
-            native_class,
-            "/Script/Engine.StaticMeshComponent"
-                | "/Script/Engine.InstancedStaticMeshComponent"
-                | "/Script/Engine.HierarchicalInstancedStaticMeshComponent"
-                | "/Script/Engine.SplineMeshComponent"
-                // UE 4.27 / 5.7 World.cpp, UWorld::Serialize: persistent level and
-                // reference arrays only in saved packages (PIE viewport/origin data is numeric).
-                | "/Script/Engine.World"
-        ))
+    let class_path = object.class_path.as_str();
+    let native_class = if class_path.starts_with("/Script/") {
+        class_path
+    } else {
+        export
+            .or_else(|| {
+                package
+                    .exports
+                    .iter()
+                    .find(|export| export.object_path == object.object_path)
+            })
+            .and_then(|export| saved_native_class(package, export))
+            .unwrap_or(class_path)
+    };
+    !matches!(
+        native_class,
+        "/Script/Engine.StaticMeshComponent"
+            | "/Script/Engine.InstancedStaticMeshComponent"
+            | "/Script/Engine.HierarchicalInstancedStaticMeshComponent"
+            | "/Script/Engine.SplineMeshComponent"
+            // UE 4.27 / 5.7 World.cpp, UWorld::Serialize: persistent level and
+            // reference arrays only in saved packages (PIE viewport/origin data is numeric).
+            | "/Script/Engine.World"
+    )
 }
 
 /// Property types that hold no `FText` whatever their type parameters.
@@ -784,22 +873,33 @@ fn type_may_contain_text(package: &Package, ty: &PropertyTypeName) -> bool {
             let Some(inner) = ty.parameters.first() else {
                 return true;
             };
-            if package.resolve_name_cow(inner.name).as_deref() == Some("MovieSceneFloatChannel")
-                && inner.parameters.first().is_none_or(|module| {
-                    package.resolve_name_cow(module.name).as_deref() == Some("/Script/MovieScene")
-                })
-            {
-                // UE 4.27 / 5.7 MovieSceneFloatChannel.cpp ::Serialize stores numeric
-                // curves/defaults only, even if its custom version has no decoder here.
-                return false;
-            }
-            if package.resolve_name_cow(inner.name).as_deref() == Some("EdGraphPinType")
-                && inner.parameters.first().is_none_or(|module| {
-                    package.resolve_name_cow(module.name).as_deref() == Some("/Script/Engine")
-                })
-            {
+            // The module that owns each type, by its short name. Older tags save no module.
+            let owner = match package.resolve_name_cow(inner.name).as_deref() {
+                // UE 4.27 / 5.7 MovieSceneFloatChannel.cpp and 5.7 MovieSceneDoubleChannel.cpp
+                // ::Serialize store numeric curves/defaults only, even if their custom version
+                // has no decoder here.
+                Some("MovieSceneFloatChannel" | "MovieSceneDoubleChannel") => {
+                    Some("/Script/MovieScene")
+                }
                 // EdGraphPin.cpp FEdGraphPinType::Serialize stores types/references/flags,
                 // not the pin's separate DefaultTextValue or friendly name.
+                Some("EdGraphPinType") => Some("/Script/Engine"),
+                // UE 4.27 / 5.6-5.8 NiagaraTypes.h and NiagaraParameterStore.h: a name, a type
+                // (an object reference and flags), value bytes and an offset.
+                Some(
+                    "NiagaraVariable"
+                    | "NiagaraVariableBase"
+                    | "NiagaraVariableWithOffset"
+                    | "NiagaraTypeDefinition"
+                    | "NiagaraTypeDefinitionHandle",
+                ) => Some("/Script/Niagara"),
+                _ => None,
+            };
+            if owner.is_some_and(|owner| {
+                inner.parameters.first().is_none_or(|module| {
+                    package.resolve_name_cow(module.name).as_deref() == Some(owner)
+                })
+            }) {
                 return false;
             }
             // Qualified project structs must not acquire an engine type's exemption.

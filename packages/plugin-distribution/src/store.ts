@@ -112,6 +112,10 @@ const LeaseRecord = Schema.Union([LeaseRecordV1, LeaseRecordV2]);
 const decodeLeaseRecord = Schema.decodeUnknownSync(LeaseRecord);
 
 export interface StoredPluginRelease extends CachedPluginRelease {
+	/**
+	 * The archive the variant was extracted from. Only a source variant keeps it, as the input for
+	 * compiled builds; a compiled variant drops it once extracted, so for one this path is absent.
+	 */
 	readonly artifactPath: string;
 	readonly manifest: PluginBundleManifest;
 	readonly manifestPath: string;
@@ -407,18 +411,43 @@ async function readStoredManifest(cacheRoot: string, releaseVersion: string, roo
 	return { manifest, manifestPath, metadata, root };
 }
 
+/**
+ * Whether a cached variant keeps the archive it was extracted from. A source variant keeps it: it
+ * is the pinned input that compiled builds are made from. A compiled variant drops it once
+ * extracted; its extracted files are checked against the digests recorded at extraction instead.
+ * Schema-1 records predate compiled variants and are source-only.
+ */
+function keepsArtifact(metadata: StoredMetadata): boolean {
+	return metadata.schemaVersion === 1 || metadata.artifactKind === "source";
+}
+
+/**
+ * Removes the archive a compiled variant was extracted from. Variants cached before compiled
+ * archives were dropped still hold one; its extracted files are already verified, so it is only
+ * disk space. Best effort: a failure leaves the archive for the next lease to remove.
+ */
+async function dropCompiledArtifact(root: string): Promise<void> {
+	try {
+		await rm(join(root, artifactFile), { force: true });
+	} catch {
+		// Unused by every reader of a compiled variant; the next lease tries again.
+	}
+}
+
 async function readStoredBasic(cacheRoot: string, releaseVersion: string, root: string) {
 	const storedManifest = await readStoredManifest(cacheRoot, releaseVersion, root);
 	const artifactPath = join(root, artifactFile);
-	await assertRegularCacheFile(artifactPath).catch((cause) => {
-		throw corrupt(releaseVersion, root, "Cached release artifact is unsafe.", cause);
-	});
-	const artifactDetails = await stat(artifactPath);
-	if (
-		artifactDetails.size !== storedManifest.metadata.artifactBytes ||
-		(await digestFile(artifactPath)) !== storedManifest.metadata.artifactDigest
-	) {
-		throw corrupt(releaseVersion, root, "Cached release artifact is truncated or corrupt.");
+	if (keepsArtifact(storedManifest.metadata)) {
+		await assertRegularCacheFile(artifactPath).catch((cause) => {
+			throw corrupt(releaseVersion, root, "Cached release artifact is unsafe.", cause);
+		});
+		const artifactDetails = await stat(artifactPath);
+		if (
+			artifactDetails.size !== storedManifest.metadata.artifactBytes ||
+			(await digestFile(artifactPath)) !== storedManifest.metadata.artifactDigest
+		) {
+			throw corrupt(releaseVersion, root, "Cached release artifact is truncated or corrupt.");
+		}
 	}
 	const contentRoot = join(root, "content");
 	const actualFiles = await walkRegularFiles(contentRoot);
@@ -449,6 +478,14 @@ function storedRelease(
 			manifest.releaseVersion,
 			basic.root,
 			"Cached variant identity does not match its immutable manifest and artifact."
+		);
+	}
+	// Schema-1 records predate compiled variants; `keepsArtifact` relies on that.
+	if (basic.metadata.schemaVersion === 1 && pluginBundleKind(manifest) !== "source") {
+		throw corrupt(
+			manifest.releaseVersion,
+			basic.root,
+			"Cached schema-1 record names a compiled variant; only source variants use it."
 		);
 	}
 	return {
@@ -1034,9 +1071,16 @@ export const pluginStoreLayer = (options: PluginStoreLayerOptions): Layer.Layer<
 												: { onProgress: request.onProgress }),
 											signal
 										});
-										await cp(request.artifactPath, join(stage, artifactFile), {
-											force: false
-										});
+										const artifactKind = pluginBundleKind(request.manifest);
+										if (artifactKind === "source") {
+											await cp(
+												request.artifactPath,
+												join(stage, artifactFile),
+												{
+													force: false
+												}
+											);
+										}
 										await writeFile(
 											join(stage, manifestFile),
 											request.manifestBytes,
@@ -1050,7 +1094,7 @@ export const pluginStoreLayer = (options: PluginStoreLayerOptions): Layer.Layer<
 										const metadata: StoredMetadata = {
 											artifactBytes: artifactDetails.size,
 											artifactDigest: Sha256Checksum.make(artifactDigest),
-											artifactKind: pluginBundleKind(request.manifest),
+											artifactKind,
 											cacheIdentity: identity,
 											files: Object.fromEntries(
 												Object.entries(extraction.files)
@@ -1142,6 +1186,9 @@ export const pluginStoreLayer = (options: PluginStoreLayerOptions): Layer.Layer<
 								signal,
 								async () => {
 									await access(release.cachePath);
+									if (release.artifactKind === "compiled") {
+										await dropCompiledArtifact(release.cachePath);
+									}
 									const identity = randomUUID();
 									const directory = join(
 										cacheRoot,

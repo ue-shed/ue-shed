@@ -1,5 +1,50 @@
 # @ue-shed/plugin-distribution
 
+## 0.37.0
+
+### Patch Changes
+
+- 75e0669: Compiled plugin variants no longer keep `plugins.tar.gz` in the cache. The store checks a compiled
+  variant by the SHA-256 digests of its extracted files, recorded at extraction, so the archive is
+  not needed after extraction. A compiled variant cached by an earlier release with its archive is
+  reused without a download, and leasing it removes the archive. Source variants keep their archive,
+  which compiled builds are made from.
+- @ue-shed/engine@0.37.0
+
+## 0.36.0
+
+### Patch Changes
+
+- 83ea20b: UEShedAuthoring's Save says when a package file is read-only, such as a file under source control that is not checked out, instead of reporting only that Unreal failed to save it. The result keeps the `save_failed` code.
+- @ue-shed/engine@0.36.0
+
+## 0.35.3
+
+### Patch Changes
+
+- Updated dependencies [fb7b076]
+    - @ue-shed/engine@0.35.3
+
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/engine@0.35.2
+
+## 0.35.1
+
+### Patch Changes
+
+- a3eb66f: Include `UEShedScene` in the `editor-host` plugin bundle preset (`EDITOR_HOST_PLUGIN_IDS`) so editor hosts that install a single UE 5.6+ source bundle receive both `UEShedScene` and `UEShedSceneEditor`.
+- @ue-shed/engine@0.35.1
+
+## 0.35.0
+
+### Patch Changes
+
+- Updated dependencies [bc28f99]
+    - @ue-shed/engine@0.35.0
+
 ## 0.34.1
 
 ### Patch Changes

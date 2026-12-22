@@ -24,7 +24,7 @@ pub(super) fn content_mount_points(
     cancellation: &CancellationToken,
 ) -> Result<Vec<MountPoint>, Failure> {
     let mut descriptors = plugin_descriptors(&project_root.join("Plugins"), cancellation)?;
-    descriptors.sort();
+    descriptors.sort_unstable();
     let root = project_root.to_string_lossy();
     let mut mounted = HashSet::from(["game".to_owned()]);
     let mut mounts = Vec::new();
@@ -72,7 +72,7 @@ fn plugin_descriptors(
             .collect::<Result<Vec<_>, Failure>>()?;
         // Unreal visits in directory order and keeps the first descriptor; sort so a directory
         // with several descriptors resolves the same way on every machine.
-        entries.sort();
+        entries.sort_unstable();
         let descriptor = entries.iter().find(|(path, is_dir)| {
             !is_dir
                 && path

@@ -160,8 +160,20 @@ pub(crate) fn asset_registry_dependencies<'t, T: HeaderTables + ?Sized>(
     source: &'t [u8],
     package_name: &str,
 ) -> Result<Vec<PackageDependency>, PackageError> {
-    let soft = read_soft_package_references(tables, source)?;
-    let flags = read_dependency_flags(tables, source, soft.len())?;
+    asset_registry_dependencies_around(tables, source, source, 0, package_name)
+}
+
+/// [`asset_registry_dependencies`] reading the soft package references from `leading` and the
+/// dependency flags from `source` at or after `trailing`; flags saved before it are an error.
+pub(crate) fn asset_registry_dependencies_around<'t, T: HeaderTables + ?Sized>(
+    tables: &'t T,
+    leading: &'t [u8],
+    source: &[u8],
+    trailing: usize,
+    package_name: &str,
+) -> Result<Vec<PackageDependency>, PackageError> {
+    let soft = read_soft_package_references(tables, leading)?;
+    let flags = read_dependency_flags(tables, source, trailing, soft.len())?;
     let world = ExternalActorWorld::of(package_name);
     let imports = tables.imports();
 
@@ -280,6 +292,7 @@ fn package_part(path: &str) -> &str {
 fn read_dependency_flags<'t, T: HeaderTables + ?Sized>(
     tables: &'t T,
     source: &[u8],
+    trailing: usize,
     soft_count: usize,
 ) -> Result<DependencyFlags<'t>, PackageError> {
     let summary = tables.summary();
@@ -300,8 +313,19 @@ fn read_dependency_flags<'t, T: HeaderTables + ?Sized>(
     if pre_dependency_format || registry_offset == 0 {
         return Ok(all_game());
     }
+    let readable = |offset: u64| {
+        if offset >= crate::convert::u64_from_usize(trailing) {
+            return Ok(offset);
+        }
+        Err(PackageError::new(
+            PackageErrorKind::MalformedData,
+            Some(offset),
+            "AssetRegistryData",
+            "asset registry data lies before the bytes that were read",
+        ))
+    };
     let mut reader = Reader::new(source);
-    reader.seek(registry_offset, "AssetRegistryData")?;
+    reader.seek(readable(registry_offset)?, "AssetRegistryData")?;
     let offset = reader.read_i64("AssetRegistryData.DependencyDataOffset")?;
     if offset == -1 {
         return Ok(all_game());
@@ -314,7 +338,7 @@ fn read_dependency_flags<'t, T: HeaderTables + ?Sized>(
             format!("negative dependency data offset {offset}"),
         )
     })?;
-    reader.seek(offset, "AssetRegistryDependencyData")?;
+    reader.seek(readable(offset)?, "AssetRegistryDependencyData")?;
     let import_used_in_game =
         read_bit_array(&mut reader, "AssetRegistryDependencyData.ImportUsedInGame")?;
     let soft_used_in_game = read_bit_array(

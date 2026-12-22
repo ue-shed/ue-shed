@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -397,6 +397,31 @@ describe.skipIf(!enabled)("real Unreal authoring mutation through Remote Control
 			);
 			expect(failedSave.status).toBe("failed");
 			expect(failedSave.packages[0]).toMatchObject({ retrySafe: true, status: "failed" });
+
+			// A file under source control is read-only until it is checked out. Save must name
+			// that instead of failing without a cause, and must leave the file as it was.
+			const beforeReadOnly = await readFile(assetPath);
+			await chmod(assetPath, 0o444);
+			try {
+				const readOnlySave = await Effect.runPromise(
+					connection.save({
+						contract: saveContract,
+						objectPaths: [objectPath],
+						requestId: run("read-only")
+					})
+				);
+				expect(readOnlySave.status).toBe("failed");
+				expect(readOnlySave.packages[0]).toMatchObject({
+					code: "save_failed",
+					objectPath,
+					retrySafe: true,
+					status: "failed"
+				});
+				expect(readOnlySave.packages[0]?.message).toContain("read-only");
+			} finally {
+				await chmod(assetPath, 0o666);
+			}
+			expect(Buffer.from(beforeReadOnly).equals(await readFile(assetPath))).toBe(true);
 
 			const restored = await Effect.runPromise(connection.apply(restore));
 			restore = undefined;

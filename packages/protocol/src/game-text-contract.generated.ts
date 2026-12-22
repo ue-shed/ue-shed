@@ -3,8 +3,8 @@
 
 /** The engine build and contract this host was built against. */
 export const gameTextEngineContract = {
-	buildId: "0.34.1",
-	contractHash: "218386cef44d49d67e57e22035f8f7016f690c2e9f5a5547d51cf4e1474dc9fd"
+	buildId: "0.37.0",
+	contractHash: "1689a6ec91066281ac7d3cd44fca07a207811c71b5e232e0e5bafc2804a69229"
 } as const;
 
 /**

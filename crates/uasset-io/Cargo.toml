@@ -1,6 +1,6 @@
 [package]
 name = "uasset-io"
-version = "0.34.1"
+version = "0.37.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Filesystem and process-facing IO for Unreal Engine asset inspection"
@@ -8,12 +8,14 @@ license = "MIT"
 repository = "https://github.com/ue-shed/ue-shed"
 
 [dependencies]
-game-text-index = { path = "../game-text-index" }
+game-text-index = { path = "../game-text-index", default-features = false }
 atomic-write-file = { version = "=0.3.0", default-features = false }
 crc32fast = "=1.5.0"
 fast-fs = { path = "../fast-fs" }
 mimalloc = { version = "=0.1.52", default-features = false }
 process-metrics = { path = "../process-metrics" }
+rayon = "1.11"
+regex = "=1.12.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

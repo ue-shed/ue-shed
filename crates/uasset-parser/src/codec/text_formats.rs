@@ -261,7 +261,7 @@ mod tests {
                     .iter()
                     .map(|index| PropertyTypeName {
                         name: name_ref(*index, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     })
                     .collect(),
             },

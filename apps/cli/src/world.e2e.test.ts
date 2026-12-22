@@ -1,4 +1,4 @@
-import { WorldRequest, worldPreparationContract } from "@ue-shed/world";
+import { WorldRequest, worldPreparationContract, worldPreparationContract11 } from "@ue-shed/world";
 import { Schema } from "effect";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -37,7 +37,7 @@ it("negotiates world preparation and prints native evidence through the CLI comm
 				result = {
 					schemaVersion: 1,
 					producerKind: "unreal_editor",
-					capabilities: ["world.preparation.v1"],
+					capabilities: ["world.preparation.v1", "world.preparation.spatial.v1"],
 					worldPreparationObjectPath:
 						"/Script/UEShedWorldEditor.Default__UEShedWorldLibrary"
 				};
@@ -46,7 +46,19 @@ it("negotiates world preparation and prints native evidence through the CLI comm
 				if (!isString(raw)) throw new Error("RequestJson must be a JSON string");
 				const operation = decodeWorldRequest(JSON.parse(raw));
 				expect(operation.action).toBe("describe");
-				result = { status: "described", world };
+				result =
+					operation.contract.version.minor === 1
+						? {
+								status: "described",
+								world,
+								editorWorldBounds: {
+									center: { x: 0, y: 0, z: 0 },
+									extent: { x: 10000, y: 10000, z: 2000 }
+								},
+								dataLayers: [],
+								dataLayersTruncated: false
+							}
+						: { status: "described", world };
 			}
 			response.writeHead(200, { "content-type": "application/json" });
 			response.end(JSON.stringify({ ResultJson: JSON.stringify(result) }));
@@ -73,7 +85,32 @@ it("negotiates world preparation and prints native evidence through the CLI comm
 		]);
 		expect(result.status, result.stderr).toBe(0);
 		expect(parseRecord(result.stdout)).toEqual({ status: "described", world });
-		expect(calls).toEqual(["GetCapabilityManifest", "ExecuteWorldPreparation"]);
+		const path11 = join(root, "describe-11.json");
+		await writeFile(
+			path11,
+			JSON.stringify({ contract: worldPreparationContract11, action: "describe" })
+		);
+		const result11 = await runInProcessCli([
+			"world",
+			"request",
+			path11,
+			"--endpoint",
+			`http://127.0.0.1:${address.port}`
+		]);
+		expect(result11.status, result11.stderr).toBe(0);
+		expect(parseRecord(result11.stdout)).toMatchObject({
+			status: "described",
+			world,
+			editorWorldBounds: { extent: { x: 10000, y: 10000, z: 2000 } },
+			dataLayers: [],
+			dataLayersTruncated: false
+		});
+		expect(calls).toEqual([
+			"GetCapabilityManifest",
+			"ExecuteWorldPreparation",
+			"GetCapabilityManifest",
+			"ExecuteWorldPreparation"
+		]);
 	} finally {
 		server.closeAllConnections();
 		await new Promise<void>((resolve) => server.close(() => resolve()));

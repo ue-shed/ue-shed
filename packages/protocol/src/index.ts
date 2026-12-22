@@ -513,6 +513,7 @@ export {
 	SavedAssetHeader,
 	SavedAssetHeaderExport,
 	type SavedAssetHeaderScanEntry,
+	SavedAssetExtractionEvent,
 	SavedAssetInspection,
 	SavedAssetManifestEntry,
 	SavedAssetMissingGatherableText,

@@ -270,6 +270,7 @@ fn file_signature_matches_metadata() {
             for file in [
                 File::open(entry.path()).unwrap(),
                 open_read_no_atime(&entry.path()).unwrap(),
+                open_parts_no_atime(&entry.path()).unwrap(),
             ] {
                 let metadata = file.metadata().unwrap();
                 assert!(metadata.is_file());
@@ -318,18 +319,19 @@ fn reads_match_the_standard_library() {
             .join("Deep.uasset"),
     ] {
         assert_eq!(read_no_atime(&path).unwrap(), fs::read(&path).unwrap());
-        let mut bytes = Vec::new();
-        open_read_no_atime(&path)
-            .unwrap()
-            .read_to_end(&mut bytes)
-            .unwrap();
-        assert_eq!(bytes, fs::read(&path).unwrap());
+        for open in [open_read_no_atime, open_parts_no_atime] {
+            let mut bytes = Vec::new();
+            open(&path).unwrap().read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, fs::read(&path).unwrap());
+        }
     }
     let missing = directory.0.join("missing.uasset");
     let expected = File::open(&missing).map(|_| ()).unwrap_err();
-    let actual = open_read_no_atime(&missing).map(|_| ()).unwrap_err();
-    assert_eq!(actual.kind(), expected.kind(), "{}", missing.display());
-    assert_eq!(actual.raw_os_error(), expected.raw_os_error());
+    for open in [open_read_no_atime, open_parts_no_atime] {
+        let actual = open(&missing).map(|_| ()).unwrap_err();
+        assert_eq!(actual.kind(), expected.kind(), "{}", missing.display());
+        assert_eq!(actual.raw_os_error(), expected.raw_os_error());
+    }
 
     // Opening a directory fails on Windows and succeeds on Unix; match `File::open` either way.
     match (File::open(&directory.0), open_read_no_atime(&directory.0)) {
@@ -439,15 +441,18 @@ mod windows {
 
         for _ in 0..3 {
             assert_eq!(read_no_atime(&path).unwrap(), contents);
-            let file = open_read_no_atime(&path).unwrap();
-            assert_eq!(
-                file_signature(&file).unwrap(),
-                Some((
-                    contents.len() as u64,
-                    modified_nanos(&fs::metadata(&path).unwrap())
-                ))
-            );
-            drop(file);
+            for open in [open_read_no_atime, open_parts_no_atime] {
+                let mut file = open(&path).unwrap();
+                file.read_exact(&mut [0; 1]).unwrap();
+                assert_eq!(
+                    file_signature(&file).unwrap(),
+                    Some((
+                        contents.len() as u64,
+                        modified_nanos(&fs::metadata(&path).unwrap())
+                    ))
+                );
+                drop(file);
+            }
         }
 
         assert_eq!(accessed(&path), old);

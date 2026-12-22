@@ -1,0 +1,25 @@
+{
+	"contract": { "name": "uasset-io", "version": { "major": 1, "minor": 28 } },
+	"kind": "result",
+	"requestId": "extract-assets-001",
+	"sequence": 4,
+	"result": {
+		"kind": "extract_assets",
+		"event": {
+			"event": "asset_summary",
+			"cacheHits": 0,
+			"depth": "assets",
+			"diagnostics": [],
+			"emittedAssets": 1,
+			"failedAssets": 0,
+			"inventoryComplete": false,
+			"inventoryFiles": 0,
+			"partialAssets": 0,
+			"projectRoot": "C:/Projects/Example",
+			"roots": ["C:/Projects/Example/Content"],
+			"scannedAssets": 2,
+			"schema_version": 8,
+			"skippedAssets": 1
+		}
+	}
+}

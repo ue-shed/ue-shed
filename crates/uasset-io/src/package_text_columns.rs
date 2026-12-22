@@ -78,8 +78,10 @@ use game_text_index::{Result, require};
 use serde::{Deserialize, Serialize};
 
 use crate::protocol_result::{
-    EditCapability, ProjectionStatus, SavedAssetPackageTextRecord, SavedAssetTextOccurrence,
-    TextCoverageGapReason, TextExtractionIdentity, TextExtractionLocation, TextUnresolvedReason,
+    EditCapability, ProjectionStatus, SavedAssetBlueprintClasses, SavedAssetGatherCoverage,
+    SavedAssetMissingGatherableText, SavedAssetPackageTextRecord, SavedAssetTextCoverageGap,
+    SavedAssetTextOccurrence, TextCoverageGapReason, TextExtractionIdentity,
+    TextExtractionLocation, TextGapCounts, TextUnresolvedReason,
 };
 
 mod audience;
@@ -89,22 +91,20 @@ pub mod shards;
 pub use audience::AudienceRule;
 pub use mounting::native_stored;
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Occurrence {
     pub source: String,
-    #[serde(default)]
     pub dev_notes: String,
     pub identity: TextExtractionIdentity,
     pub location: TextExtractionLocation,
     pub edit_capability: EditCapability,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gather_editor_only: Option<bool>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub copies: Vec<RepresentationCopy>,
     /// Code text the target's gather leaves out: editor-only text in a target that does not
     /// gather editor-only data. Its `gather_editor_only` is `Some(true)`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub left_out: bool,
 }
 impl From<SavedAssetTextOccurrence> for Occurrence {
@@ -121,7 +121,7 @@ impl From<SavedAssetTextOccurrence> for Occurrence {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CopyKind {
     GeneratedClass,
@@ -139,15 +139,14 @@ impl CopyKind {
         }
     }
 }
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 pub struct RepresentationCopy {
     pub object_path: String,
     pub kind: CopyKind,
     pub source: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub class_path: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub gather_editor_only: Option<bool>,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -173,26 +172,400 @@ pub enum Evidence {
         json: Option<String>,
     },
 }
-// The two persisted JSON-valued cells retain member order at this input boundary.
-#[derive(Deserialize)]
-#[serde(tag = "event", deny_unknown_fields)]
-enum EvidenceInput {
-    #[serde(rename = "text_package_record")]
-    Package {
-        #[serde(flatten)]
-        record: Box<SavedAssetPackageTextRecord<Occurrence>>,
-    },
-    #[serde(rename = "not_gatherable")]
-    NotGatherable { path: String },
-    #[serde(rename = "error")]
-    Error {
-        code: String,
-        message: String,
-        path: String,
-        #[serde(rename = "retrySafe")]
-        retry_safe: bool,
-    },
+mod value_decode {
+    use serde_json::{Map, Value};
+
+    use super::{
+        CopyKind, EditCapability, Evidence, Occurrence, ProjectionStatus, RepresentationCopy,
+        SavedAssetBlueprintClasses, SavedAssetGatherCoverage, SavedAssetMissingGatherableText,
+        SavedAssetPackageTextRecord, SavedAssetTextCoverageGap, TextCoverageGapReason,
+        TextExtractionIdentity, TextExtractionLocation, TextGapCounts, TextUnresolvedReason,
+    };
+
+    type DecodeResult<T> = std::result::Result<T, String>;
+
+    fn deny_extra(map: &Map<String, Value>, context: &str) -> DecodeResult<()> {
+        if let Some(key) = map.keys().next() {
+            return Err(format!("unknown field `{key}` in {context}"));
+        }
+        Ok(())
+    }
+
+    fn take_object(value: Value, context: &str) -> DecodeResult<Map<String, Value>> {
+        match value {
+            Value::Object(map) => Ok(map),
+            _ => Err(format!("expected object for {context}")),
+        }
+    }
+
+    fn req_string(map: &mut Map<String, Value>, field: &str) -> DecodeResult<String> {
+        match map.remove(field) {
+            Some(Value::String(text)) => Ok(text),
+            Some(_) => Err(format!("expected string for `{field}`")),
+            None => Err(format!("missing field `{field}`")),
+        }
+    }
+
+    fn opt_string(map: &mut Map<String, Value>, field: &str) -> DecodeResult<Option<String>> {
+        match map.remove(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text)),
+            Some(_) => Err(format!("expected string for `{field}`")),
+        }
+    }
+
+    fn default_string(map: &mut Map<String, Value>, field: &str) -> DecodeResult<String> {
+        match map.remove(field) {
+            None => Ok(String::new()),
+            Some(Value::String(text)) => Ok(text),
+            Some(_) => Err(format!("expected string for `{field}`")),
+        }
+    }
+
+    fn req_bool(map: &mut Map<String, Value>, field: &str) -> DecodeResult<bool> {
+        match map.remove(field) {
+            Some(Value::Bool(flag)) => Ok(flag),
+            Some(_) => Err(format!("expected bool for `{field}`")),
+            None => Err(format!("missing field `{field}`")),
+        }
+    }
+
+    fn opt_bool(map: &mut Map<String, Value>, field: &str) -> DecodeResult<Option<bool>> {
+        match map.remove(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Bool(flag)) => Ok(Some(flag)),
+            Some(_) => Err(format!("expected bool for `{field}`")),
+        }
+    }
+
+    fn default_bool(map: &mut Map<String, Value>, field: &str) -> DecodeResult<bool> {
+        match map.remove(field) {
+            None => Ok(false),
+            Some(Value::Bool(flag)) => Ok(flag),
+            Some(_) => Err(format!("expected bool for `{field}`")),
+        }
+    }
+
+    fn req_u64(map: &mut Map<String, Value>, field: &str) -> DecodeResult<u64> {
+        match map.remove(field) {
+            Some(Value::Number(num)) => num
+                .as_u64()
+                .ok_or_else(|| format!("expected u64 for `{field}`")),
+            Some(_) => Err(format!("expected u64 for `{field}`")),
+            None => Err(format!("missing field `{field}`")),
+        }
+    }
+
+    fn req_u8(map: &mut Map<String, Value>, field: &str) -> DecodeResult<u8> {
+        u8::try_from(req_u64(map, field)?).map_err(|_| format!("expected u8 for `{field}`"))
+    }
+
+    fn opt_u32(map: &mut Map<String, Value>, field: &str) -> DecodeResult<Option<u32>> {
+        match map.remove(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Number(num)) => num
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .map(Some)
+                .ok_or_else(|| format!("expected u32 for `{field}`")),
+            Some(_) => Err(format!("expected u32 for `{field}`")),
+        }
+    }
+
+    fn req_array(map: &mut Map<String, Value>, field: &str) -> DecodeResult<Vec<Value>> {
+        match map.remove(field) {
+            Some(Value::Array(items)) => Ok(items),
+            Some(_) => Err(format!("expected array for `{field}`")),
+            None => Err(format!("missing field `{field}`")),
+        }
+    }
+
+    fn default_array(map: &mut Map<String, Value>, field: &str) -> DecodeResult<Vec<Value>> {
+        match map.remove(field) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => Ok(items),
+            Some(_) => Err(format!("expected array for `{field}`")),
+        }
+    }
+
+    fn decode_gap_counts(value: Value) -> DecodeResult<TextGapCounts> {
+        let mut map = take_object(value, "TextGapCounts")?;
+        let counts = TextGapCounts {
+            unsupported_text_history: req_u64(&mut map, "unsupported_text_history")?,
+            legacy_container_element_without_type_information: req_u64(
+                &mut map,
+                "legacy_container_element_without_type_information",
+            )?,
+            feature_unavailable_for_engine_version: req_u64(
+                &mut map,
+                "feature_unavailable_for_engine_version",
+            )?,
+            property_decoder_rejected: req_u64(&mut map, "property_decoder_rejected")?,
+        };
+        deny_extra(&map, "TextGapCounts")?;
+        Ok(counts)
+    }
+
+    fn decode_identity(value: Value) -> DecodeResult<TextExtractionIdentity> {
+        let mut map = take_object(value, "TextExtractionIdentity")?;
+        let status = req_string(&mut map, "status")?;
+        let identity = match status.as_str() {
+            "resolved" => TextExtractionIdentity::Resolved {
+                namespace: req_string(&mut map, "namespace")?,
+                key: req_string(&mut map, "key")?,
+            },
+            "string_table" => TextExtractionIdentity::StringTable {
+                table_id: req_string(&mut map, "table_id")?,
+                key: req_string(&mut map, "key")?,
+            },
+            "unresolved" => TextExtractionIdentity::Unresolved {
+                reason: match req_string(&mut map, "reason")?.as_str() {
+                    "culture_invariant" => TextUnresolvedReason::CultureInvariant,
+                    "missing_key" => TextUnresolvedReason::MissingKey,
+                    other => return Err(format!("unknown unresolved reason `{other}`")),
+                },
+            },
+            other => return Err(format!("unknown identity status `{other}`")),
+        };
+        deny_extra(&map, "TextExtractionIdentity")?;
+        Ok(identity)
+    }
+
+    fn decode_location(value: Value) -> DecodeResult<TextExtractionLocation> {
+        let mut map = take_object(value, "TextExtractionLocation")?;
+        let kind = req_string(&mut map, "kind")?;
+        let location = match kind.as_str() {
+            "data_table_cell" => TextExtractionLocation::DataTableCell {
+                object_path: req_string(&mut map, "object_path")?,
+                row: req_string(&mut map, "row")?,
+                property_path: req_string(&mut map, "property_path")?,
+            },
+            "string_table_entry" => TextExtractionLocation::StringTableEntry {
+                object_path: req_string(&mut map, "object_path")?,
+                entry_key: req_string(&mut map, "entry_key")?,
+            },
+            "asset_property" => TextExtractionLocation::AssetProperty {
+                object_path: req_string(&mut map, "object_path")?,
+                class_path: req_string(&mut map, "class_path")?,
+                property_path: req_string(&mut map, "property_path")?,
+            },
+            "code_place" => TextExtractionLocation::CodePlace {
+                file: req_string(&mut map, "file")?,
+                line: opt_u32(&mut map, "line")?,
+                macro_name: req_string(&mut map, "macro_name")?,
+                wrapper: opt_string(&mut map, "wrapper")?,
+                table: opt_string(&mut map, "table")?,
+            },
+            other => return Err(format!("unknown location kind `{other}`")),
+        };
+        deny_extra(&map, "TextExtractionLocation")?;
+        Ok(location)
+    }
+
+    fn decode_copy(value: Value) -> DecodeResult<RepresentationCopy> {
+        let mut map = take_object(value, "RepresentationCopy")?;
+        let copy = RepresentationCopy {
+            object_path: req_string(&mut map, "object_path")?,
+            kind: match req_string(&mut map, "kind")?.as_str() {
+                "generated_class" => CopyKind::GeneratedClass,
+                "class_default" => CopyKind::ClassDefault,
+                "skeleton" => CopyKind::Skeleton,
+                "instance" => CopyKind::Instance,
+                other => return Err(format!("unknown copy kind `{other}`")),
+            },
+            source: req_string(&mut map, "source")?,
+            class_path: opt_string(&mut map, "class_path")?,
+            gather_editor_only: opt_bool(&mut map, "gather_editor_only")?,
+        };
+        deny_extra(&map, "RepresentationCopy")?;
+        Ok(copy)
+    }
+
+    fn decode_occurrence(value: Value) -> DecodeResult<Occurrence> {
+        let mut map = take_object(value, "Occurrence")?;
+        let source = req_string(&mut map, "source")?;
+        let dev_notes = default_string(&mut map, "dev_notes")?;
+        let identity = decode_identity(
+            map.remove("identity")
+                .ok_or_else(|| "missing field `identity`".to_owned())?,
+        )?;
+        let location = decode_location(
+            map.remove("location")
+                .ok_or_else(|| "missing field `location`".to_owned())?,
+        )?;
+        let edit_capability = match req_string(&mut map, "edit_capability")?.as_str() {
+            "source_editable" => EditCapability::SourceEditable,
+            "read_only" => EditCapability::ReadOnly,
+            other => return Err(format!("unknown edit_capability `{other}`")),
+        };
+        let gather_editor_only = opt_bool(&mut map, "gather_editor_only")?;
+        let copies = default_array(&mut map, "copies")?
+            .into_iter()
+            .map(decode_copy)
+            .collect::<DecodeResult<Vec<_>>>()?;
+        let left_out = default_bool(&mut map, "left_out")?;
+        deny_extra(&map, "Occurrence")?;
+        Ok(Occurrence {
+            source,
+            dev_notes,
+            identity,
+            location,
+            edit_capability,
+            gather_editor_only,
+            copies,
+            left_out,
+        })
+    }
+
+    fn decode_gap_sample(value: Value) -> DecodeResult<SavedAssetTextCoverageGap> {
+        let mut map = take_object(value, "SavedAssetTextCoverageGap")?;
+        let sample = SavedAssetTextCoverageGap {
+            may_contain_text: opt_bool(&mut map, "may_contain_text")?,
+            object_path: req_string(&mut map, "object_path")?,
+            property_path: req_string(&mut map, "property_path")?,
+            reason: match req_string(&mut map, "reason")?.as_str() {
+                "unsupported_text_history" => TextCoverageGapReason::UnsupportedTextHistory,
+                "legacy_container_element_without_type_information" => {
+                    TextCoverageGapReason::LegacyContainerElementWithoutTypeInformation
+                }
+                "feature_unavailable_for_engine_version" => {
+                    TextCoverageGapReason::FeatureUnavailableForEngineVersion
+                }
+                "property_decoder_rejected" => TextCoverageGapReason::PropertyDecoderRejected,
+                other => return Err(format!("unknown gap reason `{other}`")),
+            },
+        };
+        deny_extra(&map, "SavedAssetTextCoverageGap")?;
+        Ok(sample)
+    }
+
+    fn decode_gather_coverage(value: Value) -> DecodeResult<SavedAssetGatherCoverage> {
+        let mut map = take_object(value, "SavedAssetGatherCoverage")?;
+        let runtime_sites = req_u64(&mut map, "runtimeSites")?;
+        let missing = req_u64(&mut map, "missing")?;
+        let missing_samples = req_array(&mut map, "missingSamples")?
+            .into_iter()
+            .map(|item| {
+                let mut m = take_object(item, "SavedAssetMissingGatherableText")?;
+                let sample = SavedAssetMissingGatherableText {
+                    namespace: req_string(&mut m, "namespace")?,
+                    key: req_string(&mut m, "key")?,
+                    source: req_string(&mut m, "source")?,
+                    site: req_string(&mut m, "site")?,
+                };
+                deny_extra(&m, "SavedAssetMissingGatherableText")?;
+                Ok(sample)
+            })
+            .collect::<DecodeResult<Vec<_>>>()?;
+        deny_extra(&map, "SavedAssetGatherCoverage")?;
+        Ok(SavedAssetGatherCoverage {
+            runtime_sites,
+            missing,
+            missing_samples,
+        })
+    }
+
+    fn decode_blueprint_classes(value: Value) -> DecodeResult<SavedAssetBlueprintClasses> {
+        let mut map = take_object(value, "SavedAssetBlueprintClasses")?;
+        let classes = SavedAssetBlueprintClasses {
+            blueprint: req_string(&mut map, "blueprint")?,
+            generated_class: req_string(&mut map, "generatedClass")?,
+            class_default: opt_string(&mut map, "classDefault")?,
+            skeleton_class: opt_string(&mut map, "skeletonClass")?,
+            skeleton_class_default: opt_string(&mut map, "skeletonClassDefault")?,
+        };
+        deny_extra(&map, "SavedAssetBlueprintClasses")?;
+        Ok(classes)
+    }
+
+    pub(super) fn decode_evidence(
+        value: Value,
+        error_json: Option<String>,
+        blueprint_json: Option<String>,
+    ) -> DecodeResult<Evidence> {
+        let mut map = take_object(value, "Evidence")?;
+        let event = req_string(&mut map, "event")?;
+        match event.as_str() {
+            "text_package_record" => {
+                let file_bytes = req_u64(&mut map, "fileBytes")?;
+                let path = req_string(&mut map, "path")?;
+                let package_name = opt_string(&mut map, "packageName")?;
+                let asset_class = opt_string(&mut map, "assetClass")?;
+                let schema_version = req_u8(&mut map, "schema_version")?;
+                let status = match req_string(&mut map, "status")?.as_str() {
+                    "complete" => ProjectionStatus::Complete,
+                    "partial" => ProjectionStatus::Partial,
+                    other => return Err(format!("unknown status `{other}`")),
+                };
+                let decode_errors = req_u64(&mut map, "decodeErrors")?;
+                let occurrences = req_array(&mut map, "occurrences")?
+                    .into_iter()
+                    .map(decode_occurrence)
+                    .collect::<DecodeResult<Vec<_>>>()?;
+                let gap_counts = decode_gap_counts(
+                    map.remove("gapCounts")
+                        .ok_or_else(|| "missing field `gapCounts`".to_owned())?,
+                )?;
+                let text_gap_counts = match map.remove("textGapCounts") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(decode_gap_counts(v)?),
+                };
+                let gap_samples = req_array(&mut map, "gapSamples")?
+                    .into_iter()
+                    .map(decode_gap_sample)
+                    .collect::<DecodeResult<Vec<_>>>()?;
+                let gather_coverage = match map.remove("gatherCoverage") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(decode_gather_coverage(v)?),
+                };
+                let blueprint_classes = default_array(&mut map, "blueprintClasses")?
+                    .into_iter()
+                    .map(decode_blueprint_classes)
+                    .collect::<DecodeResult<Vec<_>>>()?;
+                deny_extra(&map, "SavedAssetPackageTextRecord")?;
+                Ok(Evidence::Package {
+                    record: Box::new(SavedAssetPackageTextRecord {
+                        file_bytes,
+                        path,
+                        package_name,
+                        asset_class,
+                        schema_version,
+                        status,
+                        decode_errors,
+                        occurrences,
+                        gap_counts,
+                        text_gap_counts,
+                        gap_samples,
+                        gather_coverage,
+                        blueprint_classes,
+                    }),
+                    blueprint_json,
+                })
+            }
+            "not_gatherable" => {
+                let path = req_string(&mut map, "path")?;
+                deny_extra(&map, "Evidence::NotGatherable")?;
+                Ok(Evidence::NotGatherable { path })
+            }
+            "error" => {
+                let code = req_string(&mut map, "code")?;
+                let message = req_string(&mut map, "message")?;
+                let path = req_string(&mut map, "path")?;
+                let retry_safe = req_bool(&mut map, "retrySafe")?;
+                deny_extra(&map, "Evidence::Error")?;
+                Ok(Evidence::Error {
+                    code,
+                    message,
+                    path,
+                    retry_safe,
+                    json: error_json,
+                })
+            }
+            other => Err(format!("unknown event `{other}`")),
+        }
+    }
 }
+
 impl<'de> Deserialize<'de> for Evidence {
     fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> std::result::Result<Self, D::Error> {
         use serde::de::Error;
@@ -209,27 +582,7 @@ impl<'de> Deserialize<'de> for Evidence {
             None
         };
         let blueprint_json = value.get("blueprintClasses").map(cell).transpose()?;
-        Ok(
-            match serde_json::from_value(value).map_err(D::Error::custom)? {
-                EvidenceInput::Package { record } => Self::Package {
-                    record,
-                    blueprint_json,
-                },
-                EvidenceInput::NotGatherable { path } => Self::NotGatherable { path },
-                EvidenceInput::Error {
-                    code,
-                    message,
-                    path,
-                    retry_safe,
-                } => Self::Error {
-                    code,
-                    message,
-                    path,
-                    retry_safe,
-                    json: error_json,
-                },
-            },
-        )
+        value_decode::decode_evidence(value, error_json, blueprint_json).map_err(D::Error::custom)
     }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]

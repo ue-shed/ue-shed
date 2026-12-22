@@ -29,6 +29,12 @@ public:
 #else
 	FUEShedOffscreenViewport(FViewport*, FViewportClient* Client) : FDummyViewport(Client) {}
 #endif
+	/**
+	 * No debug canvas on any engine. FEditorViewportClient::Draw sends stats, on-screen messages and
+	 * UDebugDrawService output to it; UE 5.7's FDummyViewport(Client) creates one that would paint
+	 * them over the frame, 5.8's protected constructor leaves it null. Both draws skip a null one.
+	 */
+	virtual FCanvas* GetDebugCanvas() override { return nullptr; }
 	/** Never calls SetupHDR: the target stays SDR (PF_A2B10G10R10). */
 	void BeginInit(const FIntPoint Size)
 	{

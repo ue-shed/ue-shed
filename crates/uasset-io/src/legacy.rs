@@ -5,7 +5,6 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 
@@ -13,6 +12,7 @@ use serde_json::{Value, json};
 use uasset_inspection::generic::write_inspection_json;
 
 use crate::direct_executor;
+use crate::json_lines::{json_line, tagged_json_line, write_lines};
 use crate::protocol::{
     Contract, ContractVersion, Operation, ProjectSelection, Request, ResourceLimits,
     ScanDepth as ProtocolScanDepth, ScanFilters as ProtocolScanFilters,
@@ -30,6 +30,25 @@ const EXIT_USAGE: u8 = 64;
 const DEFAULT_SAVED_WORLD_MAXIMUM_ASSETS: usize = 100_000;
 
 pub fn run(arguments: Vec<OsString>) -> u8 {
+    if let Some((first, rest)) = arguments.split_first()
+        && let Some(command) = first.to_str()
+    {
+        if command == "index" {
+            return crate::legacy_index::run(rest);
+        }
+        if command == "diff" {
+            return crate::legacy_diff::run(rest);
+        }
+        if let Some(exit_code) = crate::legacy_query::try_run(command, rest) {
+            return exit_code;
+        }
+        if let Some(exit_code) = crate::legacy_composed::try_run(command, rest) {
+            return exit_code;
+        }
+        if let Some(exit_code) = crate::legacy_mesh_audit::try_run(command, rest) {
+            return exit_code;
+        }
+    }
     match Command::parse(arguments) {
         Ok(Command::Help) => write_stdout(HELP.as_bytes()),
         Ok(Command::Version) => {
@@ -404,9 +423,9 @@ fn utf8_option_value(value: &OsString, flag: &str) -> Result<String, String> {
 
 fn read_scan_path_list(value: &OsString) -> Result<Vec<PathBuf>, String> {
     let path = PathBuf::from(value);
-    let file = File::open(&path)
+    let bytes = std::fs::read(&path)
         .map_err(|error| format!("--path-list {} is not readable: {error}", path.display()))?;
-    let paths = serde_json::from_reader::<_, Vec<String>>(file).map_err(|error| {
+    let paths = serde_json::from_slice::<Vec<String>>(&bytes).map_err(|error| {
         format!(
             "--path-list {} must be a JSON array of UTF-8 paths: {error}",
             path.display()
@@ -723,62 +742,27 @@ fn request(
 
 fn emit_scan_output(output: direct_executor::ScanOutput) -> u8 {
     let partial = output.partial;
-    for diagnostic in output.diagnostics {
-        if write_json_line(&json!({
-            "event": "error",
-            "code": diagnostic.code,
-            "message": diagnostic.message,
-            "path": diagnostic.path,
-            "retrySafe": diagnostic.retry_safe,
-        })) != EXIT_SUCCESS
-        {
-            return EXIT_IO;
-        }
+    let mut status = emit_diagnostics(output.diagnostics);
+    if status == EXIT_SUCCESS {
+        status = emit_lines(output.inventory, |entry, out| {
+            tagged_json_line(out, "inventory", &entry)
+        });
     }
-    for entry in output.inventory {
-        let mut value = match serde_json::to_value(entry) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize inventory output: {error}");
-                return EXIT_INTERNAL;
-            }
-        };
-        value["event"] = Value::String("inventory".to_owned());
-        if write_json_value_line(&value) != EXIT_SUCCESS {
-            return EXIT_IO;
-        }
+    if status == EXIT_SUCCESS {
+        status = emit_lines(output.entries, |entry, out| {
+            tagged_json_line(out, "asset", &entry)
+        });
     }
-    for entry in output.entries {
-        let mut value = match serde_json::to_value(entry) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize scan output: {error}");
-                return EXIT_INTERNAL;
-            }
-        };
-        value["event"] = Value::String("asset".to_owned());
-        if write_json_value_line(&value) != EXIT_SUCCESS {
-            return EXIT_IO;
-        }
+    if status == EXIT_SUCCESS {
+        status = emit_lines(vec![output.summary], |summary, out| {
+            tagged_json_line(out, "summary", &summary)
+        });
     }
-    let mut summary = match serde_json::to_value(output.summary) {
-        Ok(value) => value,
-        Err(error) => {
-            eprintln!("uasset: failed to serialize scan summary: {error}");
-            return EXIT_INTERNAL;
-        }
-    };
-    summary["event"] = Value::String("summary".to_owned());
-    if summary.get("inventoryComplete").is_some_and(Value::is_null) {
-        summary["inventoryComplete"] = Value::Bool(false);
+    if status == EXIT_SUCCESS && partial {
+        EXIT_PARTIAL
+    } else {
+        status
     }
-    if summary.get("inventoryFiles").is_some_and(Value::is_null) {
-        summary["inventoryFiles"] = Value::from(0_u64);
-    }
-    if write_json_value_line(&summary) != EXIT_SUCCESS {
-        return EXIT_IO;
-    }
-    if partial { EXIT_PARTIAL } else { EXIT_SUCCESS }
 }
 
 fn emit_projection_output(
@@ -786,32 +770,48 @@ fn emit_projection_output(
     diagnostics: Vec<direct_executor::Diagnostic>,
     partial: bool,
 ) -> u8 {
-    for diagnostic in diagnostics {
-        if write_json_line(&json!({
-            "event": "error",
-            "code": diagnostic.code,
-            "message": diagnostic.message,
-            "path": diagnostic.path,
-            "retrySafe": diagnostic.retry_safe,
-        })) != EXIT_SUCCESS
-        {
-            return EXIT_IO;
+    let mut status = emit_diagnostics(diagnostics);
+    if status == EXIT_SUCCESS {
+        status = emit_lines(results, |result, out| match result {
+            ResultFrame::ExtractText { event } => json_line(out, &event),
+            ResultFrame::ExtractTexture { event } => json_line(out, &event),
+            _ => json_line(out, &Value::Null),
+        });
+    }
+    if status == EXIT_SUCCESS && partial {
+        EXIT_PARTIAL
+    } else {
+        status
+    }
+}
+
+fn emit_diagnostics(diagnostics: Vec<direct_executor::Diagnostic>) -> u8 {
+    emit_lines(diagnostics, |diagnostic, out| {
+        json_line(
+            out,
+            &json!({
+                "event": "error",
+                "code": diagnostic.code,
+                "message": diagnostic.message,
+                "path": diagnostic.path,
+                "retrySafe": diagnostic.retry_safe,
+            }),
+        )
+    })
+}
+
+/// Writes `items` to stdout as `line` renders them, in order.
+fn emit_lines<T: Send>(
+    items: Vec<T>,
+    line: impl Fn(T, &mut Vec<u8>) -> serde_json::Result<()> + Sync,
+) -> u8 {
+    match write_lines(&mut io::stdout(), items, line) {
+        Ok(()) => EXIT_SUCCESS,
+        Err(error) => {
+            eprintln!("uasset: could not write scan output: {error}");
+            EXIT_IO
         }
     }
-    for result in results {
-        let value = match serde_json::to_value(result) {
-            Ok(value) => value,
-            Err(error) => {
-                eprintln!("uasset: failed to serialize projection output: {error}");
-                return EXIT_INTERNAL;
-            }
-        };
-        let event = value.get("event").cloned().unwrap_or(Value::Null);
-        if write_json_value_line(&event) != EXIT_SUCCESS {
-            return EXIT_IO;
-        }
-    }
-    if partial { EXIT_PARTIAL } else { EXIT_SUCCESS }
 }
 
 fn read_input(input: &Input) -> io::Result<Vec<u8>> {
@@ -851,10 +851,6 @@ fn write_json_line<T: serde::Serialize>(value: &T) -> u8 {
             EXIT_INTERNAL
         }
     }
-}
-
-fn write_json_value_line(value: &Value) -> u8 {
-    write_json_line(value)
 }
 
 fn write_stdout(bytes: &[u8]) -> u8 {
@@ -905,19 +901,33 @@ fn emit_failure(
     }
 }
 
-const USAGE: &str = "Usage: uasset <inspect|authoring|animation|scan|saved-world> <path> [options]";
+const USAGE: &str = "Usage: uasset <info|names|exp|dt|query|effective|volumes|diff|index|inspect|authoring|animation|mesh-components|morph-targets|body-setups|curves|scan|saved-world> <path> [options]";
 
-const HELP: &str = "\
-uasset — Unreal asset inspection and project IO\n\n\
-Commands:\n\
-  inspect     Inspect one package as text or JSON.\n\
-  authoring   Emit the typed authoring snapshot for one DataTable package.\n\
-  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n\
-  scan        Scan selected project packages, optionally at header depth.\n\
-  saved-world Read one saved map and resolve actor transforms.\n\
-              --skipped-properties package|export (default package): one\n\
-              skipped_property entry per package, or one per affected export.\n\n\
-Protocol operations use the same native direct executors as these human adapters.\n";
+const HELP: &str = concat!(
+    "uasset — Unreal asset inspection and project IO\n\n",
+    "Commands:\n",
+    "  info        Show package header summary, version, imports, and exports.\n",
+    "  names       List the full package name table (header-only), optionally filtered by regex.\n",
+    "  exp         Inspect and filter exports inside one package (--class/--name/--where/--fields).\n",
+    "  dt          Inspect and filter DataTable rows (--rows/--where/--fields/--format table).\n",
+    "  query       Header-first parallel query across directories or package files.\n",
+    "  effective   Effective property values of exports, resolved through their archetypes.\n",
+    "  volumes     World-space box, sphere and capsule components of actors placed in maps.\n",
+    "  diff        Semantic value-by-value diff of two saved packages (exit 0 identical, 1 changed).\n",
+    "  index       Project Index diagnostics (refresh|status|export|seed|warm|deps|refs|closure|why|namegrep|cook|subclasses).\n",
+    "  inspect     Inspect one package as text or JSON.\n",
+    "  authoring   Emit the typed authoring snapshot for one DataTable package.\n",
+    "  animation   Summarize saved animation timing, tracks, curves and notifies (--format json).\n",
+    "  mesh-components  Count saved mesh instances and audit painted vertex colours (JSON).\n",
+    "  morph-targets    List saved morph deltas the engine's delta codec clamps or drops (JSON).\n",
+    "  body-setups      Summarize saved body setup collision shapes and settings (JSON).\n",
+    "  curves           Evaluate saved rich curves with the engine's FRichCurve::Eval (JSON).\n",
+    "  scan        Scan selected project packages, optionally at header depth.\n",
+    "  saved-world Read one saved map and resolve actor transforms.\n",
+    "              --skipped-properties package|export (default package): one\n",
+    "              skipped_property entry per package, or one per affected export.\n\n",
+    "Protocol operations use the same native direct executors as these human adapters.\n"
+);
 
 #[cfg(test)]
 mod tests {

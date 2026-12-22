@@ -1,0 +1,28 @@
+{
+	"contract": {
+		"name": "ue-shed-world-preparation",
+		"version": {
+			"major": 1,
+			"minor": 0
+		}
+	},
+	"action": "acquire",
+	"leaseId": "lease-bad-minor",
+	"leaseMs": 120000,
+	"requirements": {
+		"world": {
+			"worldId": "world",
+			"projectName": "Fixture",
+			"mapPath": "/Game/Fixture",
+			"partitioned": true,
+			"streamingEnabled": true
+		},
+		"targets": [
+			{
+				"kind": "world_bounds"
+			}
+		],
+		"dataLayers": [],
+		"maximumActors": 500
+	}
+}

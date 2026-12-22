@@ -313,7 +313,7 @@ camera. It records JSON evidence and a PNG. Set `UE_SHED_UNREAL_ENGINE_ROOT` bef
 The native proof now routes exclusions through real shared renderer sessions for both viewport and
 SceneCapture. A loaded actor is left out with everything it draws: static, instanced and skeletal
 meshes with opaque, masked or translucent materials, and the child actors its components spawned.
-Nanite meshes, terrain, actors that draw nothing and unloaded actors produce diagnostics instead of
+Nanite meshes are left out too. Terrain, actors that draw nothing and unloaded actors produce diagnostics instead of
 silently omitting an exclusion.
 Crash, explicit conflict/file recovery, lease expiry, replacement-menu adoption and 1/6/37-camera
 fixture measurements are covered by the hardening runners. Larger production maps and broader

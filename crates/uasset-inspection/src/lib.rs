@@ -4,18 +4,30 @@
 //! caches, and scheduling. These projections are the portable ownership boundary used by native
 //! IO and the WebAssembly adapter.
 
+extern crate alloc;
+
 pub mod animation;
+pub mod archetype;
 pub mod authoring;
 pub mod blueprint;
 pub mod blueprint_classes;
 pub mod blueprint_diff;
 pub mod blueprint_text;
+pub mod body_setups;
+pub mod component_shapes;
+pub mod component_transform;
+pub mod composed_world;
 pub mod decoded_exports;
 pub mod gather_coverage;
 pub mod generic;
 pub mod level_sequence;
+pub mod mesh_components;
+pub mod morph_targets;
+pub mod package_diff;
 pub mod package_header;
 pub mod projection;
+pub mod query;
+pub mod rich_curve;
 pub mod saved_inspection;
 pub mod saved_world;
 pub mod saved_world_wire;

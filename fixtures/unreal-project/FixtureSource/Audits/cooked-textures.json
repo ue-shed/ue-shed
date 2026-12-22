@@ -1,0 +1,246 @@
+[
+	{
+		"name": "T_Cook_Opaque_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_Alpha_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_NoAlpha_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"compressionNoAlpha": true
+	},
+	{
+		"name": "T_Cook_ForceAlpha_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"compressionForceAlpha": true
+	},
+	{
+		"name": "T_Cook_Normal_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_WorldNormalMap",
+		"compression": "TC_Normalmap",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_Masks_256",
+		"width": 256,
+		"height": 256,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Masks",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_GrayLinear_128",
+		"width": 128,
+		"height": 128,
+		"sourceFormat": "TSF_G8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Grayscale",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_GraySRGB_128",
+		"width": 128,
+		"height": 128,
+		"sourceFormat": "TSF_G8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Grayscale"
+	},
+	{
+		"name": "T_Cook_BC7_512",
+		"width": 512,
+		"height": 512,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_BC7"
+	},
+	{
+		"name": "T_Cook_HDR_64",
+		"width": 64,
+		"height": 64,
+		"sourceFormat": "TSF_RGBA16F",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_HDR",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_HDRCompressed_64",
+		"width": 64,
+		"height": 64,
+		"sourceFormat": "TSF_RGBA16F",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_HDR_Compressed",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_HDRSourceIcon_64",
+		"width": 64,
+		"height": 64,
+		"sourceFormat": "TSF_RGBA16F",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_UI",
+		"compression": "TC_EditorIcon",
+		"sRGB": false,
+		"mipGeneration": "TMGS_NoMipmaps"
+	},
+	{
+		"name": "T_Cook_AlphaChannel_128",
+		"width": 128,
+		"height": 128,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Alpha",
+		"sRGB": false
+	},
+	{
+		"name": "T_Cook_UI_300x180",
+		"width": 300,
+		"height": 180,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker-alpha",
+		"textureGroup": "TEXTUREGROUP_UI",
+		"compression": "TC_EditorIcon",
+		"mipGeneration": "TMGS_NoMipmaps"
+	},
+	{
+		"name": "T_Cook_LODBias_1024",
+		"width": 1024,
+		"height": 1024,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"lodBias": 2
+	},
+	{
+		"name": "T_Cook_LODBiasNoMips_512",
+		"width": 512,
+		"height": 512,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"mipGeneration": "TMGS_NoMipmaps",
+		"lodBias": 1
+	},
+	{
+		"name": "T_Cook_MaxSize_1024x512",
+		"width": 1024,
+		"height": 512,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "stripes",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"maxTextureSize": 256
+	},
+	{
+		"name": "T_Cook_NonMultiple4_130x66",
+		"width": 130,
+		"height": 66,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_NonPow2_300x180",
+		"width": 300,
+		"height": 180,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_NeverStream_512",
+		"width": 512,
+		"height": 512,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"neverStream": true
+	},
+	{
+		"name": "T_Cook_PadPow2_200x100",
+		"width": 200,
+		"height": 100,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"powerOfTwoMode": "PadToPowerOfTwo"
+	},
+	{
+		"name": "T_Cook_CompressionNone_128",
+		"width": 128,
+		"height": 128,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"compressionNone": true
+	},
+	{
+		"name": "T_Cook_ColorLookup_256x16",
+		"width": 256,
+		"height": 16,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "stripes",
+		"textureGroup": "TEXTUREGROUP_ColorLookupTable",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_Tiny_2x2",
+		"width": 2,
+		"height": 2,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default"
+	},
+	{
+		"name": "T_Cook_Adjusted_128",
+		"width": 128,
+		"height": 128,
+		"sourceFormat": "TSF_BGRA8",
+		"pattern": "checker",
+		"textureGroup": "TEXTUREGROUP_World",
+		"compression": "TC_Default",
+		"adjustMaxAlpha": 0.5
+	}
+]

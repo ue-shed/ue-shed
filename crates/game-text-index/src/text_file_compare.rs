@@ -679,7 +679,8 @@ fn rollup(changes: &[TextFileChange]) -> Vec<TextFileAsset> {
     groups
         .into_values()
         .flat_map(|mut assets| {
-            assets.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.asset.cmp(&b.asset)));
+            assets
+                .sort_unstable_by(|a, b| b.count.cmp(&a.count).then_with(|| a.asset.cmp(&b.asset)));
             assets.truncate(ROLLUP);
             assets
         })

@@ -115,6 +115,20 @@ pub fn open_read_no_atime(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Opens a file as [`open_read_no_atime`] does, for reading only parts of it: the system is asked
+/// not to read ahead, so it reads from the drive little more than the caller asks for. Prefer
+/// [`open_read_no_atime`] for reading a file from start to end.
+pub fn open_parts_no_atime(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    {
+        platform::open_parts_no_atime(path)
+    }
+    #[cfg(not(windows))]
+    {
+        File::open(path)
+    }
+}
+
 /// A file's contents, as [`std::fs::read`] gives them, opened with [`open_read_no_atime`].
 pub fn read_no_atime(path: &Path) -> io::Result<Vec<u8>> {
     let mut file = open_read_no_atime(path)?;

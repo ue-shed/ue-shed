@@ -39,6 +39,7 @@ export const CompanionCapabilityManifest = Schema.Struct({
 	windowActivationObjectPath: Schema.optional(Schema.String),
 	foregroundResponsivenessObjectPath: Schema.optionalKey(Schema.NonEmptyString),
 	worldPreparationObjectPath: Schema.optionalKey(Schema.String),
+	sceneOverridesObjectPath: Schema.optionalKey(Schema.String),
 	scenariosObjectPath: Schema.optional(Schema.String),
 	capabilities: Schema.Array(Schema.String),
 	authoringLimits: Schema.optional(

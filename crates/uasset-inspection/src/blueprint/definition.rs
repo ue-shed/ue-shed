@@ -253,7 +253,7 @@ pub(super) fn project(
                 }),
             });
         }
-        nodes.sort_by(|a, b| a.object_path.cmp(&b.object_path));
+        nodes.sort_unstable_by(|a, b| a.object_path.cmp(&b.object_path));
         // A malformed saved graph must remain bounded and visibly incomplete.
         let mut states = HashMap::<&str, u8>::new();
         let children: HashMap<_, _> = nodes

@@ -70,6 +70,15 @@ void UUEShedCoreLibrary::GetCapabilityManifest(FString& ResultJson)
 		Root->SetStringField(TEXT("worldPreparationObjectPath"),
 			TEXT("/Script/UEShedWorldEditor.Default__UEShedWorldLibrary"));
 		Capabilities.Add(MakeShared<FJsonValueString>(TEXT("world.preparation.v1")));
+		Capabilities.Add(MakeShared<FJsonValueString>(TEXT("world.preparation.spatial.v1")));
+	}
+	if (FModuleManager::Get().IsModuleLoaded(TEXT("UEShedScene")))
+	{
+		Root->SetStringField(TEXT("sceneOverridesObjectPath"),
+			TEXT("/Script/UEShedScene.Default__UEShedSceneLibrary"));
+		Capabilities.Add(MakeShared<FJsonValueString>(TEXT("scene.overrides.v1")));
+		if (FModuleManager::Get().IsModuleLoaded(TEXT("UEShedSceneEditor")))
+			Capabilities.Add(MakeShared<FJsonValueString>(TEXT("scene.overrides.editor.v1")));
 	}
 	if (FModuleManager::Get().IsModuleLoaded(TEXT("UEShedAuthoring")))
 	{

@@ -20,15 +20,24 @@ export const UnrealEditorArgument = Schema.NonEmptyString.check(
 );
 
 /**
- * Launch options shared by the plain launcher and supervised sessions: `startupMap` opens that
- * map; `logPath` is an absolute `-abslog` path whose folder is created; `sourceControl:
- * "disabled"` passes `-SCCProvider=None` for this run only; `additionalArguments` are other
- * editor switches, refusing those the launcher owns (see `reservedUnrealEditorArgument`).
+ * Sets UWorldPartitionEditorPerProjectUserSettings' `bDisableLoadingOfLastLoadedRegions` (UE 5)
+ * for one run: a partitioned map opens without restoring its last loaded regions, so only
+ * always-loaded actors load until regions are loaded explicitly. No saved setting changes.
+ */
+export const unrealCleanWorldPartitionStartupArgument =
+	"-ini:EditorPerProjectUserSettings:[/Script/Engine.WorldPartitionEditorPerProjectUserSettings]:bDisableLoadingOfLastLoadedRegions=True";
+
+/**
+ * Per-run launch options: `startupMap`; `logPath`, an absolute `-abslog` path; `sourceControl:
+ * "disabled"` (`-SCCProvider=None`); `worldPartitionRegions: "none"` (see
+ * `unrealCleanWorldPartitionStartupArgument`); `additionalArguments`, other switches the launcher
+ * does not own (see `reservedUnrealEditorArgument`).
  */
 export const UnrealEditorLaunchOptionFields = {
 	startupMap: Schema.optional(UnrealStartupMap),
 	logPath: Schema.optional(Schema.NonEmptyString.check(Schema.isMaxLength(4096))),
 	sourceControl: Schema.optional(Schema.Literals(["project", "disabled"])),
+	worldPartitionRegions: Schema.optional(Schema.Literals(["restore", "none"])),
 	additionalArguments: Schema.optional(
 		Schema.Array(UnrealEditorArgument).check(Schema.isMaxLength(64))
 	)
@@ -39,6 +48,7 @@ export interface UnrealEditorLaunchOptions {
 	readonly startupMap?: string | undefined;
 	readonly logPath?: string | undefined;
 	readonly sourceControl?: "project" | "disabled" | undefined;
+	readonly worldPartitionRegions?: "restore" | "none" | undefined;
 	readonly additionalArguments?: readonly string[] | undefined;
 }
 
@@ -107,6 +117,9 @@ export function unrealEditorOptionArguments(options: UnrealEditorLaunchOptions):
 	return [
 		...(options.logPath === undefined ? [] : [`-abslog=${resolve(options.logPath)}`]),
 		...(options.sourceControl === "disabled" ? ["-SCCProvider=None"] : []),
+		...(options.worldPartitionRegions === "none"
+			? [unrealCleanWorldPartitionStartupArgument]
+			: []),
 		...(options.additionalArguments ?? [])
 	];
 }

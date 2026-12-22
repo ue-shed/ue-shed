@@ -656,16 +656,13 @@ struct FUEShedCameraRenderSession::FState
 				OffscreenRealtime->ActiveTarget = nullptr;
 		};
 		{
+			// The target has no debug canvas, so stats and debug drawing never reach the frame. On-screen
+			// messages are also turned off for this draw only, whichever canvas would carry them.
+			TGuardValue<bool> SuppressScreenMessages(GAreScreenMessagesEnabled, false);
 			FCanvas Canvas(Target, nullptr, World.Get(), World->GetFeatureLevel());
 			// FLevelEditorViewportClient hides this overload behind its own Draw.
 			static_cast<FViewportClient *>(Client)->Draw(Target, &Canvas);
 			Canvas.Flush_GameThread();
-		}
-		// Discard stats and other debug drawing so they never reach the frame.
-		if (FCanvas *DebugCanvas = Target->GetDebugCanvas())
-		{
-			DebugCanvas->SetAllowedModes(FCanvas::Allow_DeleteOnRender);
-			DebugCanvas->Flush_GameThread(true);
 		}
 		if (Client->Viewport != RealViewport)
 		{
@@ -1313,6 +1310,7 @@ TSharedPtr<FUEShedCameraRenderSession> FUEShedCameraRenderSession::Open(
 			Flags.SetSelection(false);
 			Flags.SetSelectionOutline(false);
 			Flags.SetModeWidgets(false);
+			Flags.SetOnScreenDebug(false);
 			if (Offscreen)
 				Flags.SetMotionBlur(false);
 			// LOD off renders this view family at LOD 0 without touching r.ForceLOD.

@@ -1,21 +1,25 @@
 //! Filesystem-backed package discovery and Project Index scanning.
 
 mod discovery;
+mod open_ahead;
 mod plugins;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use uasset_inspection::package_header::{
     LeadingHeader, MAX_HEADER_BYTES, MAX_SUMMARY_BYTES, PackageHeaderData, parse_leading_header,
 };
+use uasset_parser::dependencies::PackageDependency;
 use uasset_parser::package::{Package, PackageError, PackageErrorKind};
 use uasset_parser::{HeaderIndex, PackageSummary};
 
@@ -27,7 +31,7 @@ use super::catalog::{
 use super::catalog_dependencies::package_name_for_path;
 use super::project_index::{
     BundleListing, CoordinatorError, HeaderEvidenceSink, HeaderObservation, ProjectScanner,
-    observe_header,
+    SignatureCheck,
 };
 pub(crate) use super::signature_arena::SignatureArena;
 use super::{Failure, checkpoint};
@@ -39,18 +43,18 @@ pub(crate) const SIDECAR_EXTENSIONS: &[&str] = &["uexp", "ubulk", "uptnl"];
 /// The first read of a package: most saved headers end within it, so one read holds the whole
 /// header. Larger headers read the rest once the summary gives their size.
 const HEADER_PROBE_BYTES: usize = 16 * 1024;
+/// An index read leaves out unused header bytes, nearly all thumbnail images, when there are at
+/// least this many; fewer are not worth a second read.
+const HEADER_SKIP_MIN_BYTES: usize = 16 * 1024;
 /// A header worker keeps a read buffer this large between packages; one that grew past it for a
 /// very large header gives the memory back.
 const HEADER_SCRATCH_RETAIN_BYTES: usize = 4 * 1024 * 1024;
 // Header parsing and post-read signature checks share these workers. Keep the same global
-// read-ahead bound when scaling up, and respect smaller hosts' available parallelism. Header reads
-// wait mostly on the operating system's file opens and reads rather than the CPU, so more workers
-// than cores still help; past 24 the gain is small while each worker's string dictionary and
-// buffers still cost memory.
-const MAX_HEADER_WORKERS: usize = 24;
-/// Keep read-ahead bounded while allowing workers to continue during a Catalog batch flush:
-/// workers never read more than this many packages past the first one not yet delivered.
-const HEADER_RESULT_BUFFER: usize = 1_024;
+// read-ahead bound when scaling up, and respect smaller hosts' available parallelism.
+const MAX_HEADER_WORKERS: usize = 32;
+/// Keep read-ahead bounded while preventing head-of-line stalls when one worker hits a large map
+/// or cold NTFS sector while the remaining workers are ready to claim more chunks.
+const HEADER_RESULT_BUFFER: usize = 4_096;
 /// Packages a worker claims at once. Small enough that one slow package (a very large map)
 /// holds back only its own chunk while the other workers keep claiming.
 const HEADER_CHUNK: usize = 16;
@@ -66,6 +70,12 @@ pub(crate) struct FileSignature {
     pub(crate) modified_nanos: u64,
     pub(crate) path: PathBuf,
     pub(crate) size: u64,
+}
+
+struct OpenPackage {
+    path: PathBuf,
+    file: File,
+    file_len: usize,
 }
 
 /// Filesystem adapter for the storage-neutral Project Index coordinator.
@@ -124,25 +134,6 @@ impl ProjectScanner for FilesystemProjectScanner {
         discovery::enumerate(project_root, &further_roots, cancellation).map_err(Into::into)
     }
 
-    fn read_header_evidence(
-        &self,
-        project_root: &str,
-        signature: &PackageSignature,
-        cancellation: &CancellationToken,
-    ) -> Result<HeaderEvidence, CoordinatorError> {
-        let path = self.package_path(project_root, signature)?;
-        checkpoint(cancellation, "read")?;
-        let file_len = header_file_len(signature.size)?;
-        let mut file =
-            fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
-        Ok(HEADER_SCRATCH.with_borrow_mut(|scratch| {
-            let evidence =
-                self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
-            release_large_scratch(scratch);
-            evidence
-        })?)
-    }
-
     /// Reads the evidence and then the signature from the same open file, so a package costs one
     /// open: the signature is the file's metadata after its header was read.
     fn read_header_observation(
@@ -151,33 +142,8 @@ impl ProjectScanner for FilesystemProjectScanner {
         signature: &PackageSignature,
         cancellation: &CancellationToken,
     ) -> Result<HeaderObservation, CoordinatorError> {
-        let path = self.package_path(project_root, signature)?;
-        checkpoint(cancellation, "read")?;
-        let file_len = header_file_len(signature.size)?;
-        let mut file =
-            fast_fs::open_read_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
-        let evidence = HEADER_SCRATCH.with_borrow_mut(|scratch| {
-            let evidence =
-                self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
-            release_large_scratch(scratch);
-            evidence
-        })?;
-        checkpoint(cancellation, "read")?;
-        let observed = match fast_fs::file_signature(&file) {
-            Ok(Some((size, modified_nanos))) => Some(PackageSignature {
-                relative_path: observed_relative_path(project_root, signature, &path),
-                kind: signature.kind,
-                size,
-                modified_nanos,
-            }),
-            _ => None,
-        };
-        drop(file);
-        checkpoint(cancellation, "read")?;
-        Ok(HeaderObservation {
-            evidence,
-            signature: Ok(observed),
-        })
+        let opened = self.open_package(project_root, signature, cancellation)?;
+        self.observe_open_package(project_root, signature, opened, cancellation)
     }
 
     fn stream_header_evidence<P: EvidencePreparer>(
@@ -209,10 +175,19 @@ impl ProjectScanner for FilesystemProjectScanner {
         let window_chunks = HEADER_RESULT_BUFFER.div_ceil(HEADER_CHUNK);
         // One slot per chunk the window allows, so a send never waits for the consumer.
         let (sender, receiver) = sync_channel(window_chunks + worker_count);
+        let openers = open_ahead::Openers::new(worker_count, entries.len());
+        let open = |entry: u32| {
+            let signature = signatures.signature(entry as usize);
+            let opened = self.open_package(project_root, &signature, cancellation);
+            (signature, opened)
+        };
+        let observe = |signature: &PackageSignature, package| {
+            self.observe_open_package(project_root, signature, package, cancellation)
+        };
         let mut callback_error = None;
         std::thread::scope(|scope| {
-            for _ in 0..worker_count {
-                let cancellation = cancellation.clone();
+            for index in 0..worker_count {
+                let mut opens = openers.worker(index);
                 let sender = sender.clone();
                 let (claims, claimed, stop) = (&claims, &claimed, &stop);
                 scope.spawn(move || {
@@ -229,16 +204,14 @@ impl ProjectScanner for FilesystemProjectScanner {
                     while let Some(start) = claim_chunk(claims, claimed, entries.len()) {
                         let end = (start + HEADER_CHUNK).min(entries.len());
                         let mut results = Vec::with_capacity(end - start);
-                        for &entry in &entries[start..end] {
-                            if stop.load(Ordering::Relaxed) {
-                                return;
-                            }
-                            // Only the packages in flight hold their signatures as strings.
-                            let signature = signatures.signature(entry as usize);
-                            let observed =
-                                observe_header(self, project_root, &signature, &cancellation)
-                                    .map(|observation| observation.prepare(preparer, &mut worker));
+                        opens.for_each(&entries[start..end], stop, open, |(signature, opened)| {
+                            let observed = opened
+                                .and_then(|package| observe(&signature, package))
+                                .map(|observation| observation.prepare(preparer, &mut worker));
                             results.push((signature, observed));
+                        });
+                        if stop.load(Ordering::Relaxed) {
+                            return;
                         }
                         if sender.send((start, results)).is_err() {
                             return;
@@ -421,40 +394,6 @@ impl ProjectScanner for FilesystemProjectScanner {
         fs::symlink_metadata(Path::new(project_root).join(relative_path))
             .is_ok_and(|metadata| metadata.is_file())
     }
-
-    fn reread_signature(
-        &self,
-        project_root: &str,
-        relative_path: &str,
-        kind: EntryKind,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<PackageSignature>, CoordinatorError> {
-        checkpoint(cancellation, "read")?;
-        let relative_path = Path::new(relative_path);
-        if relative_path.is_absolute() || relative_path.starts_with("..") {
-            return Err(CoordinatorError::InvalidRequest {
-                message: "Project Index entry path must be relative to the project root".to_owned(),
-            });
-        }
-        let path = Path::new(project_root).join(relative_path);
-        let Some(signature) = read_asset_signature(&path) else {
-            return Ok(None);
-        };
-        let matches_kind = match kind {
-            EntryKind::Package => is_package_path(&path),
-            EntryKind::Sidecar => is_sidecar_path(&path),
-        };
-        if !matches_kind {
-            return Ok(None);
-        }
-        checkpoint(cancellation, "read")?;
-        Ok(Some(PackageSignature {
-            relative_path: project_relative_path(project_root, &path.to_string_lossy()),
-            kind,
-            size: signature.size,
-            modified_nanos: signature.modified_nanos,
-        }))
-    }
 }
 
 /// Why a hinted directory cannot be listed alone, or `None` when every directory from the project
@@ -502,6 +441,63 @@ fn verify_directory(
 }
 
 impl FilesystemProjectScanner {
+    fn open_package(
+        &self,
+        project_root: &str,
+        signature: &PackageSignature,
+        cancellation: &CancellationToken,
+    ) -> Result<OpenPackage, CoordinatorError> {
+        let path = self.package_path(project_root, signature)?;
+        checkpoint(cancellation, "read")?;
+        let file_len = header_file_len(signature.size)?;
+        let file = fast_fs::open_parts_no_atime(&path).map_err(|_| header_failure("asset_io"))?;
+        Ok(OpenPackage {
+            path,
+            file_len,
+            file,
+        })
+    }
+
+    fn observe_open_package(
+        &self,
+        project_root: &str,
+        signature: &PackageSignature,
+        opened: OpenPackage,
+        cancellation: &CancellationToken,
+    ) -> Result<HeaderObservation, CoordinatorError> {
+        let OpenPackage {
+            path,
+            mut file,
+            file_len,
+        } = opened;
+        let evidence = HEADER_SCRATCH.with_borrow_mut(|scratch| {
+            let evidence =
+                self.header_evidence(&mut file, file_len, signature, scratch, cancellation);
+            release_large_scratch(scratch);
+            evidence
+        })?;
+        checkpoint(cancellation, "read")?;
+        let check = match fast_fs::file_signature(&file) {
+            Ok(Some((size, modified_nanos))) => {
+                let relative = observed_relative_path(project_root, signature, &path);
+                Ok(check_signature(signature, relative, size, modified_nanos))
+            }
+            Ok(None) => Ok(SignatureCheck::Missing),
+            Err(error) => Err(CoordinatorError::Unavailable {
+                message: format!(
+                    "could not verify package after header read: {} ({error})",
+                    signature.relative_path
+                ),
+            }),
+        };
+        drop(file);
+        checkpoint(cancellation, "read")?;
+        Ok(HeaderObservation {
+            evidence,
+            signature: check,
+        })
+    }
+
     fn package_path(
         &self,
         project_root: &str,
@@ -527,46 +523,79 @@ impl FilesystemProjectScanner {
         scratch: &mut Vec<u8>,
         cancellation: &CancellationToken,
     ) -> Result<HeaderEvidence, Failure> {
-        let (summary, header_len) = read_header_into(file, file_len, scratch, cancellation)?;
+        // Unreal names a package from its file location; the saved name can be stale.
+        let mounted_name = package_name_for_path(&self.mounts, &signature.relative_path);
+        let package_name = |summary: &PackageSummary| {
+            mounted_name
+                .clone()
+                .unwrap_or_else(|| summary.package_name.clone())
+        };
+        let (summary, prefix_len) = read_summary_into(file, file_len, scratch, cancellation)?;
+        let header_len = header_length(&summary)?;
+        let unread = summary
+            .unindexed_span()
+            .map(|span| span.start.max(prefix_len)..span.end)
+            .filter(|span| span.len() >= HEADER_SKIP_MIN_BYTES);
+        if let Some(unread) = unread {
+            read_span(file, scratch, prefix_len, unread.start)?;
+            seek_to(file, unread.end)?;
+            read_span(file, scratch, unread.end, header_len)?;
+            checkpoint(cancellation, "inspection")?;
+            if let Ok((index, dependencies)) = HeaderIndex::parse_around(
+                &scratch[..header_len],
+                unread.clone(),
+                file_len,
+                summary.clone(),
+                package_name,
+            ) {
+                return index_evidence(index, dependencies);
+            }
+            // The whole header decides what the package holds, or how it is malformed.
+            seek_to(file, unread.start)?;
+            read_span(file, scratch, unread.start, unread.end)?;
+        } else if header_len > prefix_len {
+            read_span(file, scratch, prefix_len, header_len)?;
+        }
         checkpoint(cancellation, "inspection")?;
         let header = &scratch[..header_len];
         let index = HeaderIndex::parse_with_summary(header, file_len, summary)
             .map_err(|error| header_failure(package_error_code(&error)))?;
-        // Unreal names a package from its file location; the saved name can be stale.
-        let mounted_name = package_name_for_path(&self.mounts, &signature.relative_path);
-        let dependencies = within_dependency_limit(
-            index
-                .asset_registry_dependencies(
-                    header,
-                    mounted_name
-                        .as_deref()
-                        .unwrap_or(&index.summary.package_name),
-                )
-                .map_err(|error| header_failure(package_error_code(&error)))?,
-        )?;
-        // Each distinct class path once, the profile's first in order, as
-        // `bounded_header_values` keeps them, without copying them again.
-        let mut classes = index
-            .export_class_paths()
+        let dependencies = index
+            .asset_registry_dependencies(header, &package_name(&index.summary))
             .map_err(|error| header_failure(package_error_code(&error)))?;
-        classes.sort_unstable();
-        classes.dedup();
-        classes.truncate(PROJECT_INDEX_MAX_CLASSES);
-        // The v1 profile keeps a bounded name-map sample for serialized-name queries.
-        let serialized_names = bounded_header_values(
-            index.names().iter().map(|name| name.as_ref()),
-            PROJECT_INDEX_MAX_NAMES,
-        );
-        Ok(HeaderEvidence {
-            header_data: Some(PackageHeaderData::from_header_index(&index)),
-            profile_version: INDEX_PROFILE_VERSION,
-            package_name: index.summary.package_name,
-            classes,
-            serialized_names,
-            dependencies,
-            failure_code: None,
-        })
+        index_evidence(index, dependencies)
     }
+}
+
+/// What the Project Index keeps of a header.
+fn index_evidence(
+    index: HeaderIndex<'_>,
+    dependencies: Vec<PackageDependency>,
+) -> Result<HeaderEvidence, Failure> {
+    let dependencies = within_dependency_limit(dependencies)?;
+    let classes = index
+        .export_class_paths()
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    let classes = bounded_header_values(classes, PROJECT_INDEX_MAX_CLASSES);
+    // Sort borrowed names so discarded duplicates never need owned strings.
+    let names = index
+        .names()
+        .iter()
+        .map(AsRef::as_ref)
+        .collect::<Vec<&str>>();
+    let serialized_names = bounded_header_values(names, PROJECT_INDEX_MAX_NAMES)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    Ok(HeaderEvidence {
+        header_data: Some(PackageHeaderData::from_header_index(&index)),
+        profile_version: INDEX_PROFILE_VERSION,
+        package_name: index.summary.package_name,
+        classes,
+        serialized_names,
+        dependencies,
+        failure_code: None,
+    })
 }
 
 /// Claims of a parallel header stream: the next chunk to claim, the packages delivered so far,
@@ -650,10 +679,16 @@ fn read_span(
         .map_err(|_| header_failure("asset_io"))
 }
 
-/// Reads a package's summary and then its whole header into `scratch[..header_len]`: one read
-/// of the probe window, then the rest of a larger header, or a doubling summary window while the
-/// summary does not yet parse (up to [`MAX_SUMMARY_BYTES`]).
-fn read_header_into(
+fn seek_to(file: &mut File, offset: usize) -> Result<(), Failure> {
+    file.seek(SeekFrom::Start(offset as u64))
+        .map(|_| ())
+        .map_err(|_| header_failure("asset_io"))
+}
+
+/// Reads a package's summary into `scratch`, and returns it with how many leading bytes were
+/// read: the probe window, or a doubling window while the summary does not yet parse (up to
+/// [`MAX_SUMMARY_BYTES`]).
+fn read_summary_into(
     file: &mut File,
     file_len: usize,
     scratch: &mut Vec<u8>,
@@ -680,16 +715,185 @@ fn read_header_into(
         }
     };
     checkpoint(cancellation, "parsing")?;
-    let header_len = usize::try_from(summary.total_header_size)
-        .map_err(|_| header_failure("asset_resource_limit"))?;
-    if header_len > MAX_HEADER_BYTES {
-        return Err(header_failure("asset_resource_limit"));
-    }
+    Ok((summary, prefix_len))
+}
+
+fn header_length(summary: &PackageSummary) -> Result<usize, Failure> {
+    usize::try_from(summary.total_header_size)
+        .ok()
+        .filter(|header_len| *header_len <= MAX_HEADER_BYTES)
+        .ok_or_else(|| header_failure("asset_resource_limit"))
+}
+
+/// Reads a package's summary and then its whole header into `scratch[..header_len]`: one read
+/// of the probe window, then the rest of a larger header.
+fn read_header_into(
+    file: &mut File,
+    file_len: usize,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+) -> Result<(PackageSummary, usize, usize), Failure> {
+    let (summary, prefix_len) = read_summary_into(file, file_len, scratch, cancellation)?;
+    let header_len = header_length(&summary)?;
     if header_len > prefix_len {
         read_span(file, scratch, prefix_len, header_len)?;
     }
+    let bytes_read = prefix_len.max(header_len);
     checkpoint(cancellation, "read")?;
-    Ok((summary, header_len))
+    Ok((summary, header_len, bytes_read))
+}
+
+/// Opens `path`, reads only the package header into `scratch`, parses the header, and returns
+/// `(package, open_file, bytes_read, file_len)` so callers that need the full package body can
+/// finish reading from the same file handle without re-opening or re-reading the header.
+pub(crate) fn open_and_parse_header(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+) -> Result<(Package, File, usize, usize), Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, header_len, bytes_read) =
+        read_header_into(&mut file, file_len, scratch, cancellation)?;
+    checkpoint(cancellation, "inspection")?;
+    let package = Package::parse_header_with_summary(&scratch[..header_len], file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok((package, file, bytes_read, file_len))
+}
+
+/// Finishes reading the remainder of an already-opened package into `scratch[..file_len]`.
+pub(crate) fn read_remaining_package_bytes(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    bytes_read: usize,
+    file_len: usize,
+) -> Result<(), Failure> {
+    if bytes_read < file_len {
+        read_span(file, scratch, bytes_read, file_len)?;
+    }
+    Ok(())
+}
+
+/// [`open_and_parse_header`] that first reads the header as a [`HeaderIndex`] and parses it in
+/// full only when `wanted` accepts it, so skipped packages build no object paths. `Ok(None)` is
+/// a header `wanted` declined; malformed headers fail as [`open_and_parse_header`] fails them.
+pub(crate) fn open_and_parse_header_if(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+    wanted: impl FnOnce(&HeaderIndex<'_>) -> bool,
+) -> Result<Option<(Package, File, usize, usize)>, Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, header_len, bytes_read) =
+        read_header_into(&mut file, file_len, scratch, cancellation)?;
+    checkpoint(cancellation, "inspection")?;
+    let header = &scratch[..header_len];
+    let index = HeaderIndex::parse_with_summary(header, file_len, summary.clone())
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    if !wanted(&index) {
+        return Ok(None);
+    }
+    drop(index);
+    let package = Package::parse_header_with_summary(header, file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok(Some((package, file, bytes_read, file_len)))
+}
+
+/// Opens a package and says whether `wanted` accepts its [`HeaderIndex`], reading only the bytes
+/// that index is built from: a header's thumbnails and later sections stay unread unless the
+/// tables cannot be read without them. An accepted package comes back as `(open_file,
+/// bytes_read, file_len)` with its leading bytes in `scratch`; `Ok(None)` is one `wanted`
+/// declined. Malformed headers fail as [`open_and_parse_header`] fails them.
+pub(crate) fn open_if_header(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+    wanted: impl Fn(&HeaderIndex<'_>) -> bool,
+) -> Result<Option<(File, usize, usize)>, Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_parts_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, mut bytes_read) = read_summary_into(&mut file, file_len, scratch, cancellation)?;
+    let header_len = header_length(&summary)?;
+    let tables_end = summary
+        .unindexed_span()
+        .map_or(header_len, |unread| unread.start)
+        .max(bytes_read);
+    // A header longer than its file is left to the whole read below, which reports it.
+    if tables_end < header_len && header_len <= file_len {
+        read_package_prefix(&mut file, scratch, bytes_read, tables_end)?;
+        bytes_read = tables_end;
+        checkpoint(cancellation, "inspection")?;
+        // Tables that do not fit these bytes fail to parse, so an index never holds a guess.
+        if let Ok(index) =
+            HeaderIndex::parse_with_summary(&scratch[..tables_end], file_len, summary.clone())
+        {
+            return Ok(wanted(&index).then_some((file, bytes_read, file_len)));
+        }
+    }
+    read_package_prefix(&mut file, scratch, bytes_read, header_len)?;
+    bytes_read = bytes_read.max(header_len);
+    checkpoint(cancellation, "inspection")?;
+    let index = HeaderIndex::parse_with_summary(&scratch[..header_len], file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok(wanted(&index).then_some((file, bytes_read, file_len)))
+}
+
+/// Continues an [`open_and_parse_header`] read up to byte `to`, so `scratch[..to]` holds the
+/// package's leading bytes without reading the rest of the file.
+pub(crate) fn read_package_prefix(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    bytes_read: usize,
+    to: usize,
+) -> Result<(), Failure> {
+    if bytes_read < to {
+        read_span(file, scratch, bytes_read, to)?;
+    }
+    Ok(())
+}
+
+/// Reads each `[start, end)` span (sorted, disjoint, past `filled`) of an already-opened package
+/// into the same range of `scratch`, which grows to `len`. Every other byte past `filled` is
+/// zero, never left from an earlier package. A buffer that must grow is allocated zeroed rather
+/// than filled, so pages no span touches are never written.
+pub(crate) fn read_package_spans(
+    file: &mut File,
+    scratch: &mut Vec<u8>,
+    filled: usize,
+    spans: &[(usize, usize)],
+    len: usize,
+) -> Result<(), Failure> {
+    let reused = scratch.capacity() >= len;
+    if reused {
+        scratch.resize(scratch.len().max(len), 0);
+    } else {
+        let mut grown = vec![0; len];
+        grown[..filled].copy_from_slice(&scratch[..filled]);
+        *scratch = grown;
+    }
+    let mut cursor = filled;
+    for &(start, end) in spans {
+        if reused {
+            scratch[cursor..start].fill(0);
+        }
+        file.seek(SeekFrom::Start(start as u64))
+            .map_err(|_| header_failure("asset_io"))?;
+        file.read_exact(&mut scratch[start..end])
+            .map_err(|_| header_failure("asset_io"))?;
+        cursor = end;
+    }
+    Ok(())
+}
+
+pub(crate) fn trim_header_scratch(scratch: &mut Vec<u8>) {
+    release_large_scratch(scratch);
 }
 
 /// Every package and sidecar under the project's `Content`, as the Project Index enumerates them
@@ -702,36 +906,119 @@ pub(crate) fn enumerate_content(
     discovery::enumerate_bounded(project_root, cancellation, maximum_workers)
 }
 
+/// The packages (and sidecars, when asked for) at or below `roots`, each once, in path order.
 pub(crate) fn discover_paths(
     roots: &[PathBuf],
     include_sidecars: bool,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Failure> {
-    let mut packages = Vec::new();
-    let mut sidecars = Vec::new();
-    for root in roots {
-        checkpoint(cancellation, "discovery")?;
-        if root.is_file() {
-            packages.push(root.clone());
-            continue;
-        }
-        visit_scan_files(root, cancellation, &mut |_, path| {
-            if is_package_path(&path) {
-                packages.push(path);
-            } else if include_sidecars && is_sidecar_path(&path) {
-                sidecars.push(path);
-            }
-            Ok(())
-        })?;
-    }
-    checkpoint(cancellation, "discovery")?;
-    packages.sort();
-    packages.dedup();
-    sidecars.sort();
-    sidecars.dedup();
-    Ok((packages, sidecars))
+    let files = discover_files(roots, include_sidecars, cancellation)?;
+    let paths = |files: Vec<ListedFile>| files.into_iter().map(|file| file.path).collect();
+    Ok((paths(files.packages), paths(files.sidecars)))
 }
 
+/// A file and its size as its directory was listed, so nothing has to look it up again. `None`
+/// when the size could not be read: the file is still listed, and reading it reports why.
+pub(crate) struct ListedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: Option<u64>,
+}
+
+#[derive(Default)]
+pub(crate) struct ListedFiles {
+    pub(crate) packages: Vec<ListedFile>,
+    sidecars: Vec<ListedFile>,
+}
+
+/// [`discover_paths`] with each file's size.
+pub(crate) fn discover_files(
+    roots: &[PathBuf],
+    include_sidecars: bool,
+    cancellation: &CancellationToken,
+) -> Result<ListedFiles, Failure> {
+    let mut found = ListedFiles::default();
+    for root in roots {
+        checkpoint(cancellation, "discovery")?;
+        match fs::metadata(root) {
+            Ok(metadata) if metadata.is_file() => found.packages.push(ListedFile {
+                path: root.clone(),
+                size: Some(metadata.len()),
+            }),
+            _ => list_files_below(root, include_sidecars, cancellation, &mut found)?,
+        }
+    }
+    checkpoint(cancellation, "discovery")?;
+    for files in [&mut found.packages, &mut found.sidecars] {
+        files.par_sort_by(|left, right| left.path.cmp(&right.path));
+        files.dedup_by(|left, right| left.path == right.path);
+    }
+    Ok(found)
+}
+
+/// Lists `directory`, then every directory in it side by side. Links are not followed.
+fn list_files_below(
+    directory: &Path,
+    include_sidecars: bool,
+    cancellation: &CancellationToken,
+    found: &mut ListedFiles,
+) -> Result<(), Failure> {
+    checkpoint(cancellation, "discovery")?;
+    let mut directories = Vec::new();
+    // Why the listing stops early; the listing itself only reports its own errors.
+    let mut failure = None;
+    fast_fs::visit_dir_entries(directory, |entry| {
+        let mut visit = || {
+            checkpoint(cancellation, "discovery")?;
+            let kind = entry
+                .kind()
+                .map_err(|error| discovery_failure(&entry.path(), error))?;
+            let files = match kind {
+                fast_fs::DirEntryKind::Directory => {
+                    directories.push(entry.path());
+                    return Ok(());
+                }
+                fast_fs::DirEntryKind::Other => return Ok(()),
+                fast_fs::DirEntryKind::File => {
+                    let name = Path::new(entry.file_name());
+                    if is_package_path(name) {
+                        &mut found.packages
+                    } else if include_sidecars && is_sidecar_path(name) {
+                        &mut found.sidecars
+                    } else {
+                        return Ok(());
+                    }
+                }
+            };
+            files.push(ListedFile {
+                path: entry.path(),
+                size: entry.signature().ok().map(|(size, _)| size),
+            });
+            Ok(())
+        };
+        failure = visit().err();
+        Ok(failure.is_none())
+    })
+    .map_err(|error| discovery_failure(directory, error))?;
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let below = directories
+        .par_iter()
+        .map(|directory| {
+            let mut found = ListedFiles::default();
+            list_files_below(directory, include_sidecars, cancellation, &mut found)?;
+            Ok(found)
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    for files in below {
+        found.packages.extend(files.packages);
+        found.sidecars.extend(files.sidecars);
+    }
+    Ok(())
+}
+
+/// One thread listing each directory in turn: what the parallel walks are checked against.
+#[cfg(test)]
 fn visit_scan_files(
     directory: &Path,
     cancellation: &CancellationToken,
@@ -740,7 +1027,6 @@ fn visit_scan_files(
     checkpoint(cancellation, "discovery")?;
     let entries = fs::read_dir(directory).map_err(|error| discovery_failure(directory, error))?;
     for entry in entries {
-        checkpoint(cancellation, "discovery")?;
         let entry = entry.map_err(|error| discovery_failure(directory, error))?;
         let path = entry.path();
         let file_type = entry
@@ -752,7 +1038,6 @@ fn visit_scan_files(
             on_file(entry, path)?;
         }
     }
-    checkpoint(cancellation, "discovery")?;
     Ok(())
 }
 
@@ -830,7 +1115,7 @@ pub(crate) fn read_package_header_bytes(
     let file_len = header_file_len(size)?;
     let mut file = fast_fs::open_read_no_atime(path).map_err(|_| header_failure("asset_io"))?;
     let mut bytes = Vec::new();
-    let (summary, header_len) = read_header_into(&mut file, file_len, &mut bytes, cancellation)?;
+    let (summary, header_len, _) = read_header_into(&mut file, file_len, &mut bytes, cancellation)?;
     bytes.truncate(header_len);
     checkpoint(cancellation, "inspection")?;
     Package::parse_header_with_summary(&bytes, file_len, summary)
@@ -896,11 +1181,33 @@ pub(crate) fn read_leading_package_header(
     }
 }
 
-/// The project-relative path of the file opened at `path` (`project_root` joined with the
-/// signature's path): what `project_relative_path` gives for it. A plain relative path (no
-/// backslash, drive or root) below a root that `Path::join` separates from it comes back
-/// unchanged, so it is reused rather than rebuilt per package; anything else is rebuilt.
-fn observed_relative_path(project_root: &str, signature: &PackageSignature, path: &Path) -> String {
+/// A stable read needs no second copy of the path. Only a retry needs an owned signature.
+fn check_signature(
+    expected: &PackageSignature,
+    relative_path: Cow<'_, str>,
+    size: u64,
+    modified_nanos: u64,
+) -> SignatureCheck {
+    if expected.size == size
+        && expected.modified_nanos == modified_nanos
+        && expected.relative_path == relative_path
+    {
+        return SignatureCheck::Unchanged;
+    }
+    SignatureCheck::Changed(PackageSignature {
+        relative_path: relative_path.into_owned(),
+        kind: expected.kind,
+        size,
+        modified_nanos,
+    })
+}
+
+/// Borrow ordinary relative paths. Reconstruct paths that joining to the root can rewrite.
+fn observed_relative_path<'a>(
+    project_root: &str,
+    signature: &'a PackageSignature,
+    path: &Path,
+) -> Cow<'a, str> {
     let relative = signature.relative_path.as_str();
     let plain = !relative.is_empty()
         && !relative.starts_with('/')
@@ -909,9 +1216,9 @@ fn observed_relative_path(project_root: &str, signature: &PackageSignature, path
         // `Path::join` rewrites what it appends to a verbatim (`\\?\`) root.
         && !project_root.starts_with(r"\\?\");
     if plain {
-        relative.to_owned()
+        Cow::Borrowed(relative)
     } else {
-        project_relative_path(project_root, &path.to_string_lossy())
+        Cow::Owned(project_relative_path(project_root, &path.to_string_lossy()))
     }
 }
 
@@ -933,25 +1240,12 @@ fn within_dependency_limit<T>(dependencies: Vec<T>) -> Result<Vec<T>, Failure> {
     Ok(dependencies)
 }
 
-/// Keep the profile's lexicographically first unique values without cloning discarded evidence.
-/// Auxiliary storage is bounded by the output limit even for very large package name maps.
-fn bounded_header_values<'a>(values: impl Iterator<Item = &'a str>, limit: usize) -> Vec<String> {
-    if limit == 0 {
-        return Vec::new();
-    }
-    // A sorted run of at most `limit` values: most values are past its last once it is full,
-    // and the rest are inserted by binary search, without a tree node each.
-    let mut selected: Vec<&str> = Vec::with_capacity(limit.min(128) + 1);
-    for value in values {
-        if selected.len() == limit && selected.last().is_some_and(|last| value >= *last) {
-            continue;
-        }
-        if let Err(at) = selected.binary_search(&value) {
-            selected.insert(at, value);
-            selected.truncate(limit);
-        }
-    }
-    selected.into_iter().map(str::to_owned).collect()
+/// Keep the lexicographically first distinct values allowed by the evidence profile.
+fn bounded_header_values<T: Ord>(mut values: Vec<T>, limit: usize) -> Vec<T> {
+    values.sort_unstable();
+    values.dedup();
+    values.truncate(limit);
+    values
 }
 
 fn package_error_code(error: &PackageError) -> &'static str {
@@ -971,8 +1265,79 @@ mod tests {
 
     use super::{
         FilesystemProjectScanner, PROJECT_INDEX_MAX_DEPENDENCIES, ProjectScanner, SignatureArena,
-        bounded_header_values, within_dependency_limit,
+        bounded_header_values, discover_files, open_if_header, read_package_header,
+        within_dependency_limit,
     };
+
+    /// The filter read accepts, rejects and fails each fixture as a full header read does, whole
+    /// and cut short, and hands back a file whose remaining bytes complete the package.
+    #[test]
+    fn a_filter_read_agrees_with_the_full_header_read_on_every_fixture() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let cancellation = CancellationToken::new();
+        let packages = discover_files(&[fixtures], false, &cancellation)
+            .unwrap()
+            .packages;
+        assert!(packages.len() > 20, "found {} fixtures", packages.len());
+        let cut = std::env::temp_dir().join(format!(
+            "ue-shed-filter-read-{}-{}.uasset",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (mut accepted, mut left_unread, mut failed) = (0, 0, 0);
+        // Reused across packages, as the workers reuse theirs.
+        let mut scratch = Vec::new();
+        for package in &packages {
+            let bytes = fs::read(&package.path).unwrap();
+            for len in [bytes.len(), bytes.len() / 2, bytes.len() / 5, 40] {
+                let path = if len == bytes.len() {
+                    &package.path
+                } else {
+                    fs::write(&cut, &bytes[..len]).unwrap();
+                    &cut
+                };
+                let context = format!("{} at {len} bytes", package.path.display());
+                let full = read_package_header(path, len as u64, &cancellation);
+                let names = std::cell::RefCell::new(Vec::new());
+                let opened = open_if_header(path, &mut scratch, &cancellation, |index| {
+                    names.replace(index.names().iter().map(ToString::to_string).collect());
+                    true
+                });
+                let (full, opened) = match (full, opened) {
+                    (Ok(full), Ok(Some(opened))) => (full, opened),
+                    (Err(full), Err(opened)) => {
+                        assert_eq!(full.code, opened.code, "{context}");
+                        failed += 1;
+                        continue;
+                    }
+                    (full, opened) => panic!(
+                        "{context}: full {:?}, filter {:?}",
+                        full.map(|_| ()).map_err(|error| error.code),
+                        opened.map(|_| ()).map_err(|error| error.code)
+                    ),
+                };
+                assert_eq!(names.into_inner(), full.names, "{context}");
+                let (mut file, bytes_read, file_len) = opened;
+                assert_eq!(file_len, len, "{context}");
+                left_unread += usize::from(bytes_read < full.summary.total_header_size as usize);
+                super::read_package_prefix(&mut file, &mut scratch, bytes_read, file_len).unwrap();
+                assert_eq!(scratch[..file_len], bytes[..len], "{context}");
+                assert!(
+                    open_if_header(path, &mut scratch, &cancellation, |_| false)
+                        .unwrap()
+                        .is_none()
+                );
+                accepted += 1;
+            }
+        }
+        let _ = fs::remove_file(&cut);
+        assert!(accepted > 20, "{accepted} accepted");
+        assert!(failed > 20, "{failed} failed");
+        assert!(left_unread > 0, "no fixture left header bytes unread");
+    }
 
     #[test]
     fn a_package_over_the_dependency_limit_records_a_failure() {
@@ -985,6 +1350,39 @@ mod tests {
         let failure = within_dependency_limit(vec![(); PROJECT_INDEX_MAX_DEPENDENCIES + 1])
             .expect_err("over the limit");
         assert_eq!(failure.code, "dependencies_over_limit");
+    }
+
+    #[test]
+    fn stable_reads_borrow_the_path_and_changes_preserve_the_new_signature() {
+        use super::{Cow, SignatureCheck, check_signature, observed_relative_path};
+        let entry = PackageSignature {
+            relative_path: "Content/Test.uasset".to_owned(),
+            kind: EntryKind::Package,
+            size: 10,
+            modified_nanos: 15,
+        };
+        let path = std::path::Path::new("Project").join(&entry.relative_path);
+        let relative = observed_relative_path("Project", &entry, &path);
+        assert!(matches!(relative, Cow::Borrowed(_)));
+        assert_eq!(
+            check_signature(&entry, relative, 10, 15),
+            SignatureCheck::Unchanged
+        );
+        for (name, size, modified_nanos) in [
+            (entry.relative_path.as_str(), 11, 15),
+            (entry.relative_path.as_str(), 10, 16),
+            ("Content/Other.uasset", 10, 15),
+        ] {
+            assert_eq!(
+                check_signature(&entry, Cow::Borrowed(name), size, modified_nanos),
+                SignatureCheck::Changed(PackageSignature {
+                    relative_path: name.to_owned(),
+                    kind: entry.kind,
+                    size,
+                    modified_nanos
+                })
+            );
+        }
     }
 
     #[test]
@@ -1049,7 +1447,7 @@ mod tests {
         expected.dedup();
         for limit in [0, 1, 64, 4096, 8192] {
             assert_eq!(
-                bounded_header_values(names.iter().map(String::as_str), limit),
+                bounded_header_values(names.iter().map(String::as_str).collect(), limit),
                 expected.iter().take(limit).cloned().collect::<Vec<_>>()
             );
         }
@@ -1081,16 +1479,10 @@ mod tests {
         assert_eq!(entries[1].relative_path, "Content/Data/DT_Items.uexp");
         assert_eq!(entries[1].kind, EntryKind::Sidecar);
         for entry in &entries {
+            let file = fs::File::open(project_root.join(&entry.relative_path)).expect("open entry");
             assert_eq!(
-                Some(entry.clone()),
-                scanner
-                    .reread_signature(
-                        &project_root.to_string_lossy(),
-                        &entry.relative_path,
-                        entry.kind,
-                        &CancellationToken::new(),
-                    )
-                    .expect("reread discovered signature")
+                fast_fs::file_signature(&file).expect("check discovered signature"),
+                Some((entry.size, entry.modified_nanos))
             );
         }
         assert_eq!(entries[0].size, 3);
@@ -1098,10 +1490,122 @@ mod tests {
         fs::remove_dir_all(&project_root).expect("remove temporary project");
     }
 
+    fn saved_packages(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(directory)
+            .expect("fixture directory")
+            .flatten()
+        {
+            let path = entry.path();
+            if path.is_dir() {
+                saved_packages(&path, found);
+            } else if super::is_package_path(&path) {
+                found.push(path);
+            }
+        }
+    }
+
+    /// `bytes` with `images` inserted where Unreal saves thumbnails, just before the asset registry
+    /// data, and where that data now starts. `None` for a header without dependency data.
+    fn with_images(bytes: &[u8], images: &[u8]) -> Option<(Vec<u8>, usize)> {
+        let summary = super::PackageSummary::parse(bytes).ok()?;
+        let registry = summary.asset_registry_data_offset.get() as usize;
+        (registry > 0).then_some(())?;
+        let mut saved = bytes[..registry].to_vec();
+        saved.extend_from_slice(images);
+        saved.extend_from_slice(&bytes[registry..]);
+        // Every offset saved as one of these moves with the data it points at.
+        let span = &bytes[..summary.span.end() as usize];
+        for value in [registry as u32, summary.total_header_size] {
+            for at in (0..span.len() - 3).filter(|at| span[*at..at + 4] == value.to_le_bytes()) {
+                saved[at..at + 4].copy_from_slice(&(value + images.len() as u32).to_le_bytes());
+            }
+        }
+        let moved = registry + images.len();
+        let dependencies = i64::from_le_bytes(saved[moved..moved + 8].try_into().ok()?);
+        (dependencies > 0).then_some(())?;
+        saved[moved..moved + 8]
+            .copy_from_slice(&(dependencies + images.len() as i64).to_le_bytes());
+        Some((saved, moved))
+    }
+
+    #[test]
+    fn index_reads_leave_thumbnails_unread_and_still_find_data_saved_among_them() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let mut packages = Vec::new();
+        saved_packages(&root, &mut packages);
+        packages.sort();
+        let path = std::env::temp_dir().join(format!(
+            "ue-shed-index-images-{}.uasset",
+            std::process::id()
+        ));
+        let scanner = FilesystemProjectScanner::content();
+        let evidence = |saved: &[u8]| {
+            fs::write(&path, saved).expect("write package");
+            let signature = PackageSignature {
+                relative_path: "Content/Fixture/Asset.uasset".to_owned(),
+                kind: EntryKind::Package,
+                size: saved.len() as u64,
+                modified_nanos: 1,
+            };
+            let mut scratch = Vec::new();
+            let result = scanner
+                .header_evidence(
+                    &mut fs::File::open(&path).expect("open package"),
+                    saved.len(),
+                    &signature,
+                    &mut scratch,
+                    &CancellationToken::new(),
+                )
+                .map_err(|failure| failure.code);
+            (result, scratch)
+        };
+        let images = [0xCD; 64 * 1024];
+        let mut checked = 0;
+        for package in packages.iter().step_by(3) {
+            let bytes = fs::read(package).expect("fixture bytes");
+            let Some((saved, registry)) = with_images(&bytes, &images) else {
+                continue;
+            };
+            let expected = evidence(&bytes).0;
+            assert!(expected.is_ok(), "{}", package.display());
+            let (actual, scratch) = evidence(&saved);
+            assert_eq!(actual, expected, "{}", package.display());
+            // All but the end of the first read is left alone.
+            let first = registry - images.len();
+            let unread = first.max(super::HEADER_PROBE_BYTES)..registry;
+            assert!(
+                scratch[unread].iter().all(|byte| *byte == 0),
+                "{}",
+                package.display()
+            );
+
+            // Dependency data saved among the images is still found, and garbage there still fails.
+            let start = i64::from_le_bytes(saved[registry..registry + 8].try_into().unwrap());
+            let header_len = super::PackageSummary::parse(&saved)
+                .unwrap()
+                .total_header_size;
+            let dependencies = saved[start as usize..header_len as usize].to_vec();
+            let among = registry - dependencies.len() - 16;
+            let mut odd = saved.clone();
+            odd[registry..registry + 8].copy_from_slice(&(among as i64).to_le_bytes());
+            assert_eq!(
+                evidence(&odd).0,
+                Err("asset_malformed_data".to_owned()),
+                "{}",
+                package.display()
+            );
+            odd[among..among + dependencies.len()].copy_from_slice(&dependencies);
+            assert_eq!(evidence(&odd).0, expected, "{}", package.display());
+            checked += 1;
+        }
+        fs::remove_file(&path).expect("remove package");
+        assert!(checked > 10, "{checked} packages checked");
+    }
+
     #[test]
     fn parallel_header_stream_preserves_signature_order() {
         let scanner = FilesystemProjectScanner::content();
-        for count in [1, 31, 129, 2051] {
+        for count in [1, 31, 129, super::HEADER_RESULT_BUFFER as u32 + 3] {
             let signatures = (0..count)
                 .map(|index| PackageSignature {
                     relative_path: format!("Content/Missing/A_{index:02}.uasset"),
@@ -1138,7 +1642,8 @@ mod tests {
 
     #[test]
     fn parallel_header_stream_stops_when_the_sink_fails() {
-        let signatures = (0..4096)
+        let count = (super::HEADER_RESULT_BUFFER + super::HEADER_CHUNK) as u32;
+        let signatures = (0..count)
             .map(|index| PackageSignature {
                 relative_path: format!("Content/Missing/A_{index:04}.uasset"),
                 kind: EntryKind::Package,
@@ -1148,7 +1653,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut calls = 0;
         let arena = signatures.iter().collect::<SignatureArena>();
-        let entries = (0..4096).collect::<Vec<u32>>();
+        let entries = (0..count).collect::<Vec<u32>>();
         let error = FilesystemProjectScanner::content()
             .stream_header_evidence(
                 "C:/Missing",

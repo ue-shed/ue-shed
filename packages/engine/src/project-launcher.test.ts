@@ -1,6 +1,8 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { it } from "@effect/vitest";
 import { Effect, Layer, Ref, Schema } from "effect";
 import { expect } from "vitest";
@@ -423,4 +425,52 @@ it("allows the public World API only when World is enabled", () => {
 		"-ini:RemoteControl:[/Script/RemoteControlCommon.RemoteControlSettings]:+CustomAllowedRemoteFunctionCalls=(ClassPath=/Script/UEShedWorldEditor.UEShedWorldLibrary,bAllowChildClasses=False)"
 	]);
 	expect(unrealRemoteControlPermissions(["UEShedCore"])).not.toContain(enabled[0]);
+});
+
+it("allows the public Scene API only when Scene is enabled", () => {
+	const enabled = unrealRemoteControlPermissions(["UEShedScene"]);
+	expect(enabled).toEqual([
+		"-ini:RemoteControl:[/Script/RemoteControlCommon.RemoteControlSettings]:+CustomAllowedRemoteFunctionCalls=(ClassPath=/Script/UEShedScene.UEShedSceneLibrary,bAllowChildClasses=False)"
+	]);
+	expect(unrealRemoteControlPermissions(["UEShedCore"])).not.toContain(enabled[0]);
+});
+
+it("covers every UBlueprintFunctionLibrary exposed by UE Shed plugins", () => {
+	const pluginsRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../unreal/Plugins");
+	const missing: string[] = [];
+	for (const plugin of readdirSync(pluginsRoot, { withFileTypes: true })) {
+		if (!plugin.isDirectory()) continue;
+		const sourceDir = join(pluginsRoot, plugin.name, "Source");
+		let modules;
+		try {
+			modules = readdirSync(sourceDir, { withFileTypes: true });
+		} catch {
+			continue;
+		}
+		const rules = unrealRemoteControlPermissions([plugin.name]);
+		for (const mod of modules) {
+			if (!mod.isDirectory()) continue;
+			const publicDir = join(sourceDir, mod.name, "Public");
+			let headers;
+			try {
+				headers = readdirSync(publicDir, { withFileTypes: true });
+			} catch {
+				continue;
+			}
+			for (const header of headers) {
+				if (!header.isFile() || !header.name.endsWith(".h")) continue;
+				const content = readFileSync(join(publicDir, header.name), "utf8");
+				for (const match of content.matchAll(
+					/class\s+(?:[A-Z0-9_]+_API\s+)?U(\w+)\s*:\s*public\s+UBlueprintFunctionLibrary/g
+				)) {
+					const classPath = `${mod.name}.${match[1]}`;
+					const expected = `ClassPath=/Script/${classPath},bAllowChildClasses=False`;
+					if (!rules.some((rule) => rule.includes(expected))) {
+						missing.push(`${plugin.name}: ${classPath}`);
+					}
+				}
+			}
+		}
+	}
+	expect(missing).toEqual([]);
 });

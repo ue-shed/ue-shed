@@ -2,6 +2,8 @@
 
 use super::*;
 mod class;
+mod mesh;
+mod morph;
 mod object;
 use crate::native::{NativeError, NativeValue, decode_native};
 pub(super) use class::property_guids;

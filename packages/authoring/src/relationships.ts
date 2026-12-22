@@ -1,5 +1,6 @@
 import type { AuthoringTableSnapshot, AuthoringValue } from "@ue-shed/protocol";
 import { Schema } from "effect";
+import { rowReferenceIndex } from "./row-reference-index.js";
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -117,63 +118,35 @@ function findRowReferences(
 export function inspectRowReferences(
 	snapshots: readonly AuthoringTableSnapshot[]
 ): readonly RowReferenceEdge[] {
-	const tables = new Map<string, AuthoringTableSnapshot[]>();
-	for (const snapshot of snapshots) {
-		const matches = tables.get(snapshot.table.objectPath) ?? [];
-		matches.push(snapshot);
-		tables.set(snapshot.table.objectPath, matches);
-	}
-
-	return snapshots.flatMap((snapshot) =>
-		snapshot.table.rows.flatMap((row) =>
-			row.fields.flatMap((field) =>
-				findRowReferences(field.value).map(({ path, target }): RowReferenceEdge => {
+	const index = rowReferenceIndex(snapshots);
+	const edges: RowReferenceEdge[] = [];
+	for (const { table } of snapshots) {
+		for (const row of table.rows) {
+			for (const field of row.fields) {
+				for (const { path, target } of findRowReferences(field.value)) {
 					const source: RowReferenceSource = {
 						fieldName: field.name,
 						rowId: row.id,
 						rowName: row.name,
-						tableObjectPath: snapshot.table.objectPath,
+						tableObjectPath: table.objectPath,
 						valuePath: path
 					};
-					if (target.tableObjectPath === null) {
-						return { source, status: "unassigned", target };
-					}
-					const targetTables = tables.get(target.tableObjectPath) ?? [];
-					if (targetTables.length === 0) {
-						return { source, status: "missing_table", target };
-					}
-					if (targetTables.length > 1) {
-						return {
-							matchCount: targetTables.length,
+					const result = index.resolve(target);
+					if (result.status === "resolved") {
+						edges.push({
 							source,
-							status: "ambiguous_table",
-							target
-						};
+							status: result.status,
+							target,
+							targetRowId: result.row.id
+						});
+					} else {
+						edges.push({ source, ...result, target });
 					}
-					const targetRows = targetTables[0]!.table.rows.filter(
-						(candidate) => candidate.name === target.rowName
-					);
-					if (targetRows.length === 0) {
-						return { source, status: "missing_row", target };
-					}
-					if (targetRows.length > 1) {
-						return {
-							matchCount: targetRows.length,
-							source,
-							status: "ambiguous_row",
-							target
-						};
-					}
-					return {
-						source,
-						status: "resolved",
-						target,
-						targetRowId: targetRows[0]!.id
-					};
-				})
-			)
-		)
-	);
+				}
+			}
+		}
+	}
+	return edges;
 }
 
 export function rowReferenceDiagnostics(

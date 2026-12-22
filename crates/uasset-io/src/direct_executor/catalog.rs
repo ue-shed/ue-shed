@@ -10,8 +10,9 @@ pub(crate) use super::signature_arena::SplitPath;
 pub use uasset_parser::dependencies::PackageDependency;
 
 /// Versioned set of package-header probes shared by current Project Index consumers. Profile 3
-/// adds Asset Registry package dependencies.
-pub const INDEX_PROFILE_VERSION: u32 = 3;
+/// adds Asset Registry package dependencies; Profile 4 indexes full package name tables (no
+/// 64-name truncation) so `serialized_names` and `namegrep` have complete coverage.
+pub const INDEX_PROFILE_VERSION: u32 = 4;
 /// Bounded page size shared by Rust, TypeScript, and the language-neutral protocol contract.
 pub const PROJECT_INDEX_MAX_PAGE_SIZE: usize = 1024;
 /// Distinct strings a dictionary page may carry; dependency pages end early to stay within it.
@@ -23,7 +24,12 @@ pub const PROJECT_INDEX_MAX_DEPENDENCIES: usize =
 /// Diagnostics a refresh summary keeps; it counts the rest in `omitted_diagnostics`.
 pub const PROJECT_INDEX_MAX_DIAGNOSTICS: usize = 64;
 pub const PROJECT_INDEX_MAX_CLASSES: usize = 64;
-pub const PROJECT_INDEX_MAX_NAMES: usize = 64;
+/// Maximum unique serialized names indexed per package in the Catalog. High enough to retain the
+/// full Unreal name table for real packages while keeping pathological inputs bounded.
+pub const PROJECT_INDEX_MAX_NAMES: usize = 65_536;
+/// Maximum serialized names emitted per header item on a v1 protocol page (`event.schema.json`).
+/// Nonblank matches take priority, with ties resolved in stored order.
+pub const PROJECT_INDEX_MAX_PAGE_NAMES: usize = 64;
 /// Changed and removed paths one refresh lists by default; beyond its limit it reports only how
 /// many there were. A request's `maximumChanges` raises the limit.
 pub const PROJECT_INDEX_MAX_REPORTED_CHANGES: usize = 65_536;
@@ -341,7 +347,7 @@ impl QueryKind {
 /// Which serialized names a header item carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NameField {
-    /// Every serialized name the header recorded.
+    /// The bounded list of serialized names, giving requested names priority.
     #[default]
     All,
     /// Only the names the query's serialized-name filters ask for, in header order.
@@ -393,16 +399,63 @@ impl HeaderFields {
             } else {
                 Vec::new()
             },
-            match self.serialized_names {
-                NameField::All => serialized_names.to_vec(),
-                NameField::Matched => serialized_names
-                    .iter()
-                    .filter(|name| matched.contains(&name.as_str()))
-                    .cloned()
-                    .collect(),
-                NameField::Omitted => Vec::new(),
-            },
+            self.serialized_names.select(
+                serialized_names.iter(),
+                matched,
+                String::as_str,
+                String::clone,
+            ),
         )
+    }
+}
+
+/// The Rust and JavaScript readers both require nonblank strings. JavaScript trims
+/// U+FEFF but preserves U+0085, unlike Rust. Keep accepted names byte-for-byte intact.
+fn is_page_name(name: &str) -> bool {
+    let js_space = |c: char| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace());
+    !name.trim_start().is_empty() && !name.trim_start_matches(js_space).is_empty()
+}
+
+impl NameField {
+    /// Select from a borrowed name table before copying strings or interning page IDs.
+    /// Look ahead only when a late match may need a slot in the bounded result.
+    pub(super) fn select<'a, T: Copy, U>(
+        self,
+        names: impl Iterator<Item = T> + Clone,
+        matched: &[&str],
+        text: impl Fn(T) -> &'a str,
+        mut emit: impl FnMut(T) -> U,
+    ) -> Vec<U> {
+        let limit = PROJECT_INDEX_MAX_PAGE_NAMES;
+        let is_match = |&id: &T| {
+            let name = text(id);
+            matched.contains(&name) && is_page_name(name)
+        };
+        let mut other_slots = match self {
+            Self::Omitted => return Vec::new(),
+            Self::Matched if matched.is_empty() => return Vec::new(),
+            Self::Matched => return names.filter(is_match).take(limit).map(emit).collect(),
+            Self::All if matched.is_empty() => limit,
+            Self::All => limit - names.clone().filter(is_match).take(limit).count(),
+        };
+        let mut selected = Vec::with_capacity(names.size_hint().0.min(limit));
+        for id in names {
+            let name = text(id);
+            if !is_page_name(name) {
+                continue;
+            }
+            if !matched.contains(&name) {
+                if other_slots == 0 {
+                    continue;
+                }
+                other_slots -= 1;
+            }
+            selected.push(emit(id));
+            if selected.len() == limit {
+                break;
+            }
+        }
+        selected
     }
 }
 

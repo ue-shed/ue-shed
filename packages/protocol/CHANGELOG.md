@@ -1,5 +1,42 @@
 # @ue-shed/protocol
 
+## 0.37.0
+
+### Minor Changes
+
+- 0f044a3: uasset-io protocol v1.28 adds `extract_assets`: the exports of up to 64 chosen classes in a project
+  or path list, streamed one package at a time as `asset_package` results whose `inspection` holds
+  only those exports, then an `asset_summary`. `SavedAssetExtractionEvent` is the new event schema.
+  An optional `properties` list (1 to 256 names) keeps only the tagged properties with those names,
+  at any depth, so callers that read a few fields receive only those.
+
+## 0.36.0
+
+### Minor Changes
+
+- f6f46c8: Add offline asset query primitives, a semantic package diff and Project Index diagnostics (name search, dependency closure, referencer walks and index export and seed) to the native reader, `@ue-shed/unreal-assets` and the CLI. The Windows native package now ships Game Text indexing as a sibling `game-text-engine.exe` beside a smaller `uasset.exe`; hosts that copy `uasset.exe` out of the package must copy both.
+
+## 0.35.3
+
+### Patch Changes
+
+- fb7b076: Add `UEShedScene.UEShedSceneLibrary` to `@ue-shed/engine`'s Remote Control launch allowlist and accept read-side `resolutionQuality: 0` in `SceneScalabilityLevels` (`SceneDescribedResponse`) when stock Unreal editors report auto/default resolution quality.
+
+## 0.35.2
+
+No changes in this release.
+
+## 0.35.1
+
+No changes in this release.
+
+## 0.35.0
+
+### Minor Changes
+
+- bc28f99: Editor readiness can watch the editor log and process: `waitUntilReady` reports boot phases (`booting_engine`, `compiling_shaders`, `loading_map`, `waiting_remote_control`) through `onProgress`, names the last phase when the deadline passes, and fails with `process_exited` as soon as the editor exits. Launch options gain `worldPartitionRegions: "none"`, which opens a partitioned map without restoring its last loaded regions. Camera review selection reports an unloaded World Partition subject as `subject_unloaded` (selection contract minor 2) with its descriptor (GUID, container, editor bounds, data layers, unloaded reason) and recovery guidance, distinct from a missing subject; authoring resume keeps the session instead of marking it stale. Authored visibility now leaves out Nanite meshes, and offscreen captures no longer draw on-screen debug messages or stats.
+- bc28f99: Add World Partition spatial loading (`ue-shed-world-preparation` 1.1 / `world.preparation.spatial.v1`) with `describeDetailed` bounds and Data Layers, `world_bounds`, `loaderMode: "spatial"` (`FLoaderAdapterShape` with nested Level Instance/Packed Level Actor containers), `detail: "summary"`, `persistence: "editor_region"`, and chunked async loading. Introduce `@ue-shed/scene` and the `UEShedScene` Runtime + Editor plugin (`ue-shed-scene-overrides` 1.0 / `scene.overrides.v1` and `scene.overrides.editor.v1`) for non-destructive, lease-scoped scene overrides, explicit flushes, and CLI commands (`ue-shed scene describe` / `ue-shed scene request`).
+
 ## 0.34.1
 
 ## 0.34.0

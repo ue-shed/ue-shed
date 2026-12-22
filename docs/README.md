@@ -28,7 +28,7 @@ should follow [Website and illustrated guides](engineering/website.md).
 | [engineering/](engineering/README.md)                    | Canonical engineering       | Effect, schemas, UI, tests, observability, agent adoption                                   |
 | [products/](products/)                                   | Canonical product contracts | Shipped promises and acceptance for a domain                                                |
 | [showcase.md](showcase.md)                               | Canonical demos             | Fresh-clone walkthroughs and live setup                                                     |
-| [releases/](releases/0.13.0.md)                          | Release notes               | User-facing changes and compatibility notes                                                 |
+| [releases/](releases/0.37.0.md)                          | Release notes               | User-facing changes and compatibility notes                                                 |
 | [decisions/](decisions/)                                 | Accepted ADRs               | Settled design choices                                                                      |
 | [ideas/](ideas/README.md)                                | Vision / brainstorm         | Directions not yet product contracts                                                        |
 | [research/](research/)                                   | Dated investigation         | Historical notes; not living authority                                                      |
@@ -47,8 +47,12 @@ should follow [Website and illustrated guides](engineering/website.md).
   saved-package summaries, specialized asset panels, and typed property trees; available on the
   public website at `/inspect`.
 
-- [Shared world preparation](products/world-preparation.md) — actor context, selective editor loading,
-  scoped ownership, readiness evidence and capture composition.
+- [Shared world preparation](products/world-preparation.md) — actor context, selective and spatial
+  editor loading, scoped ownership, readiness evidence and capture composition.
+
+- [Scene overrides](products/scene-overrides.md) — non-destructive Runtime and Editor scene
+  overrides (show flags, post-process, view-local visibility, scalability, CVars, world rendering,
+  and explicit flushes) for visual captures and performance testing.
 
 - [Shared camera rendering](products/camera-rendering.md) — public editor-world rendering lifecycle,
   backend policies, compatibility and downstream adoption.

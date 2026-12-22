@@ -21,6 +21,13 @@ layer.
   [base, not constraints](docs/vision-and-architecture.md#base-not-constraints).
 - Treat existing internal tooling as behavioral reference, not source code or architecture to copy.
 - Keep Unreal integrations capability-driven and separately enabled.
+- When adding a new Unreal plugin, explicitly update its bundle preset membership in
+  [`scripts/plugin-bundle.ts`](scripts/plugin-bundle.ts) before releasing — in particular,
+  `EDITOR_HOST_PLUGIN_IDS` (`editor-host`), which is the single UE 5.6+ source bundle installed by
+  external editor hosts (alongside `GAME_TEXT_PLUGIN_IDS` for UE 4.27). Also register new plugins in
+  [`scripts/sync-native-versions.ts`](scripts/sync-native-versions.ts) and attach the updated
+  `editor-host` and `game-text` bundles plus `packages-manifest.json` and `SHA256SUMS` to the GitHub
+  Release.
 - Unreal owns writes to project content. Headless code detects and plans; native APIs or a UE Shed
   editor plugin apply. See
   [Unreal owns content writes](docs/vision-and-architecture.md#unreal-owns-content-writes).

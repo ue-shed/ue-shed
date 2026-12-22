@@ -225,7 +225,7 @@ impl PackageColumns {
             .filter(|s| s.starts_with("package-text.") || code.as_ref() == Some(*s))
             .cloned()
             .collect();
-        names.sort();
+        names.sort_unstable();
         let shards = names
             .par_iter()
             .map(|name| -> Result<LoadedShard> {

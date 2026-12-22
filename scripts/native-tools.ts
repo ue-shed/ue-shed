@@ -14,15 +14,30 @@ export function ensureUassetExecutable(environment: NodeJS.ProcessEnv = process.
 
 	const build = (command: string, env: NodeJS.ProcessEnv) =>
 		withSpan(
-			"cargo build -p uasset-io",
+			"cargo build -p uasset-io -p game-text-index",
 			{},
 			(span) =>
-				spawnSync(command, ["build", "--locked", "-p", "uasset-io"], {
-					cwd: repositoryRoot,
-					env: span.environment(env),
-					stdio: "inherit",
-					windowsHide: true
-				}),
+				spawnSync(
+					command,
+					[
+						"build",
+						"--locked",
+						"-p",
+						"uasset-io",
+						"-p",
+						"game-text-index",
+						"--bin",
+						"uasset",
+						"--bin",
+						"game-text-engine"
+					],
+					{
+						cwd: repositoryRoot,
+						env: span.environment(env),
+						stdio: "inherit",
+						windowsHide: true
+					}
+				),
 			(result) => (result.status === 0 ? "ok" : "error")
 		);
 	let result = build("cargo", environment);
@@ -62,14 +77,17 @@ export function ensureUassetExecutable(environment: NodeJS.ProcessEnv = process.
 	const cargoTargetDirectory = environment.CARGO_TARGET_DIR
 		? resolve(repositoryRoot, environment.CARGO_TARGET_DIR)
 		: join(repositoryRoot, "target");
-	const executable = join(
-		cargoTargetDirectory,
-		"debug",
-		process.platform === "win32" ? "uasset.exe" : "uasset"
-	);
+	const ext = process.platform === "win32" ? ".exe" : "";
+	const executable = join(cargoTargetDirectory, "debug", `uasset${ext}`);
+	const engineExecutable = join(cargoTargetDirectory, "debug", `game-text-engine${ext}`);
 	if (!existsSync(executable)) {
 		throw new Error(
 			`Cargo completed without producing the expected executable at ${executable}.`
+		);
+	}
+	if (!existsSync(engineExecutable)) {
+		throw new Error(
+			`Cargo completed without producing the expected sibling executable at ${engineExecutable}.`
 		);
 	}
 	return executable;

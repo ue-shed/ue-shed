@@ -1,0 +1,19 @@
+{
+	"contract": {
+		"name": "uasset-io",
+		"version": {
+			"major": 1,
+			"minor": 28
+		}
+	},
+	"limits": {
+		"maximumOutputBytes": 1048576,
+		"timeoutMs": 30000
+	},
+	"operation": {
+		"classes": [],
+		"kind": "extract_assets",
+		"projectRoot": "C:/Projects/Example"
+	},
+	"requestId": "extract-assets-001"
+}

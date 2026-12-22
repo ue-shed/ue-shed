@@ -1,5 +1,48 @@
 # @ue-shed/unreal-connection
 
+## 0.37.0
+
+### Patch Changes
+
+- Updated dependencies [0f044a3]
+    - @ue-shed/protocol@0.37.0
+
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [f6f46c8]
+    - @ue-shed/protocol@0.36.0
+
+## 0.35.3
+
+### Patch Changes
+
+- Updated dependencies [fb7b076]
+    - @ue-shed/protocol@0.35.3
+
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.2
+
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/protocol@0.35.1
+
+## 0.35.0
+
+### Patch Changes
+
+- ad5deaa: Dependencies are on their latest releases: Effect 4.1.7, OpenTelemetry 2.12 with logs 0.223,
+  p4client-ts 0.16 and unreal-rc 0.6.
+- Updated dependencies [bc28f99]
+- Updated dependencies [bc28f99]
+    - @ue-shed/protocol@0.35.0
+
 ## 0.34.1
 
 ### Patch Changes

@@ -352,7 +352,7 @@ pub(crate) fn import(
         .enumerate()
         .map(|(i, input)| (i, fs::metadata(&input.file).map_or(u64::MAX, |m| m.len())))
         .collect::<Vec<_>>();
-    pending.sort_by_key(|(_, bytes)| std::cmp::Reverse(*bytes));
+    pending.sort_unstable_by_key(|&(i, bytes)| (std::cmp::Reverse(bytes), i));
     let roots = request
         .files
         .iter()

@@ -228,6 +228,11 @@ engine risks corrupt or divergent packages. Files that Unreal imports afterwards
 Text PO writer's `msgstr`-only output, are not package writes. See
 [ADR 0009](decisions/0009-localization-change-sets-and-review-state.md).
 
+A headless Unreal process that writes project content must refuse to start while an editor has the
+same project open. The open editor holds packages in memory and locks their files, so a second
+writer either fails on the lock or is overwritten by the editor's stale copy at its next save.
+Headless runs that only read, or that write files Unreal imports afterwards, are not affected.
+
 ## Connection and protocol model
 
 UE Shed starts with stock Unreal Remote Control for request/response operations and uses the existing

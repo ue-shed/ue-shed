@@ -57,6 +57,133 @@
 						"streamingEnabled"
 					],
 					"additionalProperties": false
+				},
+				"editorWorldBounds": {
+					"anyOf": [
+						{
+							"type": "object",
+							"properties": {
+								"center": {
+									"type": "object",
+									"properties": {
+										"x": {
+											"type": "number"
+										},
+										"y": {
+											"type": "number"
+										},
+										"z": {
+											"type": "number"
+										}
+									},
+									"required": ["x", "y", "z"],
+									"additionalProperties": false
+								},
+								"extent": {
+									"type": "object",
+									"properties": {
+										"x": {
+											"type": "number",
+											"allOf": [
+												{
+													"minimum": 0
+												}
+											]
+										},
+										"y": {
+											"type": "number",
+											"allOf": [
+												{
+													"minimum": 0
+												}
+											]
+										},
+										"z": {
+											"type": "number",
+											"allOf": [
+												{
+													"minimum": 0
+												}
+											]
+										}
+									},
+									"required": ["x", "y", "z"],
+									"additionalProperties": false
+								}
+							},
+							"required": ["center", "extent"],
+							"additionalProperties": false
+						},
+						{
+							"type": "null"
+						}
+					]
+				},
+				"dataLayers": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"assetPath": {
+								"type": "string",
+								"allOf": [
+									{
+										"minLength": 1
+									},
+									{
+										"maxLength": 1024
+									}
+								]
+							},
+							"parentAssetPath": {
+								"anyOf": [
+									{
+										"type": "string",
+										"allOf": [
+											{
+												"minLength": 1
+											},
+											{
+												"maxLength": 1024
+											}
+										]
+									},
+									{
+										"type": "null"
+									}
+								]
+							},
+							"loaded": {
+								"type": "boolean"
+							},
+							"visible": {
+								"type": "boolean"
+							},
+							"effectiveLoaded": {
+								"type": "boolean"
+							},
+							"effectiveVisible": {
+								"type": "boolean"
+							}
+						},
+						"required": [
+							"assetPath",
+							"parentAssetPath",
+							"loaded",
+							"visible",
+							"effectiveLoaded",
+							"effectiveVisible"
+						],
+						"additionalProperties": false
+					},
+					"allOf": [
+						{
+							"maxItems": 512
+						}
+					]
+				},
+				"dataLayersTruncated": {
+					"type": "boolean"
 				}
 			},
 			"required": ["status", "world"],
@@ -67,7 +194,7 @@
 			"properties": {
 				"status": {
 					"type": "string",
-					"enum": ["planned", "ready", "blocked", "released"]
+					"enum": ["planned", "loading", "ready", "blocked", "released"]
 				},
 				"world": {
 					"type": "object",
@@ -130,7 +257,9 @@
 					"type": "integer",
 					"allOf": [
 						{
-							"minimum": 0,
+							"minimum": 0
+						},
+						{
 							"maximum": 1000000
 						}
 					]
@@ -163,8 +292,7 @@
 										"type": "number",
 										"allOf": [
 											{
-												"minimum": 0,
-												"maximum": 10000000
+												"minimum": 0
 											}
 										]
 									},
@@ -172,8 +300,7 @@
 										"type": "number",
 										"allOf": [
 											{
-												"minimum": 0,
-												"maximum": 10000000
+												"minimum": 0
 											}
 										]
 									},
@@ -181,8 +308,7 @@
 										"type": "number",
 										"allOf": [
 											{
-												"minimum": 0,
-												"maximum": 10000000
+												"minimum": 0
 											}
 										]
 									}
@@ -386,6 +512,126 @@
 				"renderReadiness": {
 					"type": "string",
 					"enum": ["not_assessed"]
+				},
+				"summary": {
+					"type": "object",
+					"properties": {
+						"totalDescriptors": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"loaded": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"registered": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"unloaded": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"nestedContainers": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						},
+						"dataLayerBlocked": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						}
+					},
+					"required": [
+						"totalDescriptors",
+						"loaded",
+						"registered",
+						"unloaded",
+						"nestedContainers",
+						"dataLayerBlocked"
+					],
+					"additionalProperties": false
+				},
+				"progress": {
+					"type": "object",
+					"properties": {
+						"completedChunks": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 1000000
+								}
+							]
+						},
+						"totalChunks": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 1
+								},
+								{
+									"maximum": 1000000
+								}
+							]
+						},
+						"loadedActors": {
+							"type": "integer",
+							"allOf": [
+								{
+									"minimum": 0
+								},
+								{
+									"maximum": 4000000
+								}
+							]
+						}
+					},
+					"required": ["completedChunks", "totalChunks", "loadedActors"],
+					"additionalProperties": false
 				}
 			},
 			"required": [

@@ -1,4 +1,18 @@
 import {
+	MAX_TEXTURE_PREVIEW_BATCH_SIZE,
+	readLiveTexturePreview,
+	textureAuditQuery,
+	TextureAudit,
+	TextureObjectPath,
+	type TextureAuditQuery,
+	type TextureAuditQueryRunResult,
+	type TextureAuditRecordResult,
+	type TextureAuditSearchRequest,
+	type TextureAuditSearchResult,
+	type TextureAuditRunResult,
+	type TexturePreviewBatchRequest,
+	type TexturePreviewBatchResult,
+	type TexturePreviewResult,
 	TextureInvestigationPreset,
 	type TextureInvestigationQuery,
 	type TextureInvestigationPresetResult,
@@ -19,33 +33,34 @@ import {
 	investigationFailure
 } from "./investigation-files.js";
 import { WorkbenchUnrealConnection } from "./unreal-connection.js";
-import {
-	MAX_TEXTURE_PREVIEW_BATCH_SIZE,
-	readLiveTexturePreview,
-	textureAuditQuery,
-	TextureAudit,
-	TextureObjectPath,
-	type TextureAuditQuery,
-	type TextureAuditQueryRunResult,
-	type TextureAuditRecordResult,
-	type TextureAuditSearchRequest,
-	type TextureAuditSearchResult,
-	type TextureAuditRunResult,
-	type TexturePreviewBatchRequest,
-	type TexturePreviewBatchResult,
-	type TexturePreviewResult
-} from "@ue-shed/asset-audits";
 import { RemoteControlClient } from "@ue-shed/unreal-connection";
 import type { SavedAssetScan } from "@ue-shed/unreal-assets";
 import { Cache, Context, Data, Duration, Effect, Layer, Ref, Schema } from "effect";
 import { ElectronDialog } from "../adapters/electron-dialog.js";
-import type { WorkbenchTaskProgress } from "../project-workspace-contract.js";
+import type {
+	WorkbenchProjectState,
+	WorkbenchTaskProgress
+} from "../project-workspace-contract.js";
 import { WorkbenchConfiguration } from "../workbench-config.js";
 import { OfflineTexturePreview } from "./offline-texture-preview.js";
 import { WorkbenchProject, type WorkbenchProjectCandidates } from "./project-workspace.js";
 
 const isString = Schema.is(Schema.String);
 const decodeTextureObjectPath = Schema.decodeEffect(TextureObjectPath);
+
+interface AuditSnapshot {
+	readonly source: InvestigationSource;
+	readonly model: TextureAuditQuery;
+	readonly rules: string | TextureAuditRuleSet;
+}
+
+function matchesProject(selected: WorkbenchProjectState, source: InvestigationSource) {
+	return (
+		selected.status === "ready" &&
+		selected.project.projectRoot === source.projectRoot &&
+		(selected.project.generation ?? 0) === source.generation
+	);
+}
 
 export interface WorkbenchAssetAuditsApi {
 	readonly investigationExport: (
@@ -91,14 +106,10 @@ function unavailablePreview(
 	};
 }
 
-function unavailableProject(message: string, recovery: string): TextureAuditRunResult {
-	return {
-		error: { code: "invalid_project", message, recovery, retrySafe: true },
-		status: "failed"
-	};
-}
-
-function unavailableQueryProject(message: string, recovery: string): TextureAuditQueryRunResult {
+function unavailableProject(
+	message: string,
+	recovery: string
+): Extract<TextureAuditRunResult, { status: "failed" }> {
 	return {
 		error: { code: "invalid_project", message, recovery, retrySafe: true },
 		status: "failed"
@@ -115,7 +126,17 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 		const offlinePreview = yield* OfflineTexturePreview;
 		const textureAudit = yield* TextureAudit;
 		const remoteControl = yield* RemoteControlClient;
-		const queryModel = yield* Ref.make<TextureAuditQuery | undefined>(undefined);
+		// Publish the model, rule source and generation together. A pending scan leaves the
+		// previous result available only to its own project generation.
+		const audit = yield* Ref.make<{
+			readonly revision: number;
+			readonly snapshot: AuditSnapshot | undefined;
+		}>({ revision: 0, snapshot: undefined });
+		const currentSnapshot = Effect.gen(function* () {
+			const selected = yield* project.current;
+			const { snapshot } = yield* Ref.get(audit);
+			return snapshot && matchesProject(selected, snapshot.source) ? snapshot : undefined;
+		}).pipe(Effect.withSpan("Workbench.WorkbenchAssetAudits.currentSnapshot"));
 		const progress = Effect.gen(function* () {
 			const projectProgress = yield* project.progress;
 			if (projectProgress.phase === "enumerating" || projectProgress.phase === "scanning") {
@@ -129,118 +150,67 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 				total: auditProgress.totalAssets
 			};
 		}).pipe(Effect.withSpan("Workbench.WorkbenchAssetAudits.progress"));
-		const scanAudit = (
+		const runScan = (
 			projectRoot: string,
 			rules: string | TextureAuditRuleSet,
 			index: SavedAssetScan
 		) =>
-			textureAudit.scanFromProjectIndex(index, {
-				projectRoot,
-				...(isString(rules) ? { ruleFile: rules } : { rules })
-			});
-
-		const runScan = (projectRoot: string, ruleFile: string, index: SavedAssetScan) =>
-			scanAudit(projectRoot, ruleFile, index).pipe(
-				Effect.map((report) => ({ report, status: "completed" as const })),
-				Effect.catchTag("TextureAuditScanError", (error) =>
-					Effect.succeed({
-						error: {
-							code: error.code,
-							message: error.message,
-							recovery: error.recovery,
-							retrySafe: error.retrySafe
-						},
-						status: "failed" as const
-					})
-				)
-			);
-		const investigationSnapshot = yield* Ref.make<
-			{ readonly source: InvestigationSource; readonly model: TextureAuditQuery } | undefined
-		>(undefined);
-		const importedRules = yield* Ref.make<
-			{ readonly projectRoot: string; readonly rules: TextureAuditRuleSet } | undefined
-		>(undefined);
-		const scanRevision = yield* Ref.make(0);
-		const modelSelection = yield* Ref.make<
-			{ readonly projectRoot: string; readonly generation: number } | undefined
-		>(undefined);
-		const currentModel = Effect.fn("Workbench.WorkbenchAssetAudits.currentModel")(function* <A>(
-			ref: Ref.Ref<A | undefined>
-		) {
-			const selected = yield* project.current;
-			const owner = yield* Ref.get(modelSelection);
-			if (
-				selected.status !== "ready" ||
-				selected.project.projectRoot !== owner?.projectRoot ||
-				(selected.project.generation ?? 0) !== owner.generation
-			)
-				return undefined;
-			return yield* Ref.get(ref);
-		});
+			textureAudit
+				.scanFromProjectIndex(index, {
+					projectRoot,
+					...(isString(rules) ? { ruleFile: rules } : { rules })
+				})
+				.pipe(
+					Effect.map((report) => ({ report, status: "completed" as const })),
+					Effect.catchTag("TextureAuditScanError", (error) =>
+						Effect.succeed({
+							error: {
+								code: error.code,
+								message: error.message,
+								recovery: error.recovery,
+								retrySafe: error.retrySafe
+							},
+							status: "failed" as const
+						})
+					)
+				);
 		const runRefresh = Effect.fn("Workbench.WorkbenchAssetAudits.runRefresh")(function* (
 			projectRoot: string,
-			ruleFile: string | TextureAuditRuleSet,
+			rules: string | TextureAuditRuleSet,
 			index: WorkbenchProjectCandidates
 		) {
+			const source: InvestigationSource = {
+				projectRoot,
+				generation: index.generation,
+				authority: "project_files"
+			};
 			const selected = yield* project.current;
-			if (
-				selected.status !== "ready" ||
-				selected.project.projectRoot !== projectRoot ||
-				(selected.project.generation ?? 0) !== index.generation ||
-				index.summary.projectRoot !== projectRoot
-			)
-				return unavailableQueryProject(
+			if (index.summary.projectRoot !== projectRoot || !matchesProject(selected, source))
+				return unavailableProject(
 					"The selected project changed.",
 					"Retry in the selected project."
 				);
-			const revision = yield* Ref.updateAndGet(scanRevision, (value) => value + 1);
-			return yield* scanAudit(projectRoot, ruleFile, index).pipe(
-				Effect.flatMap((report) =>
-					Effect.gen(function* () {
-						const latest = yield* project.current;
-						if (
-							(yield* Ref.get(scanRevision)) !== revision ||
-							latest.status !== "ready" ||
-							latest.project.projectRoot !== projectRoot ||
-							(latest.project.generation ?? 0) !== index.generation
-						)
-							return unavailableQueryProject(
-								"The project changed during the scan.",
-								"Refresh to read the current project generation."
-							);
-						const next = textureAuditQuery(report);
-						yield* Ref.set(
-							importedRules,
-							isString(ruleFile) ? undefined : { projectRoot, rules: ruleFile }
-						);
-						yield* Ref.set(investigationSnapshot, {
-							source: {
-								projectRoot,
-								generation: index.generation,
-								authority: "project_files"
-							},
-							model: next
-						});
-						yield* Ref.set(queryModel, next);
-						yield* Ref.set(modelSelection, {
-							projectRoot,
-							generation: index.generation
-						});
-						return { summary: next.summary(), status: "completed" as const };
-					})
-				),
-				Effect.catchTag("TextureAuditScanError", (error) =>
-					Effect.succeed({
-						error: {
-							code: error.code,
-							message: error.message,
-							recovery: error.recovery,
-							retrySafe: error.retrySafe
-						},
-						status: "failed" as const
-					})
-				)
-			);
+
+			const { revision } = yield* Ref.updateAndGet(audit, (state) => ({
+				...state,
+				revision: state.revision + 1
+			}));
+			const result = yield* runScan(projectRoot, rules, index);
+			if (result.status === "failed") return result;
+
+			const latest = yield* project.current;
+			const model = yield* Ref.modify(audit, (state) => {
+				if (state.revision !== revision || !matchesProject(latest, source))
+					return [undefined, state];
+				const model = textureAuditQuery(result.report);
+				return [model, { revision, snapshot: { source, model, rules } }];
+			});
+			return model
+				? { summary: model.summary(), status: "completed" as const }
+				: unavailableProject(
+						"The project changed during the scan.",
+						"Refresh to read the current project generation."
+					);
 		});
 
 		const configuredScan = Effect.gen(function* () {
@@ -268,7 +238,6 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 			readonly generation: number;
 			readonly ruleFile: string;
 		}> {}
-		const activeKey = yield* Ref.make<QueryKey | undefined>(undefined);
 		const refreshes = yield* Cache.makeWith(
 			(key: QueryKey) =>
 				Effect.gen(function* () {
@@ -277,16 +246,14 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 						index.summary.projectRoot !== key.projectRoot ||
 						index.generation !== key.generation
 					)
-						return unavailableQueryProject(
+						return unavailableProject(
 							"The selected project changed.",
 							"Retry in the selected project."
 						);
-					const result = yield* runRefresh(key.projectRoot, key.ruleFile, index);
-					if (result.status === "completed") yield* Ref.set(activeKey, key);
-					return result;
+					return yield* runRefresh(key.projectRoot, key.ruleFile, index);
 				}).pipe(
 					Effect.catchTag("WorkbenchProjectUnavailable", (error) =>
-						Effect.succeed(unavailableQueryProject(error.message, error.recovery))
+						Effect.succeed(unavailableProject(error.message, error.recovery))
 					)
 				),
 			{ capacity: 2, timeToLive: () => Duration.zero }
@@ -298,19 +265,23 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 					return { status: "not_configured" as const };
 				}
 				if (current.status === "failed") {
-					return unavailableQueryProject(current.error.message, current.error.recovery);
+					return unavailableProject(current.error.message, current.error.recovery);
 				}
-				const imported = yield* Ref.get(importedRules);
-				if (imported?.projectRoot === current.project.projectRoot) {
-					const model = yield* currentModel(queryModel);
-					if (!refresh && model)
-						return { status: "completed" as const, summary: model.summary() };
+				const { snapshot } = yield* Ref.get(audit);
+				// Imported rules follow a rescan of the same project, never a project switch.
+				const rules =
+					snapshot?.source.projectRoot === current.project.projectRoot
+						? snapshot.rules
+						: undefined;
+				if (!refresh && snapshot && matchesProject(current, snapshot.source))
+					return { status: "completed" as const, summary: snapshot.model.summary() };
+				if (rules !== undefined && !isString(rules)) {
 					return yield* project.candidates("texture").pipe(
 						Effect.flatMap((index) =>
-							runRefresh(current.project.projectRoot, imported.rules, index)
+							runRefresh(current.project.projectRoot, rules, index)
 						),
 						Effect.catchTag("WorkbenchProjectUnavailable", (error) =>
-							Effect.succeed(unavailableQueryProject(error.message, error.recovery))
+							Effect.succeed(unavailableProject(error.message, error.recovery))
 						)
 					);
 				}
@@ -322,37 +293,26 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 					generation: current.project.generation ?? 0,
 					ruleFile: ruleFile
 				});
-				const previous = yield* Ref.get(activeKey);
-				const model = yield* currentModel(queryModel);
-				if (
-					!refresh &&
-					previous?.projectRoot === key.projectRoot &&
-					previous.generation === key.generation &&
-					previous.ruleFile === key.ruleFile &&
-					model
-				) {
-					return { status: "completed" as const, summary: model.summary() };
-				}
 				return yield* Cache.get(refreshes, key);
 			}
 		);
 
 		const search = Effect.fn("Workbench.WorkbenchAssetAudits.search")(
 			(request: TextureAuditSearchRequest) =>
-				currentModel(queryModel).pipe(
-					Effect.map((model) =>
-						model === undefined
+				currentSnapshot.pipe(
+					Effect.map((snapshot) =>
+						snapshot === undefined
 							? { status: "not_ready" as const }
-							: { page: model.search(request), status: "ready" as const }
+							: { page: snapshot.model.search(request), status: "ready" as const }
 					)
 				)
 		);
 
 		const record = Effect.fn("Workbench.WorkbenchAssetAudits.record")((objectPath: string) =>
-			currentModel(queryModel).pipe(
-				Effect.map((model) => {
-					if (model === undefined) return { status: "not_ready" as const };
-					const result = model.record(objectPath);
+			currentSnapshot.pipe(
+				Effect.map((snapshot) => {
+					if (snapshot === undefined) return { status: "not_ready" as const };
+					const result = snapshot.model.record(objectPath);
 					return result === undefined
 						? { status: "not_found" as const }
 						: { record: result, status: "found" as const };
@@ -399,7 +359,13 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 						)
 					};
 				}
-				const model = yield* currentModel(queryModel);
+				// Reading project inventory may yield while the shell switches projects.
+				// Check the snapshot against both the initial and the current selection.
+				const snapshot = yield* currentSnapshot;
+				const model =
+					snapshot && matchesProject(currentProject, snapshot.source)
+						? snapshot.model
+						: undefined;
 				const findingPaths =
 					model
 						?.search({
@@ -422,7 +388,7 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 					})
 					.slice(0, MAX_TEXTURE_PREVIEW_BATCH_SIZE);
 				const inputs = prioritizedPaths.flatMap((objectPath) => {
-					const texture = model?.record(objectPath)?.record;
+					const texture = model?.lookup(objectPath);
 					return texture
 						? [
 								{
@@ -499,14 +465,8 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 
 		const captureInvestigation = Effect.fn("Workbench.AssetAudits.captureInvestigation")(
 			function* (query: TextureInvestigationQuery) {
-				const snapshot = yield* Ref.get(investigationSnapshot);
-				const current = yield* project.current;
-				if (
-					!snapshot ||
-					current.status !== "ready" ||
-					current.project.projectRoot !== snapshot.source.projectRoot ||
-					(current.project.generation ?? 0) !== snapshot.source.generation
-				)
+				const snapshot = yield* currentSnapshot;
+				if (!snapshot)
 					return yield* new InvestigationError({
 						message: "No current scan is available.",
 						recovery: "Refresh this workspace before saving or exporting.",
@@ -514,12 +474,15 @@ export const WorkbenchAssetAuditsLive = Layer.effect(
 						nextStep: "fix_input"
 					});
 				const preset = yield* textureInvestigationPreset(snapshot.model, query);
-				return exportTextureInvestigation(snapshot.model, preset, snapshot.source);
+				return { model: snapshot.model, preset, source: snapshot.source };
 			}
 		);
 		const investigationExport = Effect.fn("Workbench.AssetAudits.investigationExport")(
 			(query: TextureInvestigationQuery, format: InvestigationFormat) =>
 				captureInvestigation(query).pipe(
+					Effect.map(({ model, preset, source }) =>
+						exportTextureInvestigation(model, preset, source)
+					),
 					Effect.flatMap((document) =>
 						saveInvestigation(dialog, {
 							contents:

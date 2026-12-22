@@ -27,6 +27,10 @@ export const SavedReviewReference = Schema.Struct({
  */
 export interface SavedReviewReference extends Schema.Schema.Type<typeof SavedReviewReference> {}
 
+// Every reference field is a string. A sorted field list gives the canonical JSON order,
+// including escaping and the optional targetRow, without walking the schema per comparison.
+const referenceFields = Object.keys(SavedReviewReference.fields).sort();
+
 /**
  * Minimal saved inventory entry used for reference resolution. Package/object identity is
  * kept separate from the filesystem asset path and supported review kind.
@@ -184,7 +188,10 @@ export function blueprintReferences(read: BlueprintGraphRead): readonly SavedRev
 				add(node.object_path, `${path}.member`, pin.pin_type.member_reference.parent);
 			}
 		}
-	return references.toSorted((a, b) => compareText(canonical(json(a)), canonical(json(b))));
+	return references
+		.map((reference) => ({ reference, key: JSON.stringify(reference, referenceFields) }))
+		.sort((a, b) => compareText(a.key, b.key))
+		.map(({ reference }) => reference);
 }
 
 /**

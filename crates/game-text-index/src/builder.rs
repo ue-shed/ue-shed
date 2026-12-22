@@ -67,8 +67,8 @@ fn valid_row(row: i64) -> bool {
     (-(MAX_PACKAGE_ROWS as i64)..MAX_PACKAGE_ROWS as i64).contains(&row)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "snake_case")]
 pub enum BuildRequest {
     Capabilities,
     Begin {
@@ -155,6 +155,451 @@ pub enum BuildRequest {
         #[serde(default)]
         force: bool,
     },
+}
+
+fn decode_buffered_request<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    value: Value,
+) -> std::result::Result<T, E> {
+    let bytes = serde_json::to_vec(&value).map_err(E::custom)?;
+    serde_json::from_slice(&bytes).map_err(E::custom)
+}
+
+impl<'de> Deserialize<'de> for BuildRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, Visitor};
+
+        enum SubRequest {
+            ImportLocalization(crate::localization::import::Request),
+            PlanPackages(crate::package_text_contract::PackageTextPlanRequest),
+            PublishCode(crate::package_text_contract::CodeLayerRequest),
+            ReadPoint(crate::package_text_contract::PointRequest),
+            ComparePackages(crate::package_text_contract::PackageTextCompareRequest),
+            DiskChanges(crate::disk_changes::DiskChangesRequest),
+            Buffered(Value),
+        }
+
+        enum InputsPayload {
+            Layers(Vec<InputLayer>),
+            Packages(Vec<PackageInput>),
+            Buffered(Value),
+        }
+
+        #[derive(Default)]
+        struct Slots {
+            action: Option<String>,
+            configuration: Option<Configuration>,
+            request: Option<SubRequest>,
+            inputs: Option<InputsPayload>,
+            cold: Option<bool>,
+            removed_names: Option<Vec<String>>,
+            name: Option<String>,
+            key: Option<String>,
+            file: Option<PathBuf>,
+            generation: Option<String>,
+            string_columns: Option<BTreeMap<String, String>>,
+            retained: Option<BTreeMap<String, String>>,
+            removed: Option<Vec<String>>,
+            domain: Option<String>,
+            ids: Option<Vec<u32>>,
+            output: Option<PathBuf>,
+            force: Option<bool>,
+        }
+
+        impl Slots {
+            fn ensure_empty<E: Error>(&self) -> std::result::Result<(), E> {
+                let extra = if self.configuration.is_some() {
+                    Some("configuration")
+                } else if self.request.is_some() {
+                    Some("request")
+                } else if self.inputs.is_some() {
+                    Some("inputs")
+                } else if self.cold.is_some() {
+                    Some("cold")
+                } else if self.removed_names.is_some() {
+                    Some("removedNames")
+                } else if self.name.is_some() {
+                    Some("name")
+                } else if self.key.is_some() {
+                    Some("key")
+                } else if self.file.is_some() {
+                    Some("file")
+                } else if self.generation.is_some() {
+                    Some("generation")
+                } else if self.string_columns.is_some() {
+                    Some("stringColumns")
+                } else if self.retained.is_some() {
+                    Some("retained")
+                } else if self.removed.is_some() {
+                    Some("removed")
+                } else if self.domain.is_some() {
+                    Some("domain")
+                } else if self.ids.is_some() {
+                    Some("ids")
+                } else if self.output.is_some() {
+                    Some("output")
+                } else if self.force.is_some() {
+                    Some("force")
+                } else {
+                    None
+                };
+                if let Some(field) = extra {
+                    return Err(E::unknown_field(field, &[]));
+                }
+                Ok(())
+            }
+        }
+
+        fn set_once<T, E: Error>(
+            slot: &mut Option<T>,
+            val: T,
+            name: &'static str,
+        ) -> std::result::Result<(), E> {
+            if slot.is_some() {
+                return Err(E::duplicate_field(name));
+            }
+            *slot = Some(val);
+            Ok(())
+        }
+
+        struct BuildRequestVisitor;
+        impl<'de> Visitor<'de> for BuildRequestVisitor {
+            type Value = BuildRequest;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a build request object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<BuildRequest, A::Error> {
+                let mut s = Slots::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "action" => set_once(&mut s.action, map.next_value()?, "action")?,
+                        "configuration" => {
+                            set_once(&mut s.configuration, map.next_value()?, "configuration")?
+                        }
+                        "request" => {
+                            let val = match s.action.as_deref() {
+                                Some("import_localization") => {
+                                    SubRequest::ImportLocalization(map.next_value()?)
+                                }
+                                Some("plan_packages") => {
+                                    SubRequest::PlanPackages(map.next_value()?)
+                                }
+                                Some("publish_code") => SubRequest::PublishCode(map.next_value()?),
+                                Some("read_point") => SubRequest::ReadPoint(map.next_value()?),
+                                Some("compare_packages") => {
+                                    SubRequest::ComparePackages(map.next_value()?)
+                                }
+                                Some("disk_changes") => SubRequest::DiskChanges(map.next_value()?),
+                                _ => SubRequest::Buffered(map.next_value()?),
+                            };
+                            set_once(&mut s.request, val, "request")?;
+                        }
+                        "inputs" => {
+                            let val = match s.action.as_deref() {
+                                Some("publish") => InputsPayload::Layers(map.next_value()?),
+                                Some("publish_packages") => {
+                                    InputsPayload::Packages(map.next_value()?)
+                                }
+                                _ => InputsPayload::Buffered(map.next_value()?),
+                            };
+                            set_once(&mut s.inputs, val, "inputs")?;
+                        }
+                        "cold" => set_once(&mut s.cold, map.next_value()?, "cold")?,
+                        "removedNames" => {
+                            set_once(&mut s.removed_names, map.next_value()?, "removedNames")?
+                        }
+                        "name" => set_once(&mut s.name, map.next_value()?, "name")?,
+                        "key" => set_once(&mut s.key, map.next_value()?, "key")?,
+                        "file" => set_once(&mut s.file, map.next_value()?, "file")?,
+                        "generation" => {
+                            set_once(&mut s.generation, map.next_value()?, "generation")?
+                        }
+                        "stringColumns" => {
+                            set_once(&mut s.string_columns, map.next_value()?, "stringColumns")?
+                        }
+                        "retained" => set_once(&mut s.retained, map.next_value()?, "retained")?,
+                        "removed" => set_once(&mut s.removed, map.next_value()?, "removed")?,
+                        "domain" => set_once(&mut s.domain, map.next_value()?, "domain")?,
+                        "ids" => set_once(&mut s.ids, map.next_value()?, "ids")?,
+                        "output" => set_once(&mut s.output, map.next_value()?, "output")?,
+                        "force" => set_once(&mut s.force, map.next_value()?, "force")?,
+                        other => return Err(A::Error::unknown_field(other, &[])),
+                    }
+                }
+                let action = s
+                    .action
+                    .take()
+                    .ok_or_else(|| A::Error::missing_field("action"))?;
+                let req = match action.as_str() {
+                    "capabilities" => BuildRequest::Capabilities,
+                    "begin" => BuildRequest::Begin {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                    },
+                    "end" => BuildRequest::End {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                    },
+                    "status" => BuildRequest::Status {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                    },
+                    "import_localization" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::ImportLocalization(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::ImportLocalization {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "publish" => {
+                        let inputs = match s
+                            .inputs
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("inputs"))?
+                        {
+                            InputsPayload::Layers(v) => v,
+                            InputsPayload::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected inputs payload")),
+                        };
+                        BuildRequest::Publish {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            inputs,
+                            cold: s.cold.take().unwrap_or(false),
+                            removed_names: s.removed_names.take().unwrap_or_default(),
+                        }
+                    }
+                    "publish_ids" => BuildRequest::PublishIds {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                        name: s
+                            .name
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("name"))?,
+                        key: s.key.take().ok_or_else(|| A::Error::missing_field("key"))?,
+                        file: s
+                            .file
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("file"))?,
+                        generation: s
+                            .generation
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("generation"))?,
+                        string_columns: s
+                            .string_columns
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("stringColumns"))?,
+                        retained: s.retained.take().unwrap_or_default(),
+                        removed: s.removed.take().unwrap_or_default(),
+                    },
+                    "plan_packages" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::PlanPackages(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::PlanPackages {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "publish_code" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::PublishCode(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::PublishCode {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "read_point" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::ReadPoint(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::ReadPoint {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "compare_packages" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::ComparePackages(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::ComparePackages {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "disk_changes" => {
+                        let request = match s
+                            .request
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("request"))?
+                        {
+                            SubRequest::DiskChanges(r) => r,
+                            SubRequest::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected request payload")),
+                        };
+                        BuildRequest::DiskChanges {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            request,
+                        }
+                    }
+                    "publish_packages" => {
+                        let inputs = match s
+                            .inputs
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("inputs"))?
+                        {
+                            InputsPayload::Packages(v) => v,
+                            InputsPayload::Buffered(v) => decode_buffered_request(v)?,
+                            _ => return Err(A::Error::custom("unexpected inputs payload")),
+                        };
+                        BuildRequest::PublishPackages {
+                            configuration: s
+                                .configuration
+                                .take()
+                                .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                            inputs,
+                            removed_names: s.removed_names.take().unwrap_or_default(),
+                        }
+                    }
+                    "intern" => BuildRequest::Intern {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                        domain: s
+                            .domain
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("domain"))?,
+                        file: s
+                            .file
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("file"))?,
+                    },
+                    "strings" => BuildRequest::Strings {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                        ids: s.ids.take().ok_or_else(|| A::Error::missing_field("ids"))?,
+                        output: s
+                            .output
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("output"))?,
+                    },
+                    "join" => BuildRequest::Join {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                        file: s
+                            .file
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("file"))?,
+                    },
+                    "compact" => BuildRequest::Compact {
+                        configuration: s
+                            .configuration
+                            .take()
+                            .ok_or_else(|| A::Error::missing_field("configuration"))?,
+                        force: s.force.take().unwrap_or(false),
+                    },
+                    other => {
+                        return Err(A::Error::unknown_variant(
+                            other,
+                            &[
+                                "capabilities",
+                                "begin",
+                                "end",
+                                "status",
+                                "import_localization",
+                                "publish",
+                                "publish_ids",
+                                "plan_packages",
+                                "publish_code",
+                                "read_point",
+                                "compare_packages",
+                                "disk_changes",
+                                "publish_packages",
+                                "intern",
+                                "strings",
+                                "join",
+                                "compact",
+                            ],
+                        ));
+                    }
+                };
+                s.ensure_empty::<A::Error>()?;
+                Ok(req)
+            }
+        }
+
+        deserializer.deserialize_map(BuildRequestVisitor)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

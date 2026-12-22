@@ -12,7 +12,6 @@ import {
 	type SessionNotFoundError,
 	fingerprintTable,
 	reviewAuthoringSession,
-	workingTable,
 	type AuthoringSessionDocument
 } from "@ue-shed/authoring";
 import { AuthoringCatalog, AuthoringLiveConnection } from "@ue-shed/authoring-catalog";
@@ -132,6 +131,8 @@ export function sessionView(
 	objectPath: string
 ): AuthoringSessionView {
 	const review = reviewAuthoringSession(document);
+	const table = review.tables.find((candidate) => candidate.objectPath === objectPath);
+	if (!table) throw new Error(`Session has no base snapshot for ${objectPath}`);
 	const lastApply = document.draft.applyReceipts.at(-1);
 	return {
 		canRedo: review.canRedo,
@@ -151,7 +152,7 @@ export function sessionView(
 		pipeline: review.pipeline,
 		review,
 		sessionId: document.draft.id,
-		snapshot: workingTable(document.draft, objectPath),
+		snapshot: table.working,
 		updatedAt: document.updatedAt
 	};
 }

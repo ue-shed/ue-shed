@@ -1,0 +1,2141 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 BeginCacheForCookedPlatformData(Windows)",
+	"minTextureResidentMipCount": 7,
+	"textures": [
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Adjusted_128.T_Cook_Adjusted_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT5",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 21872
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Alpha_256.T_Cook_Alpha_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT5",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 87408
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_AlphaChannel_128.T_Cook_AlphaChannel_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "TFO_BC4",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_BC4",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 10936
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_BC7_512.T_Cook_BC7_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "TFO_BC7",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_BC7",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 10,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 262144
+				},
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 349552
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_ColorLookup_256x16.T_Cook_ColorLookup_256x16",
+			"builtSize": {
+				"width": 256,
+				"height": 16
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 256,
+				"height": 16
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 16,
+					"bytes": 16384
+				}
+			],
+			"totalBytes": 16384
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_CompressionNone_128.T_Cook_CompressionNone_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 65536
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 16384
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 4096
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 1024
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 256
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 64
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 4
+				}
+			],
+			"totalBytes": 87380
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_ForceAlpha_256.T_Cook_ForceAlpha_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT5",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 87408
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_GrayLinear_128.T_Cook_GrayLinear_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "G8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_G8",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 4
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 1
+				}
+			],
+			"totalBytes": 21845
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_GraySRGB_128.T_Cook_GraySRGB_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 65536
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 16384
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 4096
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 1024
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 256
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 64
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 4
+				}
+			],
+			"totalBytes": 87380
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDR_64.T_Cook_HDR_64",
+			"builtSize": {
+				"width": 64,
+				"height": 64
+			},
+			"textureFormatName": "RGBA16F",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_FloatRGBA",
+			"topMip": {
+				"width": 64,
+				"height": 64
+			},
+			"mipCount": 7,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 32768
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 8192
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 2048
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 512
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 128
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 32
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 43688
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDRCompressed_64.T_Cook_HDRCompressed_64",
+			"builtSize": {
+				"width": 64,
+				"height": 64
+			},
+			"textureFormatName": "TFO_BC6H",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_BC6H",
+			"topMip": {
+				"width": 64,
+				"height": 64
+			},
+			"mipCount": 7,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 5488
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDRSourceIcon_64.T_Cook_HDRSourceIcon_64",
+			"builtSize": {
+				"width": 64,
+				"height": 64
+			},
+			"textureFormatName": "RGBA16F",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_FloatRGBA",
+			"topMip": {
+				"width": 64,
+				"height": 64
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 32768
+				}
+			],
+			"totalBytes": 32768
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_LODBias_1024.T_Cook_LODBias_1024",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 1024,
+				"height": 1024
+			},
+			"mipCount": 11,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 1024,
+					"height": 1024,
+					"bytes": 524288
+				},
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				},
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 699064
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_LODBiasNoMips_512.T_Cook_LODBiasNoMips_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				}
+			],
+			"totalBytes": 131072
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Masks_256.T_Cook_Masks_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT5",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 87408
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_MaxSize_1024x512.T_Cook_MaxSize_1024x512",
+			"builtSize": {
+				"width": 256,
+				"height": 128
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 128
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 128,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 64,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 32,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 16,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 8,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 21864
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NeverStream_512.T_Cook_NeverStream_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 10,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				},
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 174776
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NoAlpha_256.T_Cook_NoAlpha_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_DXT1",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 43704
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NonMultiple4_130x66.T_Cook_NonMultiple4_130x66",
+			"builtSize": {
+				"width": 130,
+				"height": 66
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 130,
+				"height": 66
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 130,
+					"height": 66,
+					"bytes": 34320
+				},
+				{
+					"width": 65,
+					"height": 33,
+					"bytes": 8580
+				},
+				{
+					"width": 32,
+					"height": 16,
+					"bytes": 2048
+				},
+				{
+					"width": 16,
+					"height": 8,
+					"bytes": 512
+				},
+				{
+					"width": 8,
+					"height": 4,
+					"bytes": 128
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 32
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 4
+				}
+			],
+			"totalBytes": 45632
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NonPow2_300x180.T_Cook_NonPow2_300x180",
+			"builtSize": {
+				"width": 300,
+				"height": 180
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 300,
+				"height": 180
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 300,
+					"height": 180,
+					"bytes": 27000
+				},
+				{
+					"width": 150,
+					"height": 90,
+					"bytes": 6992
+				},
+				{
+					"width": 75,
+					"height": 45,
+					"bytes": 1824
+				},
+				{
+					"width": 37,
+					"height": 22,
+					"bytes": 480
+				},
+				{
+					"width": 18,
+					"height": 11,
+					"bytes": 120
+				},
+				{
+					"width": 9,
+					"height": 5,
+					"bytes": 48
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 36488
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Normal_256.T_Cook_Normal_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_BC5",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_BC5",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 16
+				}
+			],
+			"totalBytes": 87408
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Opaque_256.T_Cook_Opaque_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 43704
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_PadPow2_200x100.T_Cook_PadPow2_200x100",
+			"builtSize": {
+				"width": 256,
+				"height": 128
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 128
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 128,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 64,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 32,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 16,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 8,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 21864
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Tiny_2x2.T_Cook_Tiny_2x2",
+			"builtSize": {
+				"width": 2,
+				"height": 2
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 2,
+				"height": 2
+			},
+			"mipCount": 2,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 16
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 4
+				}
+			],
+			"totalBytes": 20
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_UI_300x180.T_Cook_UI_300x180",
+			"builtSize": {
+				"width": 300,
+				"height": 180
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 0.37647062540054321,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 300,
+				"height": 180
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 300,
+					"height": 180,
+					"bytes": 216000
+				}
+			],
+			"totalBytes": 216000
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Defaults_256.T_Audit_Defaults_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 43704
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_1024x512.T_Audit_Effects_1024x512",
+			"builtSize": {
+				"width": 1024,
+				"height": 512
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 1024,
+				"height": 512
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 1024,
+					"height": 512,
+					"bytes": 262144
+				}
+			],
+			"totalBytes": 262144
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_128x256.T_Audit_Effects_128x256",
+			"builtSize": {
+				"width": 128,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 128,
+				"height": 256
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 256,
+					"bytes": 16384
+				}
+			],
+			"totalBytes": 16384
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_256.T_Audit_Effects_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				}
+			],
+			"totalBytes": 32768
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_512.T_Audit_Effects_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				}
+			],
+			"totalBytes": 131072
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_NonPowerOfTwo_300x180.T_Audit_NonPowerOfTwo_300x180",
+			"builtSize": {
+				"width": 300,
+				"height": 180
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 300,
+				"height": 180
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 300,
+					"height": 180,
+					"bytes": 27000
+				}
+			],
+			"totalBytes": 27000
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_1024x512.T_Audit_UI_1024x512",
+			"builtSize": {
+				"width": 1024,
+				"height": 512
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 1024,
+				"height": 512
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 1024,
+					"height": 512,
+					"bytes": 2097152
+				}
+			],
+			"totalBytes": 2097152
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_128.T_Audit_UI_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 65536
+				}
+			],
+			"totalBytes": 65536
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_2048x1024.T_Audit_UI_2048x1024",
+			"builtSize": {
+				"width": 2048,
+				"height": 1024
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 2048,
+				"height": 1024
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 2048,
+					"height": 1024,
+					"bytes": 8388608
+				}
+			],
+			"totalBytes": 8388608
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_256x128.T_Audit_UI_256x128",
+			"builtSize": {
+				"width": 256,
+				"height": 128
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 256,
+				"height": 128
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 128,
+					"bytes": 131072
+				}
+			],
+			"totalBytes": 131072
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_512.T_Audit_UI_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "BGRA8",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_B8G8R8A8",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 1,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 1048576
+				}
+			],
+			"totalBytes": 1048576
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_1024.T_Audit_World_1024",
+			"builtSize": {
+				"width": 1024,
+				"height": 1024
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 1024,
+				"height": 1024
+			},
+			"mipCount": 11,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 1024,
+					"height": 1024,
+					"bytes": 524288
+				},
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				},
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 699064
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_128.T_Audit_World_128",
+			"builtSize": {
+				"width": 128,
+				"height": 128
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 128,
+				"height": 128
+			},
+			"mipCount": 8,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 10936
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_2048x1024.T_Audit_World_2048x1024",
+			"builtSize": {
+				"width": 2048,
+				"height": 1024
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 2048,
+				"height": 1024
+			},
+			"mipCount": 12,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 2048,
+					"height": 1024,
+					"bytes": 1048576
+				},
+				{
+					"width": 1024,
+					"height": 512,
+					"bytes": 262144
+				},
+				{
+					"width": 512,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 256,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 128,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 64,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 32,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 16,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 8,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 1398120
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_256.T_Audit_World_256",
+			"builtSize": {
+				"width": 256,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 256,
+				"height": 256
+			},
+			"mipCount": 9,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 43704
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_512.T_Audit_World_512",
+			"builtSize": {
+				"width": 512,
+				"height": 512
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 512,
+				"height": 512
+			},
+			"mipCount": 10,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 512,
+					"bytes": 131072
+				},
+				{
+					"width": 256,
+					"height": 256,
+					"bytes": 32768
+				},
+				{
+					"width": 128,
+					"height": 128,
+					"bytes": 8192
+				},
+				{
+					"width": 64,
+					"height": 64,
+					"bytes": 2048
+				},
+				{
+					"width": 32,
+					"height": 32,
+					"bytes": 512
+				},
+				{
+					"width": 16,
+					"height": 16,
+					"bytes": 128
+				},
+				{
+					"width": 8,
+					"height": 8,
+					"bytes": 32
+				},
+				{
+					"width": 4,
+					"height": 4,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 174776
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_512x256.T_Audit_World_512x256",
+			"builtSize": {
+				"width": 512,
+				"height": 256
+			},
+			"textureFormatName": "TFO_AutoDXT",
+			"sourceAlphaMin": 1,
+			"sourceAlphaMax": 1,
+			"pixelFormat": "PF_DXT1",
+			"topMip": {
+				"width": 512,
+				"height": 256
+			},
+			"mipCount": 10,
+			"mipsInTail": 0,
+			"mips": [
+				{
+					"width": 512,
+					"height": 256,
+					"bytes": 65536
+				},
+				{
+					"width": 256,
+					"height": 128,
+					"bytes": 16384
+				},
+				{
+					"width": 128,
+					"height": 64,
+					"bytes": 4096
+				},
+				{
+					"width": 64,
+					"height": 32,
+					"bytes": 1024
+				},
+				{
+					"width": 32,
+					"height": 16,
+					"bytes": 256
+				},
+				{
+					"width": 16,
+					"height": 8,
+					"bytes": 64
+				},
+				{
+					"width": 8,
+					"height": 4,
+					"bytes": 16
+				},
+				{
+					"width": 4,
+					"height": 2,
+					"bytes": 8
+				},
+				{
+					"width": 2,
+					"height": 1,
+					"bytes": 8
+				},
+				{
+					"width": 1,
+					"height": 1,
+					"bytes": 8
+				}
+			],
+			"totalBytes": 87400
+		}
+	]
+}

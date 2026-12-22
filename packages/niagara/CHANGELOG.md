@@ -1,5 +1,52 @@
 # @ue-shed/niagara
 
+## 0.37.0
+
+### Patch Changes
+
+- Updated dependencies [0f044a3]
+    - @ue-shed/protocol@0.37.0
+    - @ue-shed/engine@0.37.0
+
+## 0.36.0
+
+### Patch Changes
+
+- Updated dependencies [f6f46c8]
+    - @ue-shed/protocol@0.36.0
+    - @ue-shed/engine@0.36.0
+
+## 0.35.3
+
+### Patch Changes
+
+- Updated dependencies [fb7b076]
+    - @ue-shed/engine@0.35.3
+    - @ue-shed/protocol@0.35.3
+
+## 0.35.2
+
+### Patch Changes
+
+- @ue-shed/engine@0.35.2
+    - @ue-shed/protocol@0.35.2
+
+## 0.35.1
+
+### Patch Changes
+
+- @ue-shed/engine@0.35.1
+    - @ue-shed/protocol@0.35.1
+
+## 0.35.0
+
+### Patch Changes
+
+- Updated dependencies [bc28f99]
+- Updated dependencies [bc28f99]
+    - @ue-shed/engine@0.35.0
+    - @ue-shed/protocol@0.35.0
+
 ## 0.34.1
 
 ### Patch Changes

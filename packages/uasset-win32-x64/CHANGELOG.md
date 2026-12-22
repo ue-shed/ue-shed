@@ -1,5 +1,43 @@
 # @ue-shed/uasset-win32-x64
 
+## 0.37.0
+
+### Patch Changes
+
+- f8750e7: Project Index header queries now skip blank serialized names that could cause a reader to reject
+  an entire page. Plain and dictionary responses keep up to 64 names per package, giving requested
+  names priority. Existing indexes work without a rebuild.
+- 194cb5c: Project Index scans avoid copying stable package paths and reuse encoded header records during
+  catalog staging. A failed metadata check now reports the read error separately from a missing
+  package. Refresh diagnostics report staging time separately from the total cost of catalog writes.
+- 8ecacae: The first refresh after importing a Project Index snapshot checks the destination workspace
+  before trusting watcher hints. This catches unreported edits, additions and deletions while
+  reusing matching Content headers. Plugin dependencies are checked under the local mount points.
+- a52892d: Large Project Index builds on Windows overlap slow file opens while keeping the same number of
+  header parsers. Fast scans continue to read packages directly.
+
+## 0.36.0
+
+### Minor Changes
+
+- f6f46c8: Add offline asset query primitives, a semantic package diff and Project Index diagnostics (name search, dependency closure, referencer walks and index export and seed) to the native reader, `@ue-shed/unreal-assets` and the CLI. The Windows native package now ships Game Text indexing as a sibling `game-text-engine.exe` beside a smaller `uasset.exe`; hosts that copy `uasset.exe` out of the package must copy both.
+
+## 0.35.3
+
+No changes in this release.
+
+## 0.35.2
+
+No changes in this release.
+
+## 0.35.1
+
+No changes in this release.
+
+## 0.35.0
+
+No changes in this release.
+
 ## 0.34.1
 
 ## 0.34.0

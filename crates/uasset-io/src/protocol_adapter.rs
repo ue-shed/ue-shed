@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 
 use crate::cancellation::CancellationToken;
 use crate::direct_executor;
-use crate::protocol::{
-    Contract, Operation, Request, ResultFrame, decode_event, decode_request_frame,
-};
+#[cfg(debug_assertions)]
+use crate::protocol::decode_event;
+use crate::protocol::{Contract, Operation, Request, ResultFrame, decode_request_frame};
 use crate::protocol_result::SavedAssetPackageTextEvent;
 #[cfg(test)]
 use crate::protocol_result::{
@@ -174,7 +174,10 @@ struct Emitter {
     maximum_output_bytes: u64,
     emitted_output_bytes: u64,
     cancellation: CancellationToken,
+    scratch: Vec<u8>,
 }
+
+const MAX_RETAINED_SCRATCH_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Serialize)]
 struct ResultEvent<'a, R: Serialize + ?Sized> {
@@ -184,6 +187,12 @@ struct ResultEvent<'a, R: Serialize + ?Sized> {
     request_id: &'a str,
     sequence: u64,
     result: &'a R,
+}
+
+#[derive(Serialize)]
+struct ExtractTextPackagesResult<'a> {
+    kind: &'static str,
+    event: &'a SavedAssetPackageTextEvent,
 }
 
 #[derive(Serialize)]
@@ -204,6 +213,7 @@ impl Emitter {
                 .unwrap_or(DEFAULT_MAX_OUTPUT_BYTES),
             emitted_output_bytes: 0,
             cancellation,
+            scratch: Vec::with_capacity(4096),
         }
     }
 
@@ -217,10 +227,10 @@ impl Emitter {
         self.cancellation
             .checkpoint("event emission")
             .map_err(|stage| format!("operation cancelled during {stage}"))?;
-        let mut object = fields
-            .as_object()
-            .cloned()
-            .ok_or_else(|| "protocol event fields must be an object".to_owned())?;
+        let mut object = match fields {
+            Value::Object(map) => map,
+            _ => return Err("protocol event fields must be an object".to_owned()),
+        };
         object.insert("contract".to_owned(), contract_value(&self.contract));
         object.insert("kind".to_owned(), Value::String(kind.to_owned()));
         object.insert(
@@ -229,15 +239,56 @@ impl Emitter {
         );
         object.insert("sequence".to_owned(), Value::from(self.sequence));
         let value = Value::Object(object);
-        let bytes = serde_json::to_vec(&value)
+        self.scratch.clear();
+        serde_json::to_writer(&mut self.scratch, &value)
             .map_err(|error| format!("could not serialize protocol event: {error}"))?;
+        #[cfg(debug_assertions)]
         if validate {
-            decode_event(&bytes)
+            decode_event(&self.scratch)
                 .map_err(|error| format!("internal protocol event failed validation: {error}"))?;
         }
+        #[cfg(not(debug_assertions))]
+        let _ = validate;
         #[cfg(feature = "benchmark-timings")]
         drop(encode_span);
-        self.write_frame(&bytes)
+        self.write_scratch_frame()
+    }
+
+    fn write_scratch_frame(&mut self) -> Result<(), String> {
+        #[cfg(feature = "benchmark-timings")]
+        let _span = game_text_index::benchmark_timings::Span::new("pipeWrite");
+        self.scratch.push(b'\n');
+        let frame_bytes = u64::try_from(self.scratch.len())
+            .map_err(|_| "protocol output size overflowed".to_owned())?;
+        let output_bytes = self
+            .emitted_output_bytes
+            .checked_add(frame_bytes)
+            .ok_or_else(|| "protocol output size overflowed".to_owned())?;
+        if output_bytes > self.maximum_output_bytes {
+            return Err(format!(
+                "protocol output exceeded configured limit of {} bytes",
+                self.maximum_output_bytes
+            ));
+        }
+        let mut stdout = io::stdout().lock();
+        let result = stdout
+            .write_all(&self.scratch)
+            .and_then(|()| stdout.flush())
+            .map_err(|error| format!("could not write protocol event: {error}"));
+        if self.scratch.capacity() > MAX_RETAINED_SCRATCH_BYTES {
+            self.scratch.clear();
+            self.scratch.shrink_to(MAX_RETAINED_SCRATCH_BYTES);
+        }
+        if let Err(error) = result {
+            self.cancellation.cancel();
+            return Err(error);
+        }
+        self.emitted_output_bytes = output_bytes;
+        self.cancellation
+            .checkpoint("event emission")
+            .map_err(|stage| format!("operation cancelled during {stage}"))?;
+        self.sequence += 1;
+        Ok(())
     }
 
     fn write_frame(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -282,14 +333,9 @@ impl Emitter {
         // Strict old clients must never receive newly introduced nested header keys.
         let compatible;
         let result = if self.contract.version.minor < 9
-            && matches!(
-                result,
-                ResultFrame::ScanAsset {
-                    entry: crate::protocol_result::SavedAssetScanEntry::Header { .. }
-                } | ResultFrame::ProjectIndexPage { .. }
-                    | ResultFrame::ProjectIndexDictionaryPage { .. }
-            ) {
-            compatible = legacy_header_result(result);
+            && let Some(stripped) = legacy_header_result(result)
+        {
+            compatible = stripped;
             &compatible
         } else if self.contract.version.minor < 18
             && let ResultFrame::ExtractTextPackages {
@@ -354,16 +400,20 @@ impl Emitter {
             None
         };
         let result = error_compatible.as_ref().unwrap_or(result);
-        let event = ResultEvent {
-            contract: &self.contract,
-            kind: "result",
-            request_id: &self.request_id,
-            sequence: self.sequence,
-            result,
-        };
         #[cfg(feature = "benchmark-timings")]
         let encode_span = game_text_index::benchmark_timings::Span::new("frameEncode");
-        let bytes = if matches!(result, ResultFrame::ExtractTextPackages { .. }) {
+        if let ResultFrame::ExtractTextPackages { event: pkg_event } = result {
+            let wrapped = ExtractTextPackagesResult {
+                kind: "extract_text_packages",
+                event: pkg_event,
+            };
+            let event = ResultEvent {
+                contract: &self.contract,
+                kind: "result",
+                request_id: &self.request_id,
+                sequence: self.sequence,
+                result: &wrapped,
+            };
             let mut frame = BoundedJsonFrame {
                 bytes: Vec::new(),
                 maximum: MAX_PACKAGE_TEXT_FRAME_BYTES,
@@ -380,18 +430,27 @@ impl Emitter {
                     false,
                 ));
             }
-            frame.bytes
-        } else {
-            serde_json::to_vec(&event).map_err(|error| Failure {
-                code: "contract".to_owned(),
-                message: format!("could not serialize typed result: {error}"),
-                retry_safe: false,
-                ..Default::default()
-            })?
+            #[cfg(feature = "benchmark-timings")]
+            drop(encode_span);
+            return self.write_frame(&frame.bytes).map_err(emission_failure);
+        }
+        let event = ResultEvent {
+            contract: &self.contract,
+            kind: "result",
+            request_id: &self.request_id,
+            sequence: self.sequence,
+            result,
         };
+        self.scratch.clear();
+        serde_json::to_writer(&mut self.scratch, &event).map_err(|error| Failure {
+            code: "contract".to_owned(),
+            message: format!("could not serialize typed result: {error}"),
+            retry_safe: false,
+            ..Default::default()
+        })?;
         #[cfg(feature = "benchmark-timings")]
         drop(encode_span);
-        self.write_frame(&bytes).map_err(emission_failure)
+        self.write_scratch_frame().map_err(emission_failure)
     }
 
     fn emit_streaming_inspect(
@@ -414,7 +473,8 @@ impl Emitter {
         };
         #[cfg(feature = "benchmark-timings")]
         let encode_span = game_text_index::benchmark_timings::Span::new("frameEncode");
-        let bytes = serde_json::to_vec(&event).map_err(|error| Failure {
+        self.scratch.clear();
+        serde_json::to_writer(&mut self.scratch, &event).map_err(|error| Failure {
             code: "contract".to_owned(),
             message: format!("could not serialize streaming inspect result: {error}"),
             retry_safe: false,
@@ -422,8 +482,8 @@ impl Emitter {
         })?;
         #[cfg(feature = "benchmark-timings")]
         drop(encode_span);
-        let len = bytes.len();
-        self.write_frame(&bytes).map_err(emission_failure)?;
+        let len = self.scratch.len();
+        self.write_scratch_frame().map_err(emission_failure)?;
         Ok(len)
     }
 }
@@ -435,32 +495,39 @@ fn timings_enabled() -> bool {
 
 fn legacy_decode_error_result(result: &ResultFrame) -> Option<ResultFrame> {
     use crate::protocol_result::SavedAssetScanEntry;
-    let (ResultFrame::Inspect { inspection }
-    | ResultFrame::ScanAsset {
-        entry: SavedAssetScanEntry::Full { inspection, .. },
-    }) = result
-    else {
-        return None;
-    };
-    if !inspection
-        .decode_errors
-        .iter()
-        .any(|error| error.field.is_some() || error.offset.is_some())
-    {
-        return None;
-    }
-    let mut compatible = result.clone();
-    if let ResultFrame::Inspect { inspection }
-    | ResultFrame::ScanAsset {
-        entry: SavedAssetScanEntry::Full { inspection, .. },
-    } = &mut compatible
-    {
-        for error in &mut inspection.decode_errors {
+    let strip = |inspection: &crate::protocol_result::SavedAssetInspection| {
+        if !inspection
+            .decode_errors
+            .iter()
+            .any(|error| error.field.is_some() || error.offset.is_some())
+        {
+            return None;
+        }
+        let mut stripped = inspection.clone();
+        for error in &mut stripped.decode_errors {
             error.field = None;
             error.offset = None;
         }
+        Some(stripped)
+    };
+    match result {
+        ResultFrame::Inspect { inspection } => {
+            strip(inspection).map(|inspection| ResultFrame::Inspect { inspection })
+        }
+        ResultFrame::ScanAsset {
+            entry:
+                SavedAssetScanEntry::Full {
+                    file_bytes,
+                    inspection,
+                },
+        } => strip(inspection).map(|inspection| ResultFrame::ScanAsset {
+            entry: SavedAssetScanEntry::Full {
+                file_bytes: *file_bytes,
+                inspection,
+            },
+        }),
+        _ => None,
     }
-    Some(compatible)
 }
 
 /// A Project Index summary without the fields introduced after `minor`, for older clients: the
@@ -497,32 +564,43 @@ fn index_summary_for_minor(result: &ResultFrame, minor: u32) -> Option<ResultFra
     }
 }
 
-fn legacy_header_result(result: &ResultFrame) -> ResultFrame {
+fn legacy_header_result(result: &ResultFrame) -> Option<ResultFrame> {
     use crate::protocol_result::{
         ProjectIndexDictionaryItem, ProjectIndexItem, SavedAssetScanEntry,
     };
-    let mut result = result.clone();
-    match &mut result {
+    match result {
         ResultFrame::ScanAsset {
-            entry: SavedAssetScanEntry::Header { header, .. },
-        } => header.package.header_data = None,
+            entry: SavedAssetScanEntry::Header { file_bytes, header },
+        } => {
+            let mut header = header.clone();
+            header.package.header_data = None;
+            Some(ResultFrame::ScanAsset {
+                entry: SavedAssetScanEntry::Header {
+                    file_bytes: *file_bytes,
+                    header,
+                },
+            })
+        }
         ResultFrame::ProjectIndexPage { page } => {
+            let mut page = page.clone();
             for item in &mut page.items {
                 if let ProjectIndexItem::Header { header_data, .. } = item {
                     *header_data = None;
                 }
             }
+            Some(ResultFrame::ProjectIndexPage { page })
         }
         ResultFrame::ProjectIndexDictionaryPage { page } => {
+            let mut page = page.clone();
             for item in &mut page.items {
                 if let ProjectIndexDictionaryItem::Header { header_data, .. } = item {
                     *header_data = None;
                 }
             }
+            Some(ResultFrame::ProjectIndexDictionaryPage { page })
         }
-        _ => {}
+        _ => None,
     }
-    result
 }
 
 fn contract_value(contract: &Contract) -> Value {
@@ -545,6 +623,7 @@ fn operation_kind(operation: &Operation) -> &'static str {
         Operation::ExtractText { .. } => "extract_text",
         Operation::ExtractTextPackages { .. } => "extract_text_packages",
         Operation::ExtractTexture { .. } => "extract_texture",
+        Operation::ExtractAssets { .. } => "extract_assets",
         Operation::SavedWorld { .. } => "saved_world",
         Operation::ProjectIndexStatus { .. } => "project_index_status",
         Operation::ProjectIndexRefresh { .. } => "project_index_refresh",
@@ -900,14 +979,19 @@ fn execute_direct(
             }
             Ok(output.partial)
         }
-        Operation::ExtractText { selection } | Operation::ExtractTextPackages { selection, .. } => {
+        Operation::ExtractText { selection }
+        | Operation::ExtractTextPackages { selection, .. }
+        | Operation::ExtractTexture { selection }
+        | Operation::ExtractAssets { selection, .. } => {
             let empty_paths = selection.paths.as_deref() == Some(&[]);
             if !empty_paths {
                 emit_progress(emitter, 0, "discovering", None)?;
             }
             let output =
-                direct_executor::extract_text_streaming(request, cancellation, &mut |event| {
-                    match event {
+                direct_executor::extract_streaming(
+                    request,
+                    cancellation,
+                    &mut |event| match event {
                         direct_executor::ProjectionStreamEvent::Result(result) => {
                             emit_typed_result(emitter, result)
                         }
@@ -918,34 +1002,8 @@ fn execute_direct(
                                 emit_progress(emitter, completed, "inspecting", Some(total))
                             }
                         }
-                    }
-                })?;
-            for diagnostic in &output.diagnostics {
-                emit_diagnostic(emitter, diagnostic)?;
-            }
-            for result in output.results {
-                emit_typed_result(emitter, &result)?;
-            }
-            let scanned_assets = output.summary.scanned_assets;
-            if !empty_paths {
-                emit_progress(emitter, scanned_assets, "emitting", Some(scanned_assets))?;
-            }
-            Ok(output.partial)
-        }
-        Operation::ExtractTexture { selection } => {
-            let empty_paths = selection.paths.as_deref() == Some(&[]);
-            if !empty_paths {
-                emit_progress(emitter, 0, "discovering", None)?;
-            }
-            let output = direct_executor::extract_texture_with_cancellation(request, cancellation)?;
-            if !empty_paths {
-                emit_progress(
-                    emitter,
-                    0,
-                    "inspecting",
-                    Some(output.summary.scanned_assets),
+                    },
                 )?;
-            }
             for diagnostic in &output.diagnostics {
                 emit_diagnostic(emitter, diagnostic)?;
             }
@@ -1273,7 +1331,7 @@ fn emit_project_index_telemetry(
             json!({
                 "code": "project_index_metrics",
                 "message": format!(
-					"rebuild={} generation={} packages={} maps={} changed={} removed={} staged_rows={} committed_rows={} removed_rows={} evidence_write_ms={} storage_bytes={} duration_ms={} enumerating_ms={} comparing_ms={} reading_headers_ms={} committing_ms={} written_bytes={} delta={} targeted={} walked_because={} journal={}",
+                    "rebuild={} generation={} packages={} maps={} changed={} removed={} staged_rows={} committed_rows={} removed_rows={} evidence_write_ms={} storage_bytes={} duration_ms={} enumerating_ms={} comparing_ms={} reading_headers_ms={} committing_ms={} written_bytes={} delta={} targeted={} walked_because={} journal={} staging_ms={}",
                     output.rebuild,
                     output.summary.generation,
                     output.summary.package_count,
@@ -1282,8 +1340,8 @@ fn emit_project_index_telemetry(
                     output.summary.removed_packages,
                     output.write_counts.staged_evidence_rows,
                     output.write_counts.committed_evidence_rows,
-					output.write_counts.removed_evidence_rows,
-					output.write_counts.evidence_write_ms,
+                    output.write_counts.removed_evidence_rows,
+                    output.write_counts.evidence_write_ms,
                     output.storage_bytes,
                     output.duration_ms,
                     output.phase_timings.enumerating_ms,
@@ -1294,7 +1352,8 @@ fn emit_project_index_telemetry(
                     u8::from(output.write_counts.delta),
                     u8::from(output.targeted),
                     output.walked_because.unwrap_or("none"),
-                    u8::from(output.journal)
+                    u8::from(output.journal),
+                    output.write_counts.staging_ms
                 ),
                 "severity": "info"
             }),

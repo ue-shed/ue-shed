@@ -203,9 +203,11 @@ mod tests {
                 name: name_ref(1, 0),
                 parameters: vec![PropertyTypeName {
                     name: name_ref(2, 0),
-                    parameters: vec![],
-                }],
-            }],
+                    parameters: vec![].into(),
+                }]
+                .into(),
+            }]
+            .into(),
         };
         (package, ty)
     }
@@ -346,7 +348,7 @@ mod tests {
             }
             match index {
                 2 => ty.parameters[0].parameters[0].name = name_ref(3, 0),
-                3 => ty.parameters[0].parameters.clear(),
+                3 => ty.parameters[0].parameters = vec![].into(),
                 4 => {
                     package.summary.versions.package_flags = crate::version::PackageFlags::from_bits(
                         crate::version::PackageFlags::FILTER_EDITOR_ONLY,
@@ -384,7 +386,7 @@ mod tests {
         for ue5 in [0, 1018] {
             let (package, mut ty) = package("ScalarMaterialInput", ue5, 31, 171);
             if ue5 == 0 {
-                ty.parameters[0].parameters.clear();
+                ty.parameters[0].parameters = vec![].into();
             }
             let element = bytes("ScalarMaterialInput", true, false);
             let bytes = [element.clone(), element].concat();

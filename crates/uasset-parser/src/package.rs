@@ -364,16 +364,18 @@ pub struct Package {
     pub(crate) decode_memo: DecodeMemo,
 }
 
+pub(crate) type GraphNodeSlot =
+    once_cell::sync::OnceCell<Option<std::collections::HashSet<String>>>;
+
 /// Per-package memo of decode facts that several exports ask for. It never changes what a
 /// decode returns, only how often the underlying payload is read; it is not part of a
 /// package's identity, so clones start empty and comparisons ignore it.
 #[derive(Default)]
 pub(crate) struct DecodeMemo {
     /// For an outer export: the object paths its saved `Nodes` array references, or `None`
-    /// when its properties cannot be decoded. Single-threaded, as the parser is portable.
-    pub(crate) graph_nodes: core::cell::RefCell<
-        std::collections::HashMap<u32, Option<std::collections::HashSet<String>>>,
-    >,
+    /// when its properties cannot be decoded. Stored in lock-free `OnceCell` slots indexed by
+    /// export index so a parsed package can be shared across threads without OS locks.
+    pub(crate) graph_nodes: once_cell::sync::OnceCell<Box<[GraphNodeSlot]>>,
 }
 
 impl Clone for DecodeMemo {
@@ -557,6 +559,36 @@ impl Package {
             Span::new(export.serial_offset.get(), export.serial_size)?,
             export.object_path.as_str(),
         )?)
+    }
+}
+
+impl PackageSummary {
+    /// The header bytes that [`HeaderIndex::parse_around`] leaves unread: from the first section
+    /// after the tables an index reads, up to the asset registry data. Unreal saves each asset's
+    /// thumbnail images there, often most of the header. `None` when nothing lies between them.
+    ///
+    /// This follows the order Unreal writes sections in. A header in another order gives a span
+    /// that `parse_around` rejects, never one it misreads.
+    #[must_use]
+    pub fn unindexed_span(&self) -> Option<std::ops::Range<usize>> {
+        let start_of = |table: &TableLocation| (table.count > 0).then(|| table.offset.get());
+        let last_table = [&self.names, &self.imports, &self.exports]
+            .into_iter()
+            .chain(&self.soft_object_paths)
+            .chain(&self.soft_package_references)
+            .filter_map(start_of)
+            .max()?;
+        let end = self.asset_registry_data_offset.get();
+        let start = [self.depends_offset, self.thumbnail_table_offset]
+            .into_iter()
+            .chain(self.searchable_names_offset)
+            .chain(self.metadata_offset)
+            .chain(self.gatherable_text_data.map(|table| table.offset))
+            .map(FileOffset::get)
+            .filter(|offset| *offset > last_table)
+            .min()?;
+        let span = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
+        (!span.is_empty() && end < u64::from(self.total_header_size)).then_some(span)
     }
 }
 

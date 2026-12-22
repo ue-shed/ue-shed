@@ -1,0 +1,173 @@
+{
+	"producer": "Unreal 5.7.4-51494982+++UE5+Release-5.7 cook -targetplatform=Windows, .ubulk bytes",
+	"textures": [
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Adjusted_128.T_Cook_Adjusted_128",
+			"streamedBytes": 16384
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_AlphaChannel_128.T_Cook_AlphaChannel_128",
+			"streamedBytes": 8192
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Alpha_256.T_Cook_Alpha_256",
+			"streamedBytes": 81920
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_BC7_512.T_Cook_BC7_512",
+			"streamedBytes": 344064
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_ColorLookup_256x16.T_Cook_ColorLookup_256x16",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_CompressionNone_128.T_Cook_CompressionNone_128",
+			"streamedBytes": 65536
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_ForceAlpha_256.T_Cook_ForceAlpha_256",
+			"streamedBytes": 81920
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_GrayLinear_128.T_Cook_GrayLinear_128",
+			"streamedBytes": 16384
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_GraySRGB_128.T_Cook_GraySRGB_128",
+			"streamedBytes": 65536
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDRCompressed_64.T_Cook_HDRCompressed_64",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDRSourceIcon_64.T_Cook_HDRSourceIcon_64",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_HDR_64.T_Cook_HDR_64",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_LODBiasNoMips_512.T_Cook_LODBiasNoMips_512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_LODBias_1024.T_Cook_LODBias_1024",
+			"streamedBytes": 40960
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Masks_256.T_Cook_Masks_256",
+			"streamedBytes": 81920
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_MaxSize_1024x512.T_Cook_MaxSize_1024x512",
+			"streamedBytes": 20480
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NeverStream_512.T_Cook_NeverStream_512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NoAlpha_256.T_Cook_NoAlpha_256",
+			"streamedBytes": 40960
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NonMultiple4_130x66.T_Cook_NonMultiple4_130x66",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_NonPow2_300x180.T_Cook_NonPow2_300x180",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Normal_256.T_Cook_Normal_256",
+			"streamedBytes": 81920
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Opaque_256.T_Cook_Opaque_256",
+			"streamedBytes": 40960
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_PadPow2_200x100.T_Cook_PadPow2_200x100",
+			"streamedBytes": 20480
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_Tiny_2x2.T_Cook_Tiny_2x2",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Cooked/T_Cook_UI_300x180.T_Cook_UI_300x180",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Defaults_256.T_Audit_Defaults_256",
+			"streamedBytes": 40960
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_1024x512.T_Audit_Effects_1024x512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_128x256.T_Audit_Effects_128x256",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_256.T_Audit_Effects_256",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_Effects_512.T_Audit_Effects_512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_NonPowerOfTwo_300x180.T_Audit_NonPowerOfTwo_300x180",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_1024x512.T_Audit_UI_1024x512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_128.T_Audit_UI_128",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_2048x1024.T_Audit_UI_2048x1024",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_256x128.T_Audit_UI_256x128",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_UI_512.T_Audit_UI_512",
+			"streamedBytes": 0
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_1024.T_Audit_World_1024",
+			"streamedBytes": 696320
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_128.T_Audit_World_128",
+			"streamedBytes": 8192
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_2048x1024.T_Audit_World_2048x1024",
+			"streamedBytes": 1396736
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_256.T_Audit_World_256",
+			"streamedBytes": 40960
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_512.T_Audit_World_512",
+			"streamedBytes": 172032
+		},
+		{
+			"objectPath": "/Game/Fixture/Audits/Textures/T_Audit_World_512x256.T_Audit_World_512x256",
+			"streamedBytes": 86016
+		}
+	]
+}

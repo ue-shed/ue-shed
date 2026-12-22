@@ -5,11 +5,12 @@ plugin owns native actor loading references and Data Layer restoration. Cameras,
 inspection tools and headless hosts can compose the same Effect service. Saved package inspection
 and offline descriptor codecs belong to `unreal-assets`; the Workbench adds no privileged behavior.
 
-The editor capability is `world.preparation.v1`; its wire contract is
-`ue-shed-world-preparation/1.0`. The Core capability manifest advertises the actual loaded module's
-Remote Control object path. Requests validate their contract, bounds, budgets and explicit world
-identity before loading. A map change, streaming-policy mismatch, missing actor, missing dependency,
-project filter, unsupported nested container or layer conflict must not become silent success.
+The editor capabilities are `world.preparation.v1` (`ue-shed-world-preparation/1.0`) and
+`world.preparation.spatial.v1` (`ue-shed-world-preparation/1.1`). The Core capability manifest
+advertises the actual loaded module's Remote Control object path. Requests validate their contract,
+bounds, budgets and explicit world identity before loading. A map change, streaming-policy mismatch,
+missing actor, missing dependency, project filter, unsupported nested container (unless opted in
+under 1.1) or layer conflict must not become silent success.
 
 ## Selection and evidence
 
@@ -36,6 +37,29 @@ regions, texture residency or rendered convergence. Snapshots say `renderReadine
 Planning remains `planned` even when it reports unloaded actors. Native loading is synchronous;
 `checkReady` polls once and fails with evidence if requirements remain blocked; it does not wait for
 a future ready state.
+
+## Spatial loading and 1.1 extensions
+
+Contract `1.1` (`world.preparation.spatial.v1`) adds whole-map and nested-container World Partition
+preparation without changing any `1.0` request or response semantics:
+
+- **`describeDetailed` (`describe` on 1.1)** returns `editorWorldBounds` (overall partitioned editor
+  bounds) plus the world's `dataLayers` hierarchy (`assetPath`, `parentAssetPath`, `loaded`,
+  `visible`, `effectiveLoaded`, `effectiveVisible`) and `dataLayersTruncated`.
+- **`world_bounds` target** selects the world's full `editorWorldBounds` without requiring a caller
+  to hardcode map extents.
+- **`loaderMode: "spatial"`** uses Unreal's native `FLoaderAdapterShape` (`ILoaderAdapterSpatial`)
+  instead of `FLoaderAdapterActorList`, which automatically loads nested World Partition containers
+  (Level Instances and Packed Level Actors) when `includeNestedContainers: true`.
+- **`detail: "summary"`** returns aggregate `summary` counts (`totalDescriptors`, `loaded`,
+  `registered`, `unloaded`, `nestedContainers`, `dataLayerBlocked`) with an empty `actors` array and
+  raises `maximumActors` up to `4,000,000` for large worlds.
+- **`execution: "async"`** chunks spatial regions across game-thread `FTSTicker` steps and returns
+  `status: "loading"` with `progress` (`completedChunks`, `totalChunks`, `loadedActors`) until
+  `poll` observes `ready` or `blocked`. `@ue-shed/world`'s `acquire` and `replace` poll
+  automatically while invoking optional `onProgress`.
+- **`persistence: "editor_region"`** creates a user-visible `UWorldPartitionEditorLoaderAdapter`
+  region that persists after lease release so downstream editor sessions inherit the loaded region.
 
 ## Capture composition
 
@@ -107,10 +131,12 @@ resident until GC, and other owners can retain them. The package bounds its sele
 ownership, not the editor's total memory. The current bounds are listed in the
 [package README](../../packages/world/README.md).
 
-The first backend is editor-only and tested on UE 5.7.4 and 5.8.2. Nested actor containers are rejected when
-selected. Runtime streaming sources, cooked partition cells, offline ActorMetaData decoding and
-automatic whole-view context selection remain future work. A world with editor streaming disabled
-keeps its existing loading behavior.
+The first backend is editor-only and tested on UE 5.7 and UE 5.8. Under 1.0, nested actor
+containers are rejected when selected; under 1.1, `loaderMode: "spatial"` with
+`includeNestedContainers: true` loads them natively through `ILoaderAdapterSpatial`. Runtime
+streaming sources, cooked partition cells, offline ActorMetaData decoding and automatic whole-view
+context selection remain future work. A world with editor streaming disabled keeps its existing
+loading behavior.
 
 ## Verification
 

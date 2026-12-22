@@ -4,7 +4,7 @@ use once_cell::sync::{Lazy, OnceCell};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-use crate::native::{CompiledLayout, NativeLayout};
+use crate::native::{CompiledLayout, NativeLayout, RecordShapes};
 use crate::package::ObjectPath;
 
 mod embedded;
@@ -159,11 +159,18 @@ struct EmbeddedLayout {
     /// The pre-validated, pre-sized layout for direct decoding into `PropertyValue` without
     /// `BTreeMap` lookups or `NativeValue` intermediates; `None` if it fails validation.
     compiled: OnceCell<Option<CompiledLayout>>,
+    /// The same layout with [`RecordShapes::Core`] records as single values.
+    shaped: OnceCell<Option<CompiledLayout>>,
 }
 impl EmbeddedLayout {
     fn compiled(&self) -> Option<&CompiledLayout> {
         self.compiled
             .get_or_init(|| CompiledLayout::compile(self.layout).ok())
+            .as_ref()
+    }
+    fn shaped(&self) -> Option<&CompiledLayout> {
+        self.shaped
+            .get_or_init(|| CompiledLayout::compile_shaped(self.layout, RecordShapes::Core).ok())
             .as_ref()
     }
 }
@@ -215,6 +222,7 @@ static BUILTIN_SCHEMA_INDEX: Lazy<BuiltinSchemaIndex> = Lazy::new(|| {
         .map(|layout| EmbeddedLayout {
             layout,
             compiled: OnceCell::new(),
+            shaped: OnceCell::new(),
         })
         .collect();
     let mut layout_addresses: Box<[(usize, usize)]> = layouts
@@ -242,6 +250,9 @@ impl BuiltinSchemaIndex {
         self.layouts
             .get(self.layout_names.get(cpp_name)?)?
             .compiled()
+    }
+    fn shaped_layout(&self, cpp_name: &str) -> Option<&CompiledLayout> {
+        self.layouts.get(self.layout_names.get(cpp_name)?)?.shaped()
     }
     fn is_validated_layout(&self, layout: &NativeLayout) -> bool {
         let address = std::ptr::from_ref(layout).addr();
@@ -271,6 +282,11 @@ pub(crate) fn is_embedded_schema_provider(schemas: &dyn SchemaProvider) -> bool 
 #[inline]
 pub(crate) fn embedded_compiled_layout(cpp_name: &str) -> Option<&'static CompiledLayout> {
     BUILTIN_SCHEMA_INDEX.compiled_layout(cpp_name)
+}
+
+/// [`embedded_compiled_layout`] with [`RecordShapes::Core`] records decoded as single values.
+pub(crate) fn embedded_shaped_layout(cpp_name: &str) -> Option<&'static CompiledLayout> {
+    BUILTIN_SCHEMA_INDEX.shaped_layout(cpp_name)
 }
 
 /// Whether `layout` is one of the embedded model's own layouts and has already passed the
@@ -691,12 +707,14 @@ mod schema_index_tests {
                 CompiledLayout::Array {
                     element: a,
                     min_element_size: a_size,
+                    fixed: a_fixed,
                 },
                 CompiledLayout::Array {
                     element: b,
                     min_element_size: b_size,
+                    fixed: b_fixed,
                 },
-            ) => a_size == b_size && same_compiled(a, b),
+            ) => a_size == b_size && a_fixed == b_fixed && same_compiled(a, b),
             (
                 CompiledLayout::SizedArray {
                     stride: a_stride,

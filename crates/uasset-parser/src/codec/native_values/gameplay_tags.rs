@@ -72,8 +72,9 @@ mod tests {
             name: name_ref(0, 0),
             parameters: vec![PropertyTypeName {
                 name: name_ref(1, 0),
-                parameters: vec![],
-            }],
+                parameters: vec![].into(),
+            }]
+            .into(),
         };
         (package, ty)
     }
@@ -127,7 +128,7 @@ mod tests {
         }
         ty.parameters[0].parameters.push(PropertyTypeName {
             name: name_ref(3, 0),
-            parameters: vec![],
+            parameters: vec![].into(),
         });
         let mut reader = Reader::new(&bytes);
         assert!(optional(&ty, &mut reader, &package, &"Fixture").is_none());

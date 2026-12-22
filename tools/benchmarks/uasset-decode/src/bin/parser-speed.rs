@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use uasset_inspection::generic::{inspect_bytes, inspect_bytes_json};
+use uasset_inspection::projection::{TextAssetProjection, TextDecodeFilter, project_text_export};
 use uasset_parser::Package;
 use uasset_parser::asset::{AssetDecodeContext, AssetDecodeSession};
 use uasset_parser::schema::embedded_source_model;
@@ -48,6 +49,22 @@ fn decode(input: &Input, package: &Package) {
     }
 }
 
+/// What a Game Text scan does with one package's exports.
+fn text(input: &Input, package: &Package, mut each: impl FnMut(TextAssetProjection)) {
+    let context = AssetDecodeContext {
+        source: &input.bytes,
+        package,
+        schemas: embedded_source_model(),
+        property_filter: Some(&TextDecodeFilter),
+    };
+    let mut decoder = AssetDecodeSession::new(&context);
+    for export in &package.exports {
+        if let Ok(Some(asset)) = decoder.decode(export) {
+            each(project_text_export(package, export, &asset));
+        }
+    }
+}
+
 fn replay(inputs: &[Input], operation: &str) -> Fallible<()> {
     for input in inputs {
         match operation {
@@ -62,6 +79,13 @@ fn replay(inputs: &[Input], operation: &str) -> Fallible<()> {
             "combined" => {
                 if let Ok(package) = Package::parse(black_box(&input.bytes)) {
                     decode(input, &package);
+                }
+            }
+            "text" => {
+                if let Ok(package) = Package::parse(black_box(&input.bytes)) {
+                    text(input, &package, |projection| {
+                        black_box(projection);
+                    });
                 }
             }
             "inspect-json" => {
@@ -102,6 +126,16 @@ fn evidence(inputs: &[Input], output: PathBuf) -> Fallible<()> {
                 write!(model, "\n{result:?}")?;
             }
         }
+        let mut texts = HashWriter::default();
+        let mut written = Ok(());
+        if let Ok(package) = &input.package {
+            text(input, package, |projection| {
+                if written.is_ok() {
+                    written = write!(texts, "\n{projection:?}");
+                }
+            });
+        }
+        written?;
         let inspection = inspect_bytes_json(&input.path, &input.bytes);
         let mut owned = HashWriter::default();
         match inspect_bytes(&input.path, &input.bytes) {
@@ -118,6 +152,7 @@ fn evidence(inputs: &[Input], output: PathBuf) -> Fallible<()> {
                 "skipped": skipped,
                 "errors": errors,
                 "modelSha256": format!("{:x}", model.0.finalize()),
+                "textSha256": format!("{:x}", texts.0.finalize()),
                 "inspectionSha256": format!("{:x}", Sha256::digest(inspection.as_bytes())),
                 "ownedSha256": format!("{:x}", owned.0.finalize()),
                 "inspectionBytes": inspection.len()

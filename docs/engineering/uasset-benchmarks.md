@@ -49,10 +49,12 @@ tools/benchmarks/uasset-decode/target/release/parser-speed --list packages.txt -
 ```
 
 `packages.txt` contains one package path per line. Operations are `parse`, `decode`, `combined`,
-`inspect-json`, and `inspect-owned`; each sample is one whole corpus sweep. The probe preloads bytes,
-initializes the source model, and parses reference headers before timing. A fresh `AssetDecodeSession`
+`text`, `inspect-json`, and `inspect-owned`; each sample is one whole corpus sweep. `text` is what a
+Game Text scan does per package: parse, decode with `TextDecodeFilter` and project the text. The
+probe preloads bytes, initializes the source model, and parses reference headers before timing. A fresh `AssetDecodeSession`
 per package sweep keeps layout reuse within the operation. The evidence lane fingerprints the full
-package and decoded model, owned inspection JSON, streaming inspection JSON, and result counts.
+package and decoded model, text projections, owned inspection JSON, streaming inspection JSON, and
+result counts.
 Preserve a starting executable and run both versions against the same list, including malformed
 inputs. Compare these system-allocator measurements separately from the native reader's mimalloc
 and process boundary. The standalone lockfile is independent of the workspace lockfile.
@@ -448,3 +450,85 @@ projection alone and 36.6% cumulatively over the previous pushed state. The igno
 are `test-results/uasset-parser-perf-direct-projection.json`,
 `test-results/uasset-parser-perf-exact-validation-built.json`, and
 `test-results/uasset-parser-perf-hybrid-validation.json`.
+
+### Direct JSON writer, shared types and bulk native arrays sample (2026-12-22)
+
+Five changes, each compared with the previous one and with the starting revision:
+
+- Inspection JSON is written straight to bytes from borrowed parser values, without Serde
+  serializer views. Names are escaped once per package.
+- A property's type parameters are shared, so copying a saved tag no longer copies its type tree.
+- Native mesh layouts are compiled, and their fixed-size arrays are read in bulk. The checked reader
+  still owns every malformed element and its diagnostic.
+- Text scans read and check mesh component arrays without keeping them, and skip Niagara variables
+  and Sequencer double channels, which cannot hold text.
+- Projecting text no longer searches the package for the export it came from, which was quadratic in
+  large UE 4.27 maps.
+
+p50 ratio to the starting revision, in process with mimalloc, file reads excluded, from interleaved
+runs on an AMD Ryzen 9 5950X, Windows 11 and Rust 1.100.0. The project rows are samples of 1,500
+packages; the map rows are three large maps each.
+
+| Corpus                    |     Size | Decode | Text scan | Inspection JSON |
+| ------------------------- | -------: | -----: | --------: | --------------: |
+| Repository fixtures (179) |  14.0 MB |  1.19x |     1.06x |           1.80x |
+| `L_CameraLoad`            |  10.1 MB |  1.20x |         - |           1.86x |
+| `DT_LargeScalars`         |   2.4 MB |  1.21x |         - |           1.95x |
+| UE 5 project A            | 570.7 MB |  1.22x |     1.24x |           2.37x |
+| UE 5 project B            | 766.6 MB |  1.31x |     1.92x |           1.98x |
+| UE 4.27 project           | 977.5 MB |  1.01x |     1.15x |           1.61x |
+| UE 5 project A, maps      |  70.1 MB |  1.18x |     1.09x |           1.88x |
+| UE 5 project B, mesh maps | 114.8 MB |  2.66x |    20.67x |           2.76x |
+| UE 4.27 project, maps     |  97.4 MB |  0.98x |     1.86x |           1.50x |
+
+`Package::parse` did not change. UE 4.27 decode did not improve because its older tags do not take
+part in layout replay.
+
+The full decoded model, both inspection JSON outputs and the text projections were identical to the
+starting revision for all 4,688 packages, except in 16 Niagara systems from project B. Those lost
+1,154 coverage gaps, all on Niagara variables, and kept every text occurrence.
+
+Whole-project `uasset scan --projection text` gains less, because reading files and writing results
+also take time:
+
+| Project         |  Before |   After | Ratio |
+| --------------- | ------: | ------: | ----: |
+| UE 5 project A  |  2.57 s |  2.36 s | 1.09x |
+| UE 5 project B  |  9.00 s |  6.61 s | 1.36x |
+| UE 4.27 project | 25.10 s | 24.88 s | 1.01x |
+
+The UE 4.27 scan is bounded outside the parser; the next sample removes most of that.
+
+### Whole-project scan reads and output sample (2026-12-22)
+
+What `uasset scan --projection text` did around the parser, on the UE 4.27 project (168,318 packages,
+16,881 of them with text, 927 MB of JSON):
+
+- One thread asked for each package's size after listing the folders. The listing already has them,
+  and folders are now listed side by side.
+- Every package's whole header, thumbnails included, was read and parsed in full to decide whether
+  it can hold text, and a package that can was opened again and read from the start. Only the tables
+  that decide it are read now, and a package that is kept continues from the same open file.
+- Workers waited for any slow package: at most 64 packages were in flight, delivered in path order.
+  Collected results stay in memory until the end anyway, so workers now read on. Streamed and staged
+  requests keep the short window, and all requests keep the 256 MiB limit on package bytes in work.
+- One thread rendered and printed 1.66 million lines, each with its own write. Lines are now rendered
+  on every core and written in blocks. At most 1 GiB of text, and one piece more a core, waits for
+  the output.
+
+Wall time including reading the output through a pipe, warm files, medians of interleaved runs on the
+same machine as above. Output was byte-identical in every run.
+
+| Project         |  Before |  After | Ratio | Peak memory, before and after |
+| --------------- | ------: | -----: | ----: | ----------------------------: |
+| UE 5 project A  |  2.51 s | 0.78 s |  3.2x |              0.64 to 0.83 GiB |
+| UE 5 project B  |  6.62 s | 1.81 s |  3.7x |              1.29 to 1.81 GiB |
+| UE 4.27 project | 20.00 s | 5.30 s |  3.8x |              1.80 to 2.54 GiB |
+
+Peak memory rises because more packages are decoded, and more text is ready, at the same time.
+Texture and generic scans share the listing and the block output, and their output is also unchanged.
+
+A full-depth scan of project A, which prints 23 GB, went from 263 s to 132 s (one run each). It holds
+every result until the last package is read, about 50 GiB before and after, so scan a project that
+size at full depth in parts. Its lines reach 375 MB: with a limit of 256 MiB on waiting text most
+cores waited behind a few of them, and one folder printed in 2.4 s instead of 0.9 s.

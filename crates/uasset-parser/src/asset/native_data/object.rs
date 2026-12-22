@@ -784,7 +784,7 @@ mod tests {
                     name: name_ref(2, 0),
                     type_name: PropertyTypeName {
                         name: name_ref(0, 0),
-                        parameters: vec![],
+                        parameters: vec![].into(),
                     },
                     array_index: 0,
                     flags: PropertyTagFlags::default(),

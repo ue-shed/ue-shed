@@ -66,7 +66,7 @@ mod tests {
     fn ty(index: i32, parameters: Vec<PropertyTypeName>) -> PropertyTypeName {
         PropertyTypeName {
             name: name_ref(index, 0),
-            parameters,
+            parameters: parameters.into(),
         }
     }
     fn package(version: i32) -> Package {

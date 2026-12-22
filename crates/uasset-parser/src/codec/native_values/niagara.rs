@@ -63,7 +63,7 @@ fn decode_record<'a>(
         ));
     }
     let variable_name = reader.read_name_ref(path)?;
-    if package.resolve_name(variable_name).is_none() {
+    if !package.has_name(variable_name) {
         return Err(error(
             reader,
             path,
@@ -71,9 +71,19 @@ fn decode_record<'a>(
             "unresolved Niagara variable name",
         ));
     }
-    let mut type_def =
-        read_tagged_property_stream(reader, &package.summary.versions, &package.names, path)?;
-    decode_property_stream_values_at_depth(source, &mut type_def, package, scope.nested())?;
+    // Every variable of a script repeats the same few type-definition headers.
+    let nested = scope.nested();
+    let (mut type_def, decoded) = read_stream_with_session_replay(
+        source,
+        StreamKey::NiagaraType,
+        reader,
+        package,
+        nested,
+        path,
+    )?;
+    if !decoded {
+        decode_property_stream_values_at_depth(source, &mut type_def, package, nested)?;
+    }
     let mut fields = vec![
         NativeProperty {
             name: Cow::Borrowed("Name"),

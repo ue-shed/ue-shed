@@ -274,6 +274,17 @@ At most 16 helpers hold up to eight extra files each. They allocate no header bu
 dictionaries. The original worker reads each file and checks its signature through the same
 handle, then delivers records in order. No extra packages are claimed or skipped.
 
+Header workers leave thumbnail images unread. Unreal saves them inside the package header, between
+the tables an index reads and the asset registry data, and they can be most of it: 80% of the header
+bytes in a UE 4.27 project of about 170,000 packages, 17% and 23% in two UE 5 projects. A worker
+reads the tables, skips to the asset registry data when at least 16 KiB lies between them
+(`PackageSummary::unindexed_span`), and parses what it read (`HeaderIndex::parse_around`). A header
+that keeps anything needed in the skipped bytes is read and parsed whole, so the index is the same
+either way. The files are opened without read-ahead (`fast_fs::open_parts_no_atime`), which would
+otherwise fetch many of the skipped bytes anyway. On the UE 4.27 project a first build reads 4.4 GiB
+from the drive instead of 17.1 GiB: 7.6 s instead of 12.9 s with none of the files in Windows' file
+cache, and 2.5 s instead of 5.2 to 6.6 s with them cached. The two UE 5 projects gain little.
+
 Header workers encode records as they read them. Each keeps its own string dictionary and writes
 records with its own string ids, sending with each record the strings it first met there; staging
 gives those strings their shared ids in staging order and rewrites the record's ids. Shared ids

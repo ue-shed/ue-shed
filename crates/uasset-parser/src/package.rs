@@ -562,6 +562,36 @@ impl Package {
     }
 }
 
+impl PackageSummary {
+    /// The header bytes that [`HeaderIndex::parse_around`] leaves unread: from the first section
+    /// after the tables an index reads, up to the asset registry data. Unreal saves each asset's
+    /// thumbnail images there, often most of the header. `None` when nothing lies between them.
+    ///
+    /// This follows the order Unreal writes sections in. A header in another order gives a span
+    /// that `parse_around` rejects, never one it misreads.
+    #[must_use]
+    pub fn unindexed_span(&self) -> Option<std::ops::Range<usize>> {
+        let start_of = |table: &TableLocation| (table.count > 0).then(|| table.offset.get());
+        let last_table = [&self.names, &self.imports, &self.exports]
+            .into_iter()
+            .chain(&self.soft_object_paths)
+            .chain(&self.soft_package_references)
+            .filter_map(start_of)
+            .max()?;
+        let end = self.asset_registry_data_offset.get();
+        let start = [self.depends_offset, self.thumbnail_table_offset]
+            .into_iter()
+            .chain(self.searchable_names_offset)
+            .chain(self.metadata_offset)
+            .chain(self.gatherable_text_data.map(|table| table.offset))
+            .map(FileOffset::get)
+            .filter(|offset| *offset > last_table)
+            .min()?;
+        let span = usize::try_from(start).ok()?..usize::try_from(end).ok()?;
+        (!span.is_empty() && end < u64::from(self.total_header_size)).then_some(span)
+    }
+}
+
 /// A summary read from a longer prefix of `source` is the one a parse of `source` itself reads
 /// exactly when it lies inside `source`; otherwise that parse runs out of bytes.
 fn summary_fits(summary: &PackageSummary, source: &[u8]) -> Result<(), PackageError> {

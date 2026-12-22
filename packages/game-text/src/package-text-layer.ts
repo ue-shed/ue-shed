@@ -53,7 +53,7 @@ export type PackageTextInventoryEntry = typeof PackageTextInventoryEntry.Type;
  * decoded. The audience policy table and matcher version are part of every shard key, so a policy
  * or matcher change re-encodes each shard from its stored evidence without reading packages again.
  */
-export const PACKAGE_TEXT_FORMAT = "package-text-v10";
+export const PACKAGE_TEXT_FORMAT = "package-text-v11";
 export const PACKAGE_TEXT_SHARDS = 256;
 export function packageTextShard(path: string) {
 	let hash = 2166136261;

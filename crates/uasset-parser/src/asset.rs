@@ -94,6 +94,17 @@ pub trait PropertyDecodeFilter: Sync {
     fn omit_non_text_pin_fields(&self) -> bool {
         false
     }
+
+    /// Whether the caller ignores the bulk numeric arrays saved natively by mesh components:
+    /// painted vertices, override vertex colours, instance transforms and custom data, and
+    /// cluster trees.
+    ///
+    /// When `true`, each array is still read and bounds-checked exactly as before, with the same
+    /// errors and the same [`DecodedUObject::tail`], but is left empty in
+    /// [`DecodedUObject::native_data`]. The default, `false`, decodes every element.
+    fn omit_native_bulk_arrays(&self) -> bool {
+        false
+    }
 }
 
 // These names are read from decoded streams by parser helpers, independently of host policy.

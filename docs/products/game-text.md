@@ -145,22 +145,22 @@ properties. Unsupported evidence and diagnostics remain visible in search/focus 
 reports. A zero-finding report never implies complete project coverage unless its attached corpus
 coverage does.
 
-A package is partial when text Unreal gathers from it was not read. The reader compares the
-decoded lines with the package's saved gatherable text table, the list Unreal's asset gather reads,
-by namespace, key and source text, ignoring editor-only sites. Decoded identities use the gathered
+A package is partial when text Unreal gathers from it was not read. The reader compares the decoded
+lines with the package's saved gatherable text table, the list Unreal's asset gather reads, by
+namespace, key and source text, ignoring editor-only sites. Decoded identities use the gathered
 namespace rule above. A decoded line covers only the entry with its own source text, so another
-source variant under the same key stays unread. Undecodable properties that hold no gatherable
-text, such as native Niagara structs, remain counted as coverage gaps but no longer make a package
-partial. `missingGatherableText` counts the runtime entries that were not read, and each partial
-package lists up to three of them, with source text and Unreal site, as
+source variant under the same key stays unread. Undecodable properties that hold no gatherable text
+remain counted as coverage gaps but do not make a package partial. A property whose declared type
+cannot hold text, such as a number, a name or a Niagara variable, is skipped instead of decoded, so
+it reports no gap. `missingGatherableText` counts the runtime entries that were not read, and each
+partial package lists up to three of them, with source text and Unreal site, as
 `gatherable_text_not_decoded` diagnostics. The table is used only where Unreal's gather would use
 it; Unreal saves no table for packages with Blueprint bytecode and loads them instead. Those
 packages, packages saved before the table existed, and unreadable tables use declared serialization
-types to distinguish gaps that may hold text from text-free bookkeeping; for them a decode error
-or a gap that may hold text is partial. Every gap remains reported; uasset-io 1.18 adds
-`may_contain_text` to gaps and per-reason `textGapCounts` beside the unchanged `gapCounts`.
-Unknown types remain text-capable. The table is written on every editor save, so no prior gather
-is needed.
+types to distinguish gaps that may hold text from text-free bookkeeping; for them a decode error or
+a gap that may hold text is partial. Every gap found is reported; uasset-io 1.18 adds
+`may_contain_text` to gaps and per-reason `textGapCounts` beside the unchanged `gapCounts`. Unknown
+types remain text-capable. The table is written on every editor save, so no prior gather is needed.
 
 Saved-scan completeness is limited to the selected package inventory and supported decoders; it
 does not certify parity with a fresh Unreal gather. Reflected metadata, custom gather callbacks

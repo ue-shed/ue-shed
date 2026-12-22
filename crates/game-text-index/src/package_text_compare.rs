@@ -194,7 +194,7 @@ mod tests {
     use crate::package_delta::tests::{package, shard};
     use crate::store::Configuration;
 
-    const FORMAT: &str = "package-text-v10";
+    const FORMAT: &str = "package-text-v11";
     const POLICY: &str = "[2,[]]";
 
     /// The key the planner gives entries: the one an index holds for them.

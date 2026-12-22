@@ -915,7 +915,7 @@ mod tests {
         Ok(())
     }
 
-    const FORMAT: &str = "package-text-v10";
+    const FORMAT: &str = "package-text-v11";
     const POLICY: &str = "[2,[]]";
 
     /// A Catalog that holds `inventory` and logged `changes` since the digest `since`.

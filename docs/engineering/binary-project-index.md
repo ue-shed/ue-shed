@@ -185,6 +185,101 @@ A matching depot revision alone cannot exclude local edits. Avoid copying timest
 existing files to force a match. If content may have changed while both size and timestamp were
 preserved, use a fresh index.
 
+### Import: seed and refresh in one step
+
+When the host knows which files differ from the snapshot, `import` seeds and refreshes in one
+step and skips the timestamp check for every other file. Source control that stamps files at sync
+time is the case it is for (Perforce `nomodtime` is one example): two workspaces synced to the
+same revision then share sizes but no timestamps, so the first refresh after a plain `seed` reads
+every header again.
+
+```sh
+# changed.txt: the project-relative paths that differ from the snapshot's revision, one per line
+ue-shed project-index import "$project" "$snapshot_file" --cache "$cache" \
+  --changed changed.txt --read-only-only --format json
+```
+
+A file keeps its snapshot entry, with the local modified time, when the snapshot has an entry
+at the same path, of the same kind and size, that is current and was read without failure, the
+list does not name it, and (with `--read-only-only`) it is read-only. A package keeps its entry
+only if every file of its bundle does: a sidecar that is new, gone, listed, resized or writable
+sends the package's header to be read again, and its sidecars take local stamps. The host's word
+is per file, so the bundle goes as one. Everything else is read as a refresh reads it: new and
+listed files, size changes, plugin headers (the snapshot has no mount table to trust them with)
+and packages whose header failed in the snapshot. The result is the index a local refresh of the
+same files would build, with the same inventory digest, and the next refresh reads nothing.
+
+The list may name up to 8,388,608 paths in any case, order and separator, duplicates allowed;
+an empty file says nothing differs, and paths that name no file are ignored. It is a file, not a
+request field, so a list of a million paths never passes through a size-limited message. The
+worker keeps a 64-bit hash of each folded path (about 8 MB per million paths); two paths sharing
+a hash only send both to be read. A path that is absolute, names a parent (`..`) or holds a NUL
+fails the import before anything is installed.
+
+On the synthetic 100,000-package project, with every file restamped and made read-only after
+export, an import with an empty list took 0.46 s and read no headers; `seed` then `refresh` took
+1.08 s and read all 100,000, and a local cold refresh 0.93 s. Listing 1% and 50% of the packages
+took 0.44 s and 0.76 s. All of them ended with the local refresh's inventory digest, and the next
+refresh read nothing (0.08 s). The synthetic headers are small copies of a few fixtures, so header
+reads cost far less here than in a real project, where the gap is wider.
+
+`changedPackages` counts the packages actually read. With `--changes` the change report lists,
+relative to the snapshot's generation, every file not kept from the snapshot as it was (new,
+listed, resized or kind changed, writable under `--read-only-only`, and the rest of a bundle one
+of these sent to be read) and every snapshot file that is gone. Files kept with a local time are
+not listed, and neither are files read again only because a plugin header or a failed header must
+be (as in any refresh, those are not changes on disk).
+
+Nothing is published until the refresh commits. The snapshot is installed under a new name that
+no manifest names, and the writer holds it in memory as its committed generation; queries and
+other processes keep seeing the cache as it was. A failed or cancelled import deletes the
+installed file and the writer returns to the generation it had (none, or the existing index). An
+existing index fails the import with `project_index_exists` unless `--force` is given, and
+`--force` replaces it only when the import commits; the replaced generation stays on disk as the
+manifest's previous snapshot for readers that still hold it. An import is refused on any index that
+is not a fresh, unrefreshed seed of its own, and it never takes `rebuild` or changed paths.
+
+**The host vouches for every file it leaves off the list.** If it wrongly claims a changed file is
+unchanged, and the size happens to match, that file keeps the exporter's entry until the file
+next changes on disk and a refresh reads it. Project files are never modified.
+
+TypeScript hosts call [`importProjectIndex`](../../packages/unreal-assets/README.md#import-a-snapshot),
+which writes the list to a temporary file it owns and removes. The protocol operation is
+`project_index_import` (uasset-io v1.29).
+
+### Compact export
+
+`export --compact` writes a compact transfer file instead of the block format: the same snapshot
+as one zstd frame with a 128 MiB long-distance window, after an 8-byte magic. A snapshot's
+sections are 64 KiB blocks compressed one at a time so a query decodes only what it touches; the
+transfer file compresses across them. `seed` and `import` recognise it by its magic and unpack it,
+a section 16 MiB at a time, into the block format, so the cache always holds the normal format.
+With the same zstd build the unpacked file is byte for byte the block export, with the same
+fingerprint and generation; a build that stores some block differently still unpacks the same
+decoded sections, checked against their checksums, with the header's stored lengths and checksums
+rewritten. The frame carries zstd's content checksum and each section's decoded checksum must match
+the header; a truncated or damaged file, bytes after the frame, or a frame that needs a window over
+128 MiB is refused as corrupt, and each section is still capped at 512 MiB.
+
+The default level is 9 (`--compact-level 1` to `22` overrides it). On a synthetic project of
+100,000 packages (141 distinct headers repeated, so it compresses better than real content), the
+15.3 MB block export took 0.06 s:
+
+| Level | Size | Export | vs block |
+| ----- | ---- | ------ | -------- |
+| 1 | 3.92 MB | 0.15 s | 3.9x smaller |
+| 3 | 2.47 MB | 0.17 s | 6.2x |
+| 6 | 2.31 MB | 0.32 s | 6.6x |
+| 9 (default) | 2.19 MB | 0.44 s | 7.0x |
+| 12 | 2.17 MB | 0.72 s | 7.0x |
+| 15 | 2.19 MB | 1.71 s | 7.0x |
+| 19 | 1.41 MB | 12.68 s | 10.9x |
+
+Level 9 is where size stops falling until 19, which costs about 29 times the time; export time grows
+with the index, so a level that suits a nightly export of a large index can be passed explicitly.
+Unpacking adds about 0.05 s to an import of this snapshot (0.51 s against 0.46 s from the block
+file). Measure a real project's index before changing the default.
+
 ## Base and delta snapshots
 
 A small refresh writes only a delta. A delta is a complete snapshot of its own (rows, strings,

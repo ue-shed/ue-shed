@@ -9,7 +9,10 @@ use super::{
     resolve_name_ref_cow, summary_fits, walk_soft_object_path_list,
 };
 use crate::archive::{NameRef, Reader};
-use crate::dependencies::{HeaderTables, PackageDependency, asset_registry_dependencies};
+use crate::dependencies::{
+    HeaderTables, PackageDependency, asset_registry_dependencies,
+    asset_registry_dependencies_around,
+};
 
 /// What an index reads of an import: the links its object path and package are made of.
 #[derive(Clone, Copy, Debug)]
@@ -130,6 +133,30 @@ impl<'a> HeaderIndex<'a> {
             imports,
             exports,
         })
+    }
+
+    /// The index and dependencies of a header whose `unread` bytes were never read, as
+    /// [`HeaderIndex::parse_with_summary`] and [`HeaderIndex::asset_registry_dependencies`] give
+    /// them for the whole header. See [`PackageSummary::unindexed_span`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when anything needed may lie in `unread`, and for a malformed header. The
+    /// error does not say which: read those bytes and parse the whole header to find out.
+    pub fn parse_around(
+        source: &'a [u8],
+        unread: std::ops::Range<usize>,
+        file_len: usize,
+        summary: PackageSummary,
+        package_name: impl FnOnce(&PackageSummary) -> String,
+    ) -> Result<(Self, Vec<PackageDependency>), PackageError> {
+        // Reading past the leading bytes fails, so whatever parses came from bytes that were read.
+        let leading = source.get(..unread.start).unwrap_or(source);
+        let index = Self::parse_with_summary(leading, file_len, summary)?;
+        let name = package_name(&index.summary);
+        let dependencies =
+            asset_registry_dependencies_around(&index, leading, source, unread.end, &name)?;
+        Ok((index, dependencies))
     }
 
     /// The name map, in order.
@@ -355,6 +382,91 @@ mod tests {
             }
         }
         assert!(parsed > 20);
+    }
+
+    /// Bytes an index does not read never change what it holds: with them overwritten, every
+    /// fixture gives the index and dependencies of its whole header.
+    #[test]
+    fn parsing_around_unread_bytes_matches_the_whole_header_on_every_fixture() {
+        let (mut around, mut unread_bytes) = (0, 0);
+        for (path, bytes) in &fixtures() {
+            let Ok(summary) = PackageSummary::parse(bytes) else {
+                continue;
+            };
+            let header = &bytes[..summary.total_header_size as usize];
+            let Some(unread) = summary.unindexed_span() else {
+                continue;
+            };
+            assert!(unread.end <= header.len(), "{}", path.display());
+            let mut sparse = header.to_vec();
+            sparse[unread.clone()].fill(0xCD);
+            let name = "/Game/Fixture/Some/Asset";
+            let whole = HeaderIndex::parse(header, bytes.len()).and_then(|index| {
+                let dependencies = index.asset_registry_dependencies(header, name)?;
+                Ok((index, dependencies))
+            });
+            let sparse =
+                HeaderIndex::parse_around(&sparse, unread.clone(), bytes.len(), summary, |_| {
+                    name.to_owned()
+                });
+            match (whole, sparse) {
+                (Ok(whole), Ok(sparse)) => {
+                    assert_eq!(
+                        format!("{whole:?}"),
+                        format!("{sparse:?}"),
+                        "{}",
+                        path.display()
+                    );
+                    around += 1;
+                    unread_bytes += unread.len();
+                }
+                // A caller reads the rest and parses again, so declining is always safe.
+                (_, Err(_)) => {}
+                (Err(error), Ok(_)) => panic!("{}: accepted past {error:?}", path.display()),
+            }
+        }
+        assert!(around > 20, "{around} fixtures parsed around");
+        assert!(unread_bytes > 0);
+    }
+
+    /// A header that keeps something needed in the unread bytes is declined, not misread.
+    #[test]
+    fn parsing_around_declines_a_header_that_needs_the_unread_bytes() {
+        let mut declined = 0;
+        for (path, bytes) in &fixtures() {
+            let Ok(summary) = PackageSummary::parse(bytes) else {
+                continue;
+            };
+            let Some(unread) = summary.unindexed_span() else {
+                continue;
+            };
+            let header = &bytes[..summary.total_header_size as usize];
+            let parse = |header: &[u8], unread: std::ops::Range<usize>| {
+                HeaderIndex::parse_around(header, unread, bytes.len(), summary.clone(), |summary| {
+                    summary.package_name.clone()
+                })
+                .map(|_| ())
+            };
+            if parse(header, unread.clone()).is_err() {
+                continue;
+            }
+            // The export table no longer fits the leading bytes.
+            let inside_exports = summary.exports.offset.get() as usize + 1;
+            assert!(
+                parse(header, inside_exports..unread.end).is_err(),
+                "{}",
+                path.display()
+            );
+            // The dependency flags now lie inside the unread bytes.
+            let registry = summary.asset_registry_data_offset.get() as usize;
+            if header[registry..registry + 8] != [0xFF; 8] {
+                let mut moved = header.to_vec();
+                moved[registry..registry + 8].copy_from_slice(&(unread.start as u64).to_le_bytes());
+                assert!(parse(&moved, unread.clone()).is_err(), "{}", path.display());
+                declined += 1;
+            }
+        }
+        assert!(declined > 10, "{declined} headers declined");
     }
 
     /// Truncated headers fail both reads the same way.

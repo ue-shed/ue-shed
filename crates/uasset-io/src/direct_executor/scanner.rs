@@ -13,6 +13,7 @@ use std::sync::mpsc::sync_channel;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
+use rayon::prelude::*;
 use uasset_inspection::package_header::{
     LeadingHeader, MAX_HEADER_BYTES, MAX_SUMMARY_BYTES, PackageHeaderData, parse_leading_header,
 };
@@ -810,6 +811,47 @@ pub(crate) fn open_and_parse_header_if(
     Ok(Some((package, file, bytes_read, file_len)))
 }
 
+/// Opens a package and says whether `wanted` accepts its [`HeaderIndex`], reading only the bytes
+/// that index is built from: a header's thumbnails and later sections stay unread unless the
+/// tables cannot be read without them. An accepted package comes back as `(open_file,
+/// bytes_read, file_len)` with its leading bytes in `scratch`; `Ok(None)` is one `wanted`
+/// declined. Malformed headers fail as [`open_and_parse_header`] fails them.
+pub(crate) fn open_if_header(
+    path: &Path,
+    scratch: &mut Vec<u8>,
+    cancellation: &CancellationToken,
+    wanted: impl Fn(&HeaderIndex<'_>) -> bool,
+) -> Result<Option<(File, usize, usize)>, Failure> {
+    checkpoint(cancellation, "read")?;
+    let mut file = fast_fs::open_parts_no_atime(path).map_err(|_| header_failure("asset_io"))?;
+    let metadata = file.metadata().map_err(|_| header_failure("asset_io"))?;
+    let file_len = header_file_len(metadata.len())?;
+    let (summary, mut bytes_read) = read_summary_into(&mut file, file_len, scratch, cancellation)?;
+    let header_len = header_length(&summary)?;
+    let tables_end = summary
+        .unindexed_span()
+        .map_or(header_len, |unread| unread.start)
+        .max(bytes_read);
+    // A header longer than its file is left to the whole read below, which reports it.
+    if tables_end < header_len && header_len <= file_len {
+        read_package_prefix(&mut file, scratch, bytes_read, tables_end)?;
+        bytes_read = tables_end;
+        checkpoint(cancellation, "inspection")?;
+        // Tables that do not fit these bytes fail to parse, so an index never holds a guess.
+        if let Ok(index) =
+            HeaderIndex::parse_with_summary(&scratch[..tables_end], file_len, summary.clone())
+        {
+            return Ok(wanted(&index).then_some((file, bytes_read, file_len)));
+        }
+    }
+    read_package_prefix(&mut file, scratch, bytes_read, header_len)?;
+    bytes_read = bytes_read.max(header_len);
+    checkpoint(cancellation, "inspection")?;
+    let index = HeaderIndex::parse_with_summary(&scratch[..header_len], file_len, summary)
+        .map_err(|error| header_failure(package_error_code(&error)))?;
+    Ok(wanted(&index).then_some((file, bytes_read, file_len)))
+}
+
 /// Continues an [`open_and_parse_header`] read up to byte `to`, so `scratch[..to]` holds the
 /// package's leading bytes without reading the rest of the file.
 pub(crate) fn read_package_prefix(
@@ -871,36 +913,117 @@ pub(crate) fn enumerate_content(
     discovery::enumerate_bounded(project_root, cancellation, maximum_workers)
 }
 
+/// The packages (and sidecars, when asked for) at or below `roots`, each once, in path order.
 pub(crate) fn discover_paths(
     roots: &[PathBuf],
     include_sidecars: bool,
     cancellation: &CancellationToken,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), Failure> {
-    let mut packages = Vec::new();
-    let mut sidecars = Vec::new();
-    for root in roots {
-        checkpoint(cancellation, "discovery")?;
-        if root.is_file() {
-            packages.push(root.clone());
-            continue;
-        }
-        visit_scan_files(root, cancellation, &mut |_, path| {
-            if is_package_path(&path) {
-                packages.push(path);
-            } else if include_sidecars && is_sidecar_path(&path) {
-                sidecars.push(path);
-            }
-            Ok(())
-        })?;
-    }
-    checkpoint(cancellation, "discovery")?;
-    packages.sort();
-    packages.dedup();
-    sidecars.sort();
-    sidecars.dedup();
-    Ok((packages, sidecars))
+    let files = discover_files(roots, include_sidecars, cancellation)?;
+    let paths = |files: Vec<ListedFile>| files.into_iter().map(|file| file.path).collect();
+    Ok((paths(files.packages), paths(files.sidecars)))
 }
 
+/// A file and the size its directory listing gave, so nothing has to open or stat it to know.
+pub(crate) struct ListedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ListedFiles {
+    pub(crate) packages: Vec<ListedFile>,
+    sidecars: Vec<ListedFile>,
+}
+
+/// [`discover_paths`] with each file's size.
+pub(crate) fn discover_files(
+    roots: &[PathBuf],
+    include_sidecars: bool,
+    cancellation: &CancellationToken,
+) -> Result<ListedFiles, Failure> {
+    let mut found = ListedFiles::default();
+    for root in roots {
+        checkpoint(cancellation, "discovery")?;
+        match fs::metadata(root) {
+            Ok(metadata) if metadata.is_file() => found.packages.push(ListedFile {
+                path: root.clone(),
+                size: metadata.len(),
+            }),
+            _ => list_files_below(root, include_sidecars, cancellation, &mut found)?,
+        }
+    }
+    checkpoint(cancellation, "discovery")?;
+    for files in [&mut found.packages, &mut found.sidecars] {
+        files.par_sort_by(|left, right| left.path.cmp(&right.path));
+        files.dedup_by(|left, right| left.path == right.path);
+    }
+    Ok(found)
+}
+
+/// Lists `directory`, then every directory in it side by side. Links are not followed.
+fn list_files_below(
+    directory: &Path,
+    include_sidecars: bool,
+    cancellation: &CancellationToken,
+    found: &mut ListedFiles,
+) -> Result<(), Failure> {
+    checkpoint(cancellation, "discovery")?;
+    let mut directories = Vec::new();
+    // Why the listing stops early; the listing itself only reports its own errors.
+    let mut failure = None;
+    fast_fs::visit_dir_entries(directory, |entry| {
+        let mut visit = || {
+            checkpoint(cancellation, "discovery")?;
+            let failed = |error| discovery_failure(&entry.path(), error);
+            let files = match entry.kind().map_err(failed)? {
+                fast_fs::DirEntryKind::Directory => {
+                    directories.push(entry.path());
+                    return Ok(());
+                }
+                fast_fs::DirEntryKind::Other => return Ok(()),
+                fast_fs::DirEntryKind::File => {
+                    let name = Path::new(entry.file_name());
+                    if is_package_path(name) {
+                        &mut found.packages
+                    } else if include_sidecars && is_sidecar_path(name) {
+                        &mut found.sidecars
+                    } else {
+                        return Ok(());
+                    }
+                }
+            };
+            let (size, _) = entry.signature().map_err(failed)?;
+            files.push(ListedFile {
+                path: entry.path(),
+                size,
+            });
+            Ok(())
+        };
+        failure = visit().err();
+        Ok(failure.is_none())
+    })
+    .map_err(|error| discovery_failure(directory, error))?;
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    let below = directories
+        .par_iter()
+        .map(|directory| {
+            let mut found = ListedFiles::default();
+            list_files_below(directory, include_sidecars, cancellation, &mut found)?;
+            Ok(found)
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    for files in below {
+        found.packages.extend(files.packages);
+        found.sidecars.extend(files.sidecars);
+    }
+    Ok(())
+}
+
+/// One thread listing each directory in turn: what the parallel walks are checked against.
+#[cfg(test)]
 fn visit_scan_files(
     directory: &Path,
     cancellation: &CancellationToken,
@@ -909,7 +1032,6 @@ fn visit_scan_files(
     checkpoint(cancellation, "discovery")?;
     let entries = fs::read_dir(directory).map_err(|error| discovery_failure(directory, error))?;
     for entry in entries {
-        checkpoint(cancellation, "discovery")?;
         let entry = entry.map_err(|error| discovery_failure(directory, error))?;
         let path = entry.path();
         let file_type = entry
@@ -921,7 +1043,6 @@ fn visit_scan_files(
             on_file(entry, path)?;
         }
     }
-    checkpoint(cancellation, "discovery")?;
     Ok(())
 }
 
@@ -1141,8 +1262,79 @@ mod tests {
 
     use super::{
         FilesystemProjectScanner, PROJECT_INDEX_MAX_DEPENDENCIES, ProjectScanner, SignatureArena,
-        bounded_header_values, within_dependency_limit,
+        bounded_header_values, discover_files, open_if_header, read_package_header,
+        within_dependency_limit,
     };
+
+    /// The filter read accepts, rejects and fails each fixture as a full header read does, whole
+    /// and cut short, and hands back a file whose remaining bytes complete the package.
+    #[test]
+    fn a_filter_read_agrees_with_the_full_header_read_on_every_fixture() {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        let cancellation = CancellationToken::new();
+        let packages = discover_files(&[fixtures], false, &cancellation)
+            .unwrap()
+            .packages;
+        assert!(packages.len() > 20, "found {} fixtures", packages.len());
+        let cut = std::env::temp_dir().join(format!(
+            "ue-shed-filter-read-{}-{}.uasset",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (mut accepted, mut left_unread, mut failed) = (0, 0, 0);
+        // Reused across packages, as the workers reuse theirs.
+        let mut scratch = Vec::new();
+        for package in &packages {
+            let bytes = fs::read(&package.path).unwrap();
+            for len in [bytes.len(), bytes.len() / 2, bytes.len() / 5, 40] {
+                let path = if len == bytes.len() {
+                    &package.path
+                } else {
+                    fs::write(&cut, &bytes[..len]).unwrap();
+                    &cut
+                };
+                let context = format!("{} at {len} bytes", package.path.display());
+                let full = read_package_header(path, len as u64, &cancellation);
+                let names = std::cell::RefCell::new(Vec::new());
+                let opened = open_if_header(path, &mut scratch, &cancellation, |index| {
+                    names.replace(index.names().iter().map(ToString::to_string).collect());
+                    true
+                });
+                let (full, opened) = match (full, opened) {
+                    (Ok(full), Ok(Some(opened))) => (full, opened),
+                    (Err(full), Err(opened)) => {
+                        assert_eq!(full.code, opened.code, "{context}");
+                        failed += 1;
+                        continue;
+                    }
+                    (full, opened) => panic!(
+                        "{context}: full {:?}, filter {:?}",
+                        full.map(|_| ()).map_err(|error| error.code),
+                        opened.map(|_| ()).map_err(|error| error.code)
+                    ),
+                };
+                assert_eq!(names.into_inner(), full.names, "{context}");
+                let (mut file, bytes_read, file_len) = opened;
+                assert_eq!(file_len, len, "{context}");
+                left_unread += usize::from(bytes_read < full.summary.total_header_size as usize);
+                super::read_package_prefix(&mut file, &mut scratch, bytes_read, file_len).unwrap();
+                assert_eq!(scratch[..file_len], bytes[..len], "{context}");
+                assert!(
+                    open_if_header(path, &mut scratch, &cancellation, |_| false)
+                        .unwrap()
+                        .is_none()
+                );
+                accepted += 1;
+            }
+        }
+        let _ = fs::remove_file(&cut);
+        assert!(accepted > 20, "{accepted} accepted");
+        assert!(failed > 20, "{failed} failed");
+        assert!(left_unread > 0, "no fixture left header bytes unread");
+    }
 
     #[test]
     fn a_package_over_the_dependency_limit_records_a_failure() {

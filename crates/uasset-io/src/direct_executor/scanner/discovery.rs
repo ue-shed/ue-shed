@@ -395,6 +395,59 @@ mod tests {
     }
 
     #[test]
+    fn listed_files_match_a_serial_walk_and_carry_their_sizes() {
+        use super::super::{discover_files, visit_scan_files};
+        let project = TemporaryProject::new();
+        let content = project.0.join("Content");
+        for i in 0..40 {
+            let directory = content.join(format!("Tree{}/Branch{i}/Nested", i % 7));
+            fs::create_dir_all(&directory).unwrap();
+            for (extra, name) in ["Asset.UASSET", "Map.umap", "Asset.uexp", "Ignore.txt"]
+                .into_iter()
+                .enumerate()
+            {
+                fs::write(directory.join(name), vec![7; i * 10 + extra]).unwrap();
+            }
+        }
+        let token = CancellationToken::new();
+        let (mut packages, mut sidecars) = (Vec::new(), Vec::new());
+        visit_scan_files(&content, &token, &mut |entry, path| {
+            let file = (path.clone(), entry.metadata().unwrap().len());
+            if is_package_path(&path) {
+                packages.push(file);
+            } else if is_sidecar_path(&path) {
+                sidecars.push(file);
+            }
+            Ok(())
+        })
+        .unwrap();
+        packages.sort();
+        sidecars.sort();
+        assert_eq!((packages.len(), sidecars.len()), (80, 40));
+        // Overlapping roots and a root that is itself a file still name each package once.
+        let single = content.join("Tree0/Branch0/Nested/Map.umap");
+        let roots = [content.join("Tree3"), content.clone(), single];
+        let pairs = |files: Vec<super::super::ListedFile>| {
+            files
+                .into_iter()
+                .map(|file| (file.path, file.size))
+                .collect::<Vec<_>>()
+        };
+        let found = discover_files(&roots, true, &token).unwrap();
+        assert_eq!(pairs(found.packages), packages);
+        assert_eq!(pairs(found.sidecars), sidecars);
+        let found = discover_files(&roots, false, &token).unwrap();
+        assert_eq!(pairs(found.packages), packages);
+        assert!(found.sidecars.is_empty());
+
+        let missing = discover_files(&[project.0.join("Missing")], false, &token);
+        assert_eq!(missing.map(|_| ()).unwrap_err().code, "discovery");
+        token.cancel();
+        let cancelled = discover_files(&roots, false, &token);
+        assert_eq!(cancelled.map(|_| ()).unwrap_err().code, "cancelled");
+    }
+
+    #[test]
     fn discovery_failure_releases_waiting_workers_and_cancellation_is_typed() {
         let project = TemporaryProject::new();
         // A file where a directory is required must fail cleanly with multiple discovery workers.
@@ -428,5 +481,8 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let content = project.0.join("Content");
+        let listed = super::super::discover_files(&[content], false, &CancellationToken::new());
+        assert!(listed.unwrap().packages.is_empty());
     }
 }

@@ -824,7 +824,7 @@ fn projection(
         },
         _ => projection_filters(kind, selection.paths.is_none()),
     };
-    let (roots, paths) = if from_plan_file
+    let (roots, paths, listed_sizes) = if from_plan_file
         && let Some(planned_paths) = &selection.paths
         && planned_paths.iter().all(|rel| {
             let p = Path::new(rel);
@@ -842,7 +842,7 @@ fn projection(
             if emit.is_some() { worker_count } else { 1 },
         )?;
         let roots = resolved.clone();
-        (roots, resolved)
+        (roots, resolved, None)
     } else if selection.paths.is_none()
         && staging.is_none()
         && let Some(paths) = super::indexed_selection::indexed_candidates(
@@ -855,6 +855,7 @@ fn projection(
         (
             vec![Path::new(&selection.project_root).join("Content")],
             paths,
+            None,
         )
     } else {
         let roots = if emit.is_some() {
@@ -862,8 +863,13 @@ fn projection(
         } else {
             resolve_roots(selection, cancellation)?
         };
-        let (paths, _) = scanner::discover_paths(&roots, false, cancellation)?;
-        (roots, paths)
+        let _span = game_text_index::scan_timings::Span::new("extract.discovery");
+        let (paths, sizes) = scanner::discover_files(&roots, false, cancellation)?
+            .packages
+            .into_iter()
+            .map(|file| (file.path, file.size))
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        (roots, paths, Some(sizes))
     };
     let staging_groups = staging
         .map(|staging| PackageTextGroups::new(staging, &roots, Path::new(&selection.project_root)))
@@ -896,6 +902,18 @@ fn projection(
             total: paths.len() as u64,
         })?;
     }
+    let delivery_order = if stager.is_some() {
+        // Staged records name their own group, so their results need no path order.
+        DeliveryOrder::AsFinished
+    } else if emit.is_some() {
+        // Streamed results leave memory as they are consumed; reading far ahead would hold them.
+        DeliveryOrder::ByPath { look_ahead: 0 }
+    } else {
+        // Collected results all stay until the end, so no worker waits for a slow package.
+        DeliveryOrder::ByPath {
+            look_ahead: paths.len(),
+        }
+    };
     let mut results = Vec::new();
     let mut diagnostics = Vec::new();
     let mut emitted_assets = 0_u64;
@@ -903,8 +921,6 @@ fn projection(
     let mut partial_assets = 0_u64;
     let mut skipped_assets = 0_u64;
     let mut completed_assets = 0_u64;
-    // Staged records name their own group, so their results need no path order.
-    let ordered = stager.is_none();
     let work = |index: usize| {
         let memory_job = memory_probe.job(index);
         let result = if let Some(groups) = &staging_groups
@@ -1035,7 +1051,8 @@ fn projection(
         let _span = game_text_index::scan_timings::Span::new("extract.budget_inventory");
         paths
             .iter()
-            .map(|path| {
+            .enumerate()
+            .map(|(index, path)| {
                 checkpoint(cancellation, "discovery")?;
                 if let Some(groups) = &staging_groups
                     && let Some(size) = groups.expected_size(path)
@@ -1044,6 +1061,9 @@ fn projection(
                 }
                 if kind.reads_selected_exports() {
                     return Ok(SELECTED_EXPORTS_BUDGET_BYTES);
+                }
+                if let Some(sizes) = &listed_sizes {
+                    return Ok(sizes[index]);
                 }
                 // Unknown sizes reserve the largest size and keep the worker's read diagnostic.
                 Ok(fs::metadata(path).map_or_else(
@@ -1064,7 +1084,7 @@ fn projection(
             .maximum_in_flight_package_bytes
             .unwrap_or(DEFAULT_IN_FLIGHT_PACKAGE_BYTES),
         cancellation,
-        ordered,
+        delivery_order,
         &work,
         &mut consume,
     )?;
@@ -1264,7 +1284,7 @@ fn replay_package_snapshots(
             .maximum_in_flight_package_bytes
             .unwrap_or(DEFAULT_IN_FLIGHT_PACKAGE_BYTES),
         cancellation,
-        false,
+        DeliveryOrder::AsFinished,
         &work,
         &mut |_, records| {
             for record in records? {
@@ -1604,23 +1624,36 @@ fn staging_failure(message: String) -> Failure {
     }
 }
 
-/// At most two jobs per worker in flight, refilled before consumption. Ordered delivery refills
-/// only when the next result leaves the reorder buffer, so one slow package cannot grow it;
-/// unordered delivery consumes each completion, so a slow package delays only its own result.
+/// The order [`project_paths_bounded`] hands results over in.
+#[derive(Clone, Copy)]
+enum DeliveryOrder {
+    /// Each result as it is finished: a slow package delays only its own.
+    AsFinished,
+    /// Path order. Finished results wait for a slow package before them, and at most
+    /// `look_ahead` packages past it (and at least two per worker) are read meanwhile.
+    ByPath { look_ahead: usize },
+}
+
+/// At most two jobs per worker in flight, or as many as `order` allows, refilled before
+/// consumption. In path order a refill waits for the next result to leave the reorder buffer.
 fn project_paths_bounded<T: Send>(
     package_sizes: &[u64],
     worker_count: usize,
     maximum_bytes: u64,
     cancellation: &CancellationToken,
-    ordered: bool,
+    order: DeliveryOrder,
     work: &(impl Fn(usize) -> Result<T, Failure> + Sync),
     consume: &mut dyn FnMut(usize, Result<T, Failure>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     let path_count = package_sizes.len();
     let worker_count = worker_count.min(path_count.max(1));
-    let window = worker_count * 2;
+    let (ordered, look_ahead) = match order {
+        DeliveryOrder::AsFinished => (false, 0),
+        DeliveryOrder::ByPath { look_ahead } => (true, look_ahead),
+    };
+    let window = look_ahead.max(worker_count * 2);
     let jobs = JobQueue::new(package_sizes, maximum_bytes, window);
-    let (finished, receive_result) = mpsc::sync_channel(window);
+    let (finished, receive_result) = mpsc::sync_channel(worker_count * 2);
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             let jobs = &jobs;
@@ -1923,96 +1956,80 @@ fn project_one_path(
     if kind.reads_selected_exports() {
         return project_selected_exports(path, kind, filters, property_filter, cancellation);
     }
-    let mut measured_package = game_text_index::scan_timings::PackageTimer::new();
-    let _span = game_text_index::scan_timings::Span::new("extract.package");
     let path_string = path.to_string_lossy().into_owned();
+    let _span = game_text_index::scan_timings::Span::new("extract.package");
     checkpoint(cancellation, "read")?;
-    if !filters_empty(filters) {
-        let Some(signature) = read_asset_signature_with_cancellation(path, cancellation)? else {
-            return Ok(ProjectionWorkResult {
-                results: Vec::new(),
-                diagnostic: Some(scan_diagnostic(
-                    "asset_io",
-                    format!("could not read asset {path_string}"),
-                    &path_string,
-                )),
-                failed: true,
-                partial: false,
-                skipped: false,
-            });
-        };
-        match read_package_header(&signature, cancellation) {
-            Ok(package) => {
-                checkpoint(cancellation, "inspection")?;
-                if !package_matches(&package, filters) {
-                    return Ok(ProjectionWorkResult {
-                        results: Vec::new(),
-                        diagnostic: None,
-                        failed: false,
-                        partial: false,
-                        skipped: true,
-                    });
-                }
-                checkpoint(cancellation, "inspection")?;
+    if filters_empty(filters) {
+        let read_span = game_text_index::scan_timings::Span::new("extract.read");
+        return match fast_fs::read_no_atime(path) {
+            Ok(bytes) => {
+                drop(read_span);
+                let _memory_read = reader_memory::read_buffer(bytes.capacity());
+                project_package_bytes(kind, path_string, &bytes, cancellation)
             }
-            Err(error) if error.code == "cancelled" => return Err(error),
             Err(error) => {
-                return Ok(ProjectionWorkResult {
-                    results: Vec::new(),
-                    diagnostic: Some(scan_diagnostic(
-                        &error.code,
-                        format!("could not inspect asset ({})", error.code),
-                        &path_string,
-                    )),
-                    failed: true,
-                    partial: false,
-                    skipped: false,
-                });
+                let message = format!("could not read asset {path_string}: {error}");
+                Ok(failed_projection("asset_io", message, &path_string))
             }
-        }
+        };
     }
-    checkpoint(cancellation, "read")?;
-    let read_span = game_text_index::scan_timings::Span::new("extract.read");
-    let bytes = match fast_fs::read_no_atime(path) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return Ok(ProjectionWorkResult {
-                results: Vec::new(),
-                diagnostic: Some(scan_diagnostic(
-                    "asset_io",
-                    format!("could not read asset {path_string}: {error}"),
-                    &path_string,
-                )),
-                failed: true,
-                partial: false,
-                skipped: false,
+    EXTRACT_SCRATCH.with_borrow_mut(|scratch| {
+        let result = (|| {
+            let filter_span = game_text_index::scan_timings::Span::new("extract.filter");
+            let opened = scanner::open_if_header(path, scratch, cancellation, |index| {
+                header_matches(index, filters)
             });
+            drop(filter_span);
+            let (mut file, bytes_read, file_len) = match opened {
+                Ok(Some(opened)) => opened,
+                Ok(None) => return Ok(skipped_projection()),
+                Err(error) if error.code == "cancelled" => return Err(error),
+                Err(error) => {
+                    let message = format!("could not inspect asset ({})", error.code);
+                    return Ok(failed_projection(&error.code, message, &path_string));
+                }
+            };
+            checkpoint(cancellation, "read")?;
+            let read_span = game_text_index::scan_timings::Span::new("extract.read");
+            let read = scanner::read_package_prefix(&mut file, scratch, bytes_read, file_len);
+            drop(read_span);
+            drop(file);
+            if let Err(error) = read {
+                let message = format!("could not read asset {path_string}: {}", error.message);
+                return Ok(failed_projection("asset_io", message, &path_string));
+            }
+            let _memory_read = reader_memory::read_buffer(scratch.capacity());
+            project_package_bytes(kind, path_string, &scratch[..file_len], cancellation)
+        })();
+        if scratch.capacity() > EXTRACT_SCRATCH_RETAIN_BYTES {
+            *scratch = Vec::new();
         }
-    };
-    drop(read_span);
-    let _memory_read = reader_memory::read_buffer(bytes.capacity());
+        result
+    })
+}
+
+/// Parses a whole package that has been read, and projects it.
+fn project_package_bytes(
+    kind: ProjectionKind,
+    path_string: String,
+    bytes: &[u8],
+    cancellation: &CancellationToken,
+) -> Result<ProjectionWorkResult, Failure> {
+    let mut measured_package = game_text_index::scan_timings::PackageTimer::new();
+    let file_bytes = bytes.len() as u64;
     reader_memory::checkpoint(MemoryStage::Parse);
-    measured_package.bytes = bytes.len() as u64;
+    measured_package.bytes = file_bytes;
     game_text_index::scan_timings::count("extract.packages", 1);
-    game_text_index::scan_timings::count("extract.read_bytes", bytes.len() as u64);
+    game_text_index::scan_timings::count("extract.read_bytes", file_bytes);
     checkpoint(cancellation, "read")?;
     checkpoint(cancellation, "parsing")?;
     let parse_span = game_text_index::scan_timings::Span::new("extract.parse");
-    let package = match Package::parse(&bytes) {
+    let package = match Package::parse(bytes) {
         Ok(package) => package,
         Err(error) => {
             let code = package_error_code(&error);
-            return Ok(ProjectionWorkResult {
-                results: Vec::new(),
-                diagnostic: Some(scan_diagnostic(
-                    code,
-                    format!("could not inspect asset ({code})"),
-                    &path_string,
-                )),
-                failed: true,
-                partial: false,
-                skipped: false,
-            });
+            let message = format!("could not inspect asset ({code})");
+            return Ok(failed_projection(code, message, &path_string));
         }
     };
     drop(parse_span);
@@ -2028,17 +2045,31 @@ fn project_one_path(
             _ => "Other",
         };
     }
-    let file_bytes = bytes.len() as u64;
-    let result = project_parsed_package(
-        kind,
-        path_string,
-        &bytes,
-        file_bytes,
-        &package,
-        cancellation,
-    );
+    let result =
+        project_parsed_package(kind, path_string, bytes, file_bytes, &package, cancellation);
     reader_memory::checkpoint(MemoryStage::Release);
     result
+}
+
+fn failed_projection(code: &str, message: String, path: &str) -> ProjectionWorkResult {
+    ProjectionWorkResult {
+        results: Vec::new(),
+        diagnostic: Some(scan_diagnostic(code, message, path)),
+        failed: true,
+        partial: false,
+        skipped: false,
+    }
+}
+
+/// A package the request's filters leave out.
+fn skipped_projection() -> ProjectionWorkResult {
+    ProjectionWorkResult {
+        results: Vec::new(),
+        diagnostic: None,
+        failed: false,
+        partial: false,
+        skipped: true,
+    }
 }
 
 /// Projects a package from its header and the exports `kind` decodes: the read stops at the
@@ -2053,28 +2084,15 @@ fn project_selected_exports(
 ) -> Result<ProjectionWorkResult, Failure> {
     let _span = game_text_index::scan_timings::Span::new("extract.package");
     let path_string = path.to_string_lossy().into_owned();
-    let failed = |code: &str, message: String| ProjectionWorkResult {
-        results: Vec::new(),
-        diagnostic: Some(scan_diagnostic(code, message, &path_string)),
-        failed: true,
-        partial: false,
-        skipped: false,
-    };
+    let failed = |code: &str, message: String| failed_projection(code, message, &path_string);
     EXTRACT_SCRATCH.with_borrow_mut(|scratch| {
         let result = (|| {
-            let skipped = || ProjectionWorkResult {
-                results: Vec::new(),
-                diagnostic: None,
-                failed: false,
-                partial: false,
-                skipped: true,
-            };
             let opened = scanner::open_and_parse_header_if(path, scratch, cancellation, |index| {
-                header_may_match(index, filters)
+                header_matches(index, filters)
             });
             let (package, mut file, bytes_read, file_len) = match opened {
                 Ok(Some(opened)) => opened,
-                Ok(None) => return Ok(skipped()),
+                Ok(None) => return Ok(skipped_projection()),
                 Err(error) if error.code == "cancelled" => return Err(error),
                 Err(error) => {
                     let message = format!("could not inspect asset ({})", error.code);
@@ -2083,7 +2101,7 @@ fn project_selected_exports(
             };
             checkpoint(cancellation, "inspection")?;
             if !filters_empty(filters) && !package_matches(&package, filters) {
-                return Ok(skipped());
+                return Ok(skipped_projection());
             }
             let end = package
                 .exports
@@ -2551,67 +2569,30 @@ fn filters_empty(filters: &ScanFilters) -> bool {
 }
 
 fn package_matches(package: &Package, filters: &ScanFilters) -> bool {
-    if filters_empty(filters) {
-        return true;
-    }
-    let class_matched = package.exports.iter().any(|export| {
-        export.class_path.as_ref().is_some_and(|class_path| {
-            let class_path = class_path.to_string();
-            filters
-                .classes
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .any(|filter| class_filter_matches(filter, &class_path))
-                || filters
-                    .class_prefixes
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|prefix| class_path.starts_with(prefix))
-                || filters
-                    .class_name_suffixes
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .any(|suffix| class_name_suffix_matches(suffix, &class_path))
-        })
-    });
-    class_matched
-        || filters
-            .names
-            .as_deref()
-            .unwrap_or_default()
+    filters_empty(filters)
+        || filter_names_match(filters, package.names.iter().map(String::as_str))
+        || package
+            .exports
             .iter()
-            .any(|name| package.names.iter().any(|entry| entry == name))
+            .filter_map(|export| export.class_path.as_ref())
+            .any(|class_path| class_matches(class_path.as_str(), filters))
 }
 
-/// Whether a header can pass [`package_matches`]: class-only filters are checked against the
-/// export classes [`HeaderIndex`] builds; any other filter waits for the full header.
-fn header_may_match(index: &HeaderIndex<'_>, filters: &ScanFilters) -> bool {
-    let classes = filters.classes.as_deref().unwrap_or_default();
-    let class_only = !classes.is_empty()
-        && filters
-            .class_prefixes
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-        && filters
-            .class_name_suffixes
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty()
-        && filters.names.as_deref().unwrap_or_default().is_empty();
-    if !class_only {
-        return true;
-    }
-    index.export_class_paths().map_or(true, |class_paths| {
-        class_paths.iter().any(|class_path| {
-            classes
+/// [`package_matches`] from a [`HeaderIndex`], which builds only the export classes.
+fn header_matches(index: &HeaderIndex<'_>, filters: &ScanFilters) -> bool {
+    filters_empty(filters)
+        || filter_names_match(filters, index.names().iter().map(AsRef::as_ref))
+        // An accepted header's class paths always resolve; one that did not would be read in full.
+        || index.export_class_paths().map_or(true, |class_paths| {
+            class_paths
                 .iter()
-                .any(|filter| class_filter_matches(filter, class_path))
+                .any(|class_path| class_matches(class_path, filters))
         })
-    })
+}
+
+fn filter_names_match<'a>(filters: &ScanFilters, mut names: impl Iterator<Item = &'a str>) -> bool {
+    let wanted = filters.names.as_deref().unwrap_or_default();
+    !wanted.is_empty() && names.any(|name| wanted.iter().any(|wanted| wanted == name))
 }
 
 fn class_filter_matches(filter: &str, class_path: &str) -> bool {
@@ -3924,7 +3905,10 @@ mod tests {
 
     #[test]
     fn projection_refills_before_a_consumer_waits_for_more_work() {
-        for ordered in [false, true] {
+        for order in [
+            super::DeliveryOrder::AsFinished,
+            super::DeliveryOrder::ByPath { look_ahead: 0 },
+        ] {
             let (started, receive) = std::sync::mpsc::channel();
             let cancellation = CancellationToken::new();
             let mut consumed = Vec::new();
@@ -3933,7 +3917,7 @@ mod tests {
                 1,
                 256,
                 &cancellation,
-                ordered,
+                order,
                 &|index| {
                     if index == 2 {
                         started.send(()).unwrap();
@@ -3963,6 +3947,45 @@ mod tests {
         }
     }
 
+    /// Collected results wait for nothing: every later package is read while the first is still
+    /// being worked on, and they are still delivered in order.
+    #[test]
+    fn a_slow_package_does_not_hold_back_collected_results() {
+        const PACKAGES: usize = 200;
+        let others = std::sync::atomic::AtomicUsize::new(0);
+        let mut consumed = Vec::new();
+        super::project_paths_bounded(
+            &[1; PACKAGES],
+            2,
+            256,
+            &CancellationToken::new(),
+            super::DeliveryOrder::ByPath {
+                look_ahead: PACKAGES,
+            },
+            &|index| {
+                if index == 0 {
+                    let start = std::time::Instant::now();
+                    while others.load(std::sync::atomic::Ordering::Relaxed) < PACKAGES - 1 {
+                        if start.elapsed() > std::time::Duration::from_secs(10) {
+                            return Err(super::staging_failure("the others waited".into()));
+                        }
+                        std::thread::yield_now();
+                    }
+                } else {
+                    others.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                Ok(index)
+            },
+            &mut |index, result| {
+                assert_eq!(result?, index);
+                consumed.push(index);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(consumed, (0..PACKAGES).collect::<Vec<_>>());
+    }
+
     #[test]
     fn projection_cancels_while_workers_wait_for_input_byte_credits() {
         let cancellation = CancellationToken::new();
@@ -3975,7 +3998,7 @@ mod tests {
                     4,
                     100,
                     cancellation,
-                    false,
+                    super::DeliveryOrder::AsFinished,
                     &|index| {
                         assert_eq!(index, 0, "only the first package fits");
                         started.send(()).unwrap();

@@ -6,6 +6,7 @@
 mod cancellation;
 mod code_layer;
 mod direct_executor;
+mod json_lines;
 mod legacy;
 mod legacy_composed;
 mod legacy_diff;

@@ -495,6 +495,38 @@ also take time:
 | UE 5 project B  |  9.00 s |  6.61 s | 1.36x |
 | UE 4.27 project | 25.10 s | 24.88 s | 1.01x |
 
-The UE 4.27 scan is bounded outside the parser: one thread calls `fs::metadata` for each discovered
-package before any decoding starts, and one thread prints the results a line at a time at the end.
-Game Text scans take package sizes from the Catalog and do not pay the first cost.
+The UE 4.27 scan is bounded outside the parser; the next sample removes most of that.
+
+### Whole-project scan reads and output sample (2026-12-22)
+
+What `uasset scan --projection text` did around the parser, on the UE 4.27 project (168,318 packages,
+16,881 of them with text, 927 MB of JSON):
+
+- One thread asked for each package's size after listing the folders. The listing already has them,
+  and folders are now listed side by side.
+- Every package's whole header, thumbnails included, was read and parsed in full to decide whether
+  it can hold text, and a package that can was opened again and read from the start. Only the tables
+  that decide it are read now, and a package that is kept continues from the same open file.
+- Workers waited for any slow package: at most 64 packages were in flight, delivered in path order.
+  Collected results stay in memory until the end anyway, so workers now read on. Streamed and staged
+  requests keep the short window, and all requests keep the 256 MiB limit on package bytes in work.
+- One thread rendered and printed 1.66 million lines, each with its own write. Lines are now rendered
+  on every core and written in blocks. At most 1 GiB of text, and one piece more a core, waits for
+  the output.
+
+Wall time including reading the output through a pipe, warm files, medians of interleaved runs on the
+same machine as above. Output was byte-identical in every run.
+
+| Project         |  Before |  After | Ratio | Peak memory, before and after |
+| --------------- | ------: | -----: | ----: | ----------------------------: |
+| UE 5 project A  |  2.51 s | 0.78 s |  3.2x |              0.64 to 0.83 GiB |
+| UE 5 project B  |  6.62 s | 1.81 s |  3.7x |              1.29 to 1.81 GiB |
+| UE 4.27 project | 20.00 s | 5.30 s |  3.8x |              1.80 to 2.54 GiB |
+
+Peak memory rises because more packages are decoded, and more text is ready, at the same time.
+Texture and generic scans share the listing and the block output, and their output is also unchanged.
+
+A full-depth scan of project A, which prints 23 GB, went from 263 s to 132 s (one run each). It holds
+every result until the last package is read, about 50 GiB before and after, so scan a project that
+size at full depth in parts. Its lines reach 375 MB: with a limit of 256 MiB on waiting text most
+cores waited behind a few of them, and one folder printed in 2.4 s instead of 0.9 s.

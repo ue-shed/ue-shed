@@ -173,12 +173,12 @@ fn modeled_value_and_omitted(
     cpp_name: &str,
     path: &ObjectPath,
 ) -> Result<(PropertyValue, usize), AssetError> {
+    let omit = context
+        .property_filter
+        .is_some_and(PropertyDecodeFilter::omit_native_bulk_arrays);
     if crate::schema::is_embedded_schema_provider(context.schemas)
         && let Some(layout) = crate::schema::embedded_shaped_layout(cpp_name)
     {
-        let omit = context
-            .property_filter
-            .is_some_and(PropertyDecodeFilter::omit_native_bulk_arrays);
         return if omit {
             decode_compiled_without_bulk(reader, layout, path.as_str())
         } else {
@@ -189,8 +189,44 @@ fn modeled_value_and_omitted(
             NativeError::Layout(message) => invalid_layout(path, &message),
         });
     }
-    let value = modeled_data(reader, context, cpp_name, path)?;
-    Ok((convert(value), 0))
+    let mut value = modeled_data(reader, context, cpp_name, path)?;
+    let omitted = if omit {
+        empty_bulk_arrays(&mut value)
+    } else {
+        0
+    };
+    Ok((convert(value), omitted))
+}
+
+/// Empties the arrays [`decode_compiled_without_bulk`] leaves out, in a value read through a
+/// caller's own schemas, and returns how many elements they held.
+fn empty_bulk_arrays(value: &mut NativeValue) -> usize {
+    fn is_numeric(value: &NativeValue) -> bool {
+        match value {
+            NativeValue::Int64(_)
+            | NativeValue::Int32(_)
+            | NativeValue::Float(_)
+            | NativeValue::Double(_)
+            | NativeValue::UInt8(_)
+            | NativeValue::Padding => true,
+            NativeValue::Record(fields) => fields.iter().all(|(_, value)| is_numeric(value)),
+            NativeValue::String(_)
+            | NativeValue::Name(_)
+            | NativeValue::Bool(_)
+            | NativeValue::Array(_)
+            | NativeValue::Map(_) => false,
+        }
+    }
+    match value {
+        NativeValue::Array(items) if items.first().is_some_and(is_numeric) => {
+            std::mem::take(items).len()
+        }
+        NativeValue::Record(fields) => fields
+            .iter_mut()
+            .map(|(_, value)| empty_bulk_arrays(value))
+            .sum(),
+        _ => 0,
+    }
 }
 
 /// The values of a record holding exactly the fields `names`, in any order.
@@ -411,6 +447,8 @@ mod tests {
     fn compiled_layouts_report_what_converted_records_do_and_can_leave_arrays_out() {
         let package = test_package(vec!["None".into()]);
         let path = ObjectPath::new("Fixture.Component");
+        // The same model, but not the embedded one: a caller's own schemas.
+        let own_model = embedded_source_model().clone();
         for name in [
             "FStaticMeshComponentLODInfo.Prefix",
             "FStaticMeshComponentLODInfo.PaintedVertices",
@@ -432,12 +470,17 @@ mod tests {
                     schemas: embedded_source_model(),
                     property_filter,
                 };
-                let read = |filter| {
+                let read_with = |schemas, property_filter| {
                     let mut reader = Reader::new(source);
-                    modeled_value_and_omitted(&mut reader, &context(filter), name, &path)
+                    let context = AssetDecodeContext {
+                        schemas,
+                        ..context(property_filter)
+                    };
+                    modeled_value_and_omitted(&mut reader, &context, name, &path)
                         .map(|value| (value, reader.tell()))
                         .ok()
                 };
+                let read = |filter| read_with(embedded_source_model(), filter);
                 let mut reader = Reader::new(source);
                 let converted = modeled_data(&mut reader, &context(None), name, &path)
                     .map(|value| ((convert(value), 0), reader.tell()))
@@ -449,6 +492,11 @@ mod tests {
                     ((without_arrays(value, &mut omitted), omitted), end)
                 });
                 assert_eq!(read(Some(&NoBulk)), kept, "{name} to {end}");
+                assert_eq!(
+                    read_with(&own_model, Some(&NoBulk)),
+                    kept,
+                    "{name} to {end}"
+                );
             }
         }
     }

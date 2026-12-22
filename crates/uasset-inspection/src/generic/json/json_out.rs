@@ -51,7 +51,7 @@ impl<'a> JsonOut<'a> {
         self.package
     }
 
-    /// Passes a full buffer on. Callers do this between values, so one value may exceed the block.
+    /// Passes a full buffer on.
     #[inline]
     pub(super) fn flush_full(&mut self) -> io::Result<()> {
         if self.buffer.len() < FLUSH_BYTES {
@@ -172,7 +172,11 @@ impl<'a> JsonOut<'a> {
     /// Serializes a number, or any part of the document that is not worth writing by hand.
     #[inline]
     pub(super) fn value<T: Serialize + ?Sized>(&mut self, value: &T) -> io::Result<()> {
-        serde_json::to_writer(&mut self.buffer, value).map_err(io::Error::from)
+        let block = Block {
+            buffer: &mut self.buffer,
+            writer: self.writer.as_deref_mut(),
+        };
+        serde_json::to_writer(block, value).map_err(io::Error::from)
     }
 
     /// Writes `[item,item]`.
@@ -191,6 +195,36 @@ impl<'a> JsonOut<'a> {
             self.flush_full()?;
         }
         self.raw("]");
+        Ok(())
+    }
+}
+
+/// Where Serde writes one value: into the buffer, passing it on as it fills. A writer that limits
+/// the output can then stop a value whose escapes make it far larger than the package's bytes.
+struct Block<'b, 'w> {
+    buffer: &'b mut Vec<u8>,
+    writer: Option<&'b mut (dyn io::Write + 'w)>,
+}
+
+impl io::Write for Block<'_, '_> {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.write_all(bytes).map(|()| bytes.len())
+    }
+
+    #[inline]
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.buffer.extend_from_slice(bytes);
+        if self.buffer.len() >= FLUSH_BYTES
+            && let Some(writer) = &mut self.writer
+        {
+            writer.write_all(self.buffer)?;
+            self.buffer.clear();
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -228,7 +262,40 @@ fn word_needs_escape(bytes: [u8; 8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_escape;
+    use super::{FLUSH_BYTES, needs_escape};
+
+    /// A value many times larger than a block reaches the writer in blocks, so a writer that
+    /// limits the output stops it early.
+    #[test]
+    fn a_value_that_grows_when_escaped_is_written_in_blocks() {
+        struct Limited {
+            taken: usize,
+            largest: usize,
+        }
+        impl std::io::Write for Limited {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.largest = self.largest.max(bytes.len());
+                self.taken += bytes.len();
+                if self.taken > 4 * FLUSH_BYTES {
+                    return Err(std::io::Error::other("limit"));
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let bytes = include_bytes!("../../../../../fixtures/graph-pin-text/4.27/BP_Keys.uasset");
+        let path = "\u{1}".repeat(1024 * 1024);
+        let mut writer = Limited {
+            taken: 0,
+            largest: 0,
+        };
+        assert!(crate::generic::write_inspection_json(&path, bytes, &mut writer).is_err());
+        assert!(writer.largest < 2 * FLUSH_BYTES, "{}", writer.largest);
+        assert!(writer.taken < 6 * FLUSH_BYTES, "{}", writer.taken);
+    }
 
     #[test]
     fn finds_every_byte_json_escapes_at_every_position() {

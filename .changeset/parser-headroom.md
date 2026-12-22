@@ -13,4 +13,5 @@ whole-project scans of two UE 5 projects 1.1 and 1.4 times faster.
 Text scans no longer report coverage gaps for Niagara variables and Sequencer double channels, which
 cannot hold text. Packages whose Niagara data the reader can't decode had listed them as gaps that may
 contain text, so gap counts can fall and a package can change from partial to complete. The text found
-is the same.
+is the same. The WebAssembly reader still lists these gaps, now marked as unable to contain text. The
+first Game Text scan after updating reads every package again, once.

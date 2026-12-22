@@ -66,6 +66,42 @@ fail with reader errors. `pnpm test:saved-review` checks public-reader/native/WA
 Unreal-oracle conformance. `pnpm test:uasset-engine-matrix` regenerates and reloads both UE 5.7 and 5.8
 fixtures before comparing independent loaded-API evidence.
 
+## Consume a Project Index snapshot
+
+A host can supply a trusted, fully downloaded `.catalog` file to initialize an empty local cache.
+The host owns artifact selection and transfer. To produce the file, refresh the source workspace
+and call `exportProjectIndexSnapshot(sourceRoot, outputPath, { cacheRoot: sourceCache })`.
+
+The host supplies the local project root, snapshot path, cache directory, native reader executable
+and timeout in milliseconds. This Effect seeds the cache and returns the result of checking the
+local checkout.
+
+```ts
+import {
+	foldProjectIndexRefresh,
+	projectIndexProcessLayer,
+	refreshProjectIndex,
+	seedProjectIndexSnapshot
+} from "@ue-shed/unreal-assets";
+import { Effect, Stream } from "effect";
+
+const initializeIndex = Effect.gen(function* () {
+	yield* seedProjectIndexSnapshot(projectRoot, snapshotPath, { cacheRoot, reader: executable });
+	const events = yield* Stream.runCollect(refreshProjectIndex({ projectRoot }));
+	return yield* foldProjectIndexRefresh(events);
+}).pipe(Effect.provide(projectIndexProcessLayer({ cacheRoot, executable, timeoutMs })));
+```
+
+Use the refresh summary's `projectId` and `generation` for local queries. Before refresh, a seeded
+index describes the source checkout. A different file size or modification time causes a reread
+even when the two workspaces are at the same revision. For a plugin-inclusive index, pass
+`plugins: true` to both refresh targets and to the export and seed options.
+
+If the host has no usable snapshot or already has a committed index, run the refresh alone.
+Seeding preserves an existing generation unless you explicitly pass `force: true`.
+
+## Query the Project Index
+
 Project Index aggregate queries return a count and its committed generation without loading all
 candidate headers. `countProjectIndex({ projectId, expectedGeneration, filters })` accepts 1–16
 `ProjectIndexFilter` values: `Maps`, `ExactClasses`, `ClassPrefixes`, `ClassNameSuffixes`, or

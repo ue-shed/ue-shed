@@ -1,5 +1,61 @@
 # @ue-shed/unreal-assets
 
+## 0.37.0
+
+### Minor Changes
+
+- bd9b8a5: Answer a saved component's effective collision offline: collision enabled, object type and the
+  response to every channel, including the project's own channels by name, each with where it came
+  from.
+
+    `resolveComponentCollision` combines a component's effective `BodyInstance` (from
+    `readEffectiveProperties`) with the project's collision profiles from config
+    (`collisionSettingsFromConfig`, fed by Config Explorer through `collisionConfigFromExplanations`)
+    by the rules Unreal applies on load: a named profile decides everything after profile redirects
+    and `EditProfiles`, a `Custom` body keeps its saved values over the channel defaults, and channel
+    names follow `CollisionChannelRedirects`. Values only native code sets are reported as unknown
+    unless the host names the profile a native class's constructor sets.
+
+    `ue-shed assets collision <package> --engine <root>` prints the result as text or JSON.
+
+    Both agree with what Unreal Editor 5.7 and 5.8 load for every shape component of the composed-state
+    fixture map.
+
+- 3a854dc: Two offline queries answer what a saved package does not say by itself.
+
+    `ue-shed assets effective <package> --fields BoxExtent,BodyInstance.CollisionProfileName` (and
+    `readEffectiveProperties`) resolves a property an export does not save by following its
+    archetypes: the placed component, the Blueprint class's component template, an inherited component
+    override in a child Blueprint, then the parent Blueprint's template, across packages. Structs are
+    merged member by member, as Unreal saves them. Every value names the object it came from. A value
+    no package saves is reported as `class_default`, or as `native_constructor` when a native
+    constructor may have changed it, instead of being guessed. An object whose properties cannot be
+    read, such as one saved before UE 4.27, makes the value `unresolved` with a `reason`
+    (`unsupported_version`) instead of a default.
+
+    `ue-shed assets volumes <map or folder>` (and `queryPlacedVolumes`) lists the box, sphere and
+    capsule components of actors placed in maps with their world transform, scaled size and bounds,
+    composed through the attachment chain with Unreal's rules for absolute flags, mirrored scale and
+    capsule scaling. `--at x,y[,z]` and `--box x0,x1,y0,y1` filter by position. Components whose
+    attachment only native code knows are listed as unresolved unless `--native-attach-root` is given,
+    and so are those whose map or archetype was saved before UE 4.27 (`unsupported_version`).
+
+    Both agree with what Unreal Editor 5.7 and 5.8 report for the same saved fixture map.
+
+- 0f044a3: `extractProjectAssets({ projectRoot, classes })` streams each package's exports of the given classes
+  as an inspection, one package at a time, instead of returning every package's full inspection at
+  once as a full-depth `scanSavedProject` does. The reader reads only each package's header and those
+  exports, so a project-wide pass over every `Texture2D` no longer reads the textures' pixel data. It
+  needs a uasset-io v1.28 reader; `AssetReaderApi.extractProjectAssets` is optional for test readers.
+  `properties` keeps only the named tagged properties, shrinking what the reader sends.
+
+### Patch Changes
+
+- 225dede: Speed up saved Blueprint reference extraction for large graphs by computing each reference's
+  sort key once. Reference order and duplicate entries are preserved.
+- Updated dependencies [0f044a3]
+    - @ue-shed/protocol@0.37.0
+
 ## 0.36.0
 
 ### Minor Changes

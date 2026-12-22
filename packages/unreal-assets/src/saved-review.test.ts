@@ -114,6 +114,43 @@ function sequence(): LevelSequenceRead {
 }
 
 describe("saved review", () => {
+	it("keeps canonical reference order for escaped, repeated and absent row names", () => {
+		const read = blueprint();
+		const table = "/Game/DT_Test.DT_Test";
+		const row = (name: string): SavedProperty => ({
+			name: "Target",
+			type: "StructProperty",
+			value_kind: "data_table_row_handle",
+			table_object_path: table,
+			row_name: name
+		});
+		const properties: SavedProperty[] = [
+			{ name: "Target", type: "ObjectProperty", value_kind: "object_ref", value: table },
+			row("a"),
+			row('"'),
+			row("A"),
+			row("A")
+		];
+		const references = blueprintReferences({
+			outcome: read.outcome,
+			diagnostics: read.diagnostics,
+			blueprint: {
+				...read.blueprint,
+				definition: {
+					...read.blueprint.definition,
+					default_object: {
+						object_path: "/Game/BP.Default__BP_C",
+						class_path: "/Game/BP.BP_C",
+						properties
+					}
+				}
+			}
+		});
+		expect(
+			references.filter((ref) => ref.targetPath === table).map((ref) => ref.targetRow)
+		).toEqual(["A", "A", '"', "a", undefined]);
+	});
+
 	it("compares and navigates native saved-object references without treating them as properties", () => {
 		const before = blueprint();
 		const native = {

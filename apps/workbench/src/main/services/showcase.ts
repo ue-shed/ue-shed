@@ -39,19 +39,19 @@ export const ShowcaseLive = Layer.effect(
 
 			const candidates = yield* Effect.all(
 				[
-					project.count("saved_tables"),
-					project.count("enhanced_input"),
-					project.count("game_text"),
-					project.count("texture")
+					project.candidateSummary("saved_tables"),
+					project.candidateSummary("enhanced_input"),
+					project.candidateSummary("game_text"),
+					project.candidateSummary("texture")
 				] as const,
 				{ concurrency: 2 }
 			).pipe(
 				Effect.map(([dataTables, enhancedInput, gameText, textures]) => ({
-					dataTablePackages: dataTables,
-					enhancedInputPackages: enhancedInput,
-					gameTextPackages: gameText,
+					dataTablePackages: dataTables.count,
+					enhancedInputPackages: enhancedInput.count,
+					gameTextPackages: gameText.count,
 					status: "ready" as const,
-					texturePackages: textures
+					texturePackages: textures.count
 				})),
 				Effect.catchTag("WorkbenchProjectUnavailable", (error) =>
 					Effect.succeed({

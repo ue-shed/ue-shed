@@ -3,6 +3,7 @@ import { it } from "@effect/vitest";
 import {
 	makeAssetReaderTestLayer,
 	makeProjectIndexTestLayer,
+	ProjectIndexCursor,
 	ProjectIndexMap,
 	ProjectIndexPage,
 	PROJECT_INDEX_MAX_PAGE_SIZE,
@@ -13,6 +14,7 @@ import {
 	ProjectIdentity,
 	ProjectIndexGeneration,
 	ProjectIndexSummary,
+	type AssetReaderTestApi,
 	type SavedAssetScan
 } from "@ue-shed/unreal-assets";
 import { Deferred, Effect, Fiber, Layer, Ref, Stream } from "effect";
@@ -90,6 +92,33 @@ const configuredProject = makeWorkbenchConfigurationLayer({
 	sourceCheckout: { status: "not_configured" },
 	textureAuditRules: { status: "not_configured" }
 });
+
+function projectReader(
+	scanProject: AssetReaderTestApi["scanProject"] = () => Effect.die("Unexpected package scan")
+) {
+	return makeAssetReaderTestLayer({
+		configuration: Effect.sync(() => ({
+			executable: "uasset",
+			timeoutMs: 30_000,
+			catalogTimeoutMs: 50 * 60_000
+		})),
+		catalogProgress: Effect.suspend(() => Effect.die("not used")),
+		scanProgress: Effect.suspend(() => Effect.die("not used")),
+		savedWorldProgress: Effect.suspend(() => Effect.die("not used")),
+		readBlueprint: () => Effect.die("not used"),
+		readLevelSequence: () => Effect.die("not used"),
+		readSavedWorld: () => Effect.die("not used"),
+		extractProjectText: () => Stream.die("not used"),
+		extractProjectTextPackages: () => Stream.die("not used"),
+		extractProjectTextures: () => Stream.die("not used"),
+		discoverAssets: () => Effect.die("not used"),
+		discoverTables: () => Effect.die("not used"),
+		readAsset: () => Effect.die("not used"),
+		readTable: () => Effect.die("not used"),
+		scanProject,
+		source: Effect.sync(() => "configured" as const)
+	});
+}
 
 function legacyProjectIndex(mapSize = 256): SavedAssetScan {
 	return {
@@ -225,56 +254,7 @@ it.effect(
 						items: []
 					})
 			});
-			const reader = makeAssetReaderTestLayer({
-				configuration: Effect.sync(() => ({
-					executable: "uasset",
-					timeoutMs: 30_000,
-					catalogTimeoutMs: 50 * 60_000
-				})),
-				catalogProgress: Effect.sync(() => ({
-					phase: "idle",
-					cacheHits: 0,
-					processedAssets: 0,
-					tablesFound: 0,
-					totalAssets: 0
-				})),
-				scanProgress: Effect.sync(() => ({
-					phase: "idle",
-					cacheHits: 0,
-					emittedAssets: 0,
-					processedAssets: 0,
-					totalAssets: 0
-				})),
-				savedWorldProgress: Effect.sync(() => ({
-					phase: "idle",
-					actorsFound: 0,
-					processedPackages: 0,
-					totalPackages: 0
-				})),
-				readBlueprint: () =>
-					Effect.die(new Error("Unexpected readBlueprint in this reader fixture")),
-				readLevelSequence: () =>
-					Effect.die(new Error("Unexpected readLevelSequence in this reader fixture")),
-				readSavedWorld: () =>
-					Effect.die(new Error("Unexpected readSavedWorld in this reader fixture")),
-				scanProject: () =>
-					Effect.die(new Error("Unexpected scanProject in this reader fixture")),
-				extractProjectText: () =>
-					Stream.die(new Error("Unexpected extractProjectText in this reader fixture")),
-				extractProjectTextPackages: () =>
-					Stream.die(
-						new Error("Unexpected extractProjectTextPackages in this reader fixture")
-					),
-				extractProjectTextures: () =>
-					Stream.die(
-						new Error("Unexpected extractProjectTextures in this reader fixture")
-					),
-				discoverAssets: () => Effect.die("unused"),
-				discoverTables: () => Effect.die("unused"),
-				readAsset: () => Effect.die("unused"),
-				readTable: () => Effect.die("unused"),
-				source: Effect.succeed("configured")
-			});
+			const reader = projectReader();
 			const picker = Layer.succeed(ElectronDialog, {
 				chooseDirectory: () =>
 					Effect.succeed({ status: "selected" as const, path: picked }),
@@ -369,51 +349,7 @@ it.effect("restores recent selection only when no explicit project is configured
 		sourceCheckout: { status: "not_configured" },
 		textureAuditRules: { status: "not_configured" }
 	});
-	const unusedReader = makeAssetReaderTestLayer({
-		configuration: Effect.sync(() => ({
-			executable: "uasset",
-			timeoutMs: 30_000,
-			catalogTimeoutMs: 50 * 60_000
-		})),
-		catalogProgress: Effect.sync(() => ({
-			phase: "idle",
-			cacheHits: 0,
-			processedAssets: 0,
-			tablesFound: 0,
-			totalAssets: 0
-		})),
-		scanProgress: Effect.sync(() => ({
-			phase: "idle",
-			cacheHits: 0,
-			emittedAssets: 0,
-			processedAssets: 0,
-			totalAssets: 0
-		})),
-		savedWorldProgress: Effect.sync(() => ({
-			phase: "idle",
-			actorsFound: 0,
-			processedPackages: 0,
-			totalPackages: 0
-		})),
-		readBlueprint: () =>
-			Effect.die(new Error("Unexpected readBlueprint in this reader fixture")),
-		readLevelSequence: () =>
-			Effect.die(new Error("Unexpected readLevelSequence in this reader fixture")),
-		readSavedWorld: () =>
-			Effect.die(new Error("Unexpected readSavedWorld in this reader fixture")),
-		scanProject: () => Effect.die(new Error("Unexpected scanProject in this reader fixture")),
-		extractProjectText: () =>
-			Stream.die(new Error("Unexpected extractProjectText in this reader fixture")),
-		extractProjectTextPackages: () =>
-			Stream.die(new Error("Unexpected extractProjectTextPackages in this reader fixture")),
-		extractProjectTextures: () =>
-			Stream.die(new Error("Unexpected extractProjectTextures in this reader fixture")),
-		discoverAssets: () => Effect.die("not used"),
-		discoverTables: () => Effect.die("not used"),
-		readAsset: () => Effect.die("not used"),
-		readTable: () => Effect.die("not used"),
-		source: Effect.sync(() => "configured" as const)
-	});
+	const unusedReader = projectReader();
 	const unusedIndex = makeProjectIndexTestLayer({
 		query: () => Effect.die("not used"),
 		rebuild: () => Stream.die("not used"),
@@ -521,76 +457,45 @@ it.effect("uses bounded Project Index pages without loading a legacy inventory",
 			}),
 			ProjectIndexRefreshEvent.cases.Completed.make({ summary })
 		]);
-		const assetReader = makeAssetReaderTestLayer({
-			configuration: Effect.sync(() => ({
-				executable: "uasset",
-				timeoutMs: 30_000,
-				catalogTimeoutMs: 50 * 60_000
-			})),
-			catalogProgress: Effect.sync(() => ({
-				phase: "idle",
-				cacheHits: 0,
-				processedAssets: 0,
-				tablesFound: 0,
-				totalAssets: 0
-			})),
-			scanProgress: Effect.sync(() => ({
-				phase: "idle",
-				cacheHits: 0,
-				emittedAssets: 0,
-				processedAssets: 0,
-				totalAssets: 0
-			})),
-			savedWorldProgress: Effect.sync(() => ({
-				phase: "idle",
-				actorsFound: 0,
-				processedPackages: 0,
-				totalPackages: 0
-			})),
-			readBlueprint: () =>
-				Effect.die(new Error("Unexpected readBlueprint in this reader fixture")),
-			readLevelSequence: () =>
-				Effect.die(new Error("Unexpected readLevelSequence in this reader fixture")),
-			readSavedWorld: () =>
-				Effect.die(new Error("Unexpected readSavedWorld in this reader fixture")),
-			extractProjectText: () =>
-				Stream.die(new Error("Unexpected extractProjectText in this reader fixture")),
-			extractProjectTextPackages: () =>
-				Stream.die(
-					new Error("Unexpected extractProjectTextPackages in this reader fixture")
-				),
-			extractProjectTextures: () =>
-				Stream.die(new Error("Unexpected extractProjectTextures in this reader fixture")),
-			discoverAssets: () => Effect.die("legacy inventory should not be loaded"),
-			discoverTables: () => Effect.die("legacy inventory should not be loaded"),
-			readAsset: () => Effect.die("legacy inventory should not be loaded"),
-			readTable: () => Effect.die("legacy inventory should not be loaded"),
-			scanProject: (options) => {
-				expect(options.inventory).toBeUndefined();
-				expect(options.paths).toEqual(
-					options.classes?.includes("/Script/Engine.DataTable")
-						? ["Content/Tables/DT_Test.uasset"]
-						: ["Content/Input/IA_Test.uasset"]
-				);
-				return Effect.succeed(legacyProjectIndex());
-			},
-			source: Effect.sync(() => "configured" as const)
+		const assetReader = projectReader((options) => {
+			expect(options.inventory).toBeUndefined();
+			expect(options.paths).toEqual(
+				options.classes?.includes("/Script/Engine.DataTable")
+					? ["Content/Tables/DT_Test.uasset"]
+					: ["Content/Input/IA_Test.uasset"]
+			);
+			return Effect.succeed(legacyProjectIndex());
 		});
 		const projectIndex = makeProjectIndexTestLayer({
 			rebuild: () => refresh,
 			refresh: () => refresh,
+			count: (request) => {
+				expect(request).toMatchObject({
+					projectId,
+					expectedGeneration: generation,
+					filters: [{ _tag: "ExactClasses" }, { _tag: "SerializedNames" }]
+				});
+				return Effect.succeed({ projectId, generation, count: 2 });
+			},
 			query: (request) => {
 				expect(request.limit).toBe(PROJECT_INDEX_MAX_PAGE_SIZE);
 				if (request._tag === "Maps") return Effect.succeed(page);
 				if (request._tag === "ClassNameSuffixes" && request.values.includes("Blueprint")) {
+					expect(request.fields).toEqual(["classes"]);
 					return Effect.succeed(blueprintPage);
 				}
 				if (
 					request._tag === "ExactClasses" &&
 					request.values.includes("/Script/Engine.DataTable")
 				) {
+					expect(request.fields).toEqual([]);
 					return Effect.succeed(tablePage);
 				}
+				expect(request).toMatchObject({
+					_tag: "Union",
+					filters: [{ _tag: "ClassPrefixes" }, { _tag: "ClassNameSuffixes" }],
+					fields: ["classes"]
+				});
 				return Effect.succeed(headerPage);
 			},
 			status: () => Effect.succeed({ status: "ready", summary })
@@ -605,6 +510,11 @@ it.effect("uses bounded Project Index pages without loading a legacy inventory",
 			expect(yield* service.savedProject).toEqual({
 				maps: [{ label: "Playground", mapPath: "Content/Maps/L_Playground.umap" }],
 				projectRoot
+			});
+			expect(yield* service.candidateSummary("game_text")).toEqual({
+				projectRoot,
+				generation,
+				count: 2
 			});
 			const index = yield* service.candidates("enhanced_input");
 			expect(index.summary.scannedAssets).toBe(2);
@@ -642,146 +552,130 @@ it.effect("uses bounded Project Index pages without loading a legacy inventory",
 	})
 );
 
-it.effect("recovers a candidate query when the committed generation changes", () =>
-	Effect.gen(function* () {
-		const projectId = ProjectIdentity.make(projectRoot);
-		const firstGeneration = ProjectIndexGeneration.make(1);
-		const latestGeneration = ProjectIndexGeneration.make(2);
-		const makeSummary = (generation: ProjectIndexGeneration) =>
-			ProjectIndexSummary.make({
-				changedPackages: 0,
-				completeness: "complete",
-				diagnostics: [],
-				generation,
-				mapCount: 1,
-				packageCount: 2,
-				projectId,
-				removedPackages: 0
-			});
-		const firstSummary = makeSummary(firstGeneration);
-		const latestSummary = makeSummary(latestGeneration);
-		const generations: number[] = [];
-		let statusCalls = 0;
-		const projectIndex = makeProjectIndexTestLayer({
-			rebuild: () => Stream.empty,
-			refresh: () => Stream.empty,
-			query: (request) => {
-				generations.push(request.expectedGeneration);
-				if (request._tag === "Maps") {
-					return Effect.succeed(
-						ProjectIndexPage.make({
-							generation: request.expectedGeneration,
-							items: [
-								ProjectIndexMap.make({
-									kind: "map",
-									mapPath: "Content/Maps/L_Playground.umap",
-									packageName: "/Game/Maps/L_Playground"
-								})
-							],
-							projectId
-						})
-					);
-				}
-				if (request.expectedGeneration === firstGeneration) {
-					return Effect.fail(
-						new ProjectIndexStaleGeneration({
-							actualGeneration: latestGeneration,
-							expectedGeneration: firstGeneration,
-							message:
-								"The Project Index generation changed since this query started.",
-							recovery: "Retry against the current generation.",
-							retrySafe: true,
-							nextStep: "reconcile"
-						})
-					);
-				}
+// A second writer commits while the reader still has a cursor or count for generation 1.
+function changingProjectIndex(reader = projectReader()) {
+	const projectId = ProjectIdentity.make(projectRoot);
+	const first = ProjectIndexGeneration.make(1);
+	const latest = ProjectIndexGeneration.make(2);
+	const stale = new ProjectIndexStaleGeneration({
+		actualGeneration: latest,
+		expectedGeneration: first,
+		message: "The Project Index generation changed since this query started.",
+		recovery: "Retry against the current generation.",
+		retrySafe: true,
+		nextStep: "reconcile"
+	});
+	const action = (name: string) => ({
+		classes: ["/Script/EnhancedInput.InputAction"],
+		kind: "header" as const,
+		packageName: `/Game/Input/${name}`,
+		packagePath: `Content/Input/${name}.uasset`,
+		serializedNames: []
+	});
+	let committed = first;
+	const generations: number[] = [];
+	const projectIndex = makeProjectIndexTestLayer({
+		rebuild: () => Stream.empty,
+		refresh: () => Stream.empty,
+		status: () =>
+			Effect.succeed({
+				status: "ready",
+				summary: ProjectIndexSummary.make({
+					changedPackages: 0,
+					completeness: "complete",
+					diagnostics: [],
+					generation: committed,
+					mapCount: 0,
+					packageCount: 2,
+					projectId,
+					removedPackages: 0
+				})
+			}),
+		count: ({ expectedGeneration }) => {
+			generations.push(expectedGeneration);
+			committed = latest;
+			return expectedGeneration === first
+				? Effect.fail(stale)
+				: Effect.succeed({ projectId, generation: latest, count: 1 });
+		},
+		query: (request) => {
+			const generation = request.expectedGeneration;
+			if (request._tag === "Maps") {
+				return Effect.succeed(ProjectIndexPage.make({ generation, projectId, items: [] }));
+			}
+			generations.push(generation);
+			expect(request._tag).toBe("Union");
+			if (generation === latest) {
+				expect(request.cursor).toBeUndefined();
+				return Effect.succeed(
+					ProjectIndexPage.make({ generation, projectId, items: [action("IA_Current")] })
+				);
+			}
+			if (request.cursor === undefined) {
+				committed = latest;
 				return Effect.succeed(
 					ProjectIndexPage.make({
-						generation: latestGeneration,
-						items: [
-							{
-								classes: ["/Script/Engine.DataTable"],
-								kind: "header",
-								packageName: "/Game/Tables/DT_Test",
-								packagePath: "Content/Tables/DT_Test.uasset",
-								serializedNames: []
-							}
-						],
-						projectId
+						generation,
+						projectId,
+						items: [action("IA_Obsolete")],
+						nextCursor: ProjectIndexCursor.make("first-generation-only")
 					})
 				);
-			},
-			status: () =>
-				Effect.sync(() => ({
-					status: "ready" as const,
-					summary: statusCalls++ === 0 ? firstSummary : latestSummary
-				}))
-		});
-		const assetReader = makeAssetReaderTestLayer({
-			configuration: Effect.sync(() => ({
-				executable: "uasset",
-				timeoutMs: 30_000,
-				catalogTimeoutMs: 50 * 60_000
-			})),
-			catalogProgress: Effect.sync(() => ({
-				phase: "idle",
-				cacheHits: 0,
-				processedAssets: 0,
-				tablesFound: 0,
-				totalAssets: 0
-			})),
-			scanProgress: Effect.sync(() => ({
-				phase: "idle",
-				cacheHits: 0,
-				emittedAssets: 0,
-				processedAssets: 0,
-				totalAssets: 0
-			})),
-			savedWorldProgress: Effect.sync(() => ({
-				phase: "idle",
-				actorsFound: 0,
-				processedPackages: 0,
-				totalPackages: 0
-			})),
-			readBlueprint: () =>
-				Effect.die(new Error("Unexpected readBlueprint in this reader fixture")),
-			readLevelSequence: () =>
-				Effect.die(new Error("Unexpected readLevelSequence in this reader fixture")),
-			readSavedWorld: () =>
-				Effect.die(new Error("Unexpected readSavedWorld in this reader fixture")),
-			extractProjectText: () =>
-				Stream.die(new Error("Unexpected extractProjectText in this reader fixture")),
-			extractProjectTextPackages: () =>
-				Stream.die(
-					new Error("Unexpected extractProjectTextPackages in this reader fixture")
-				),
-			extractProjectTextures: () =>
-				Stream.die(new Error("Unexpected extractProjectTextures in this reader fixture")),
-			discoverAssets: () => Effect.die("not used"),
-			discoverTables: () => Effect.die("not used"),
-			readAsset: () => Effect.die("not used"),
-			readTable: () => Effect.die("not used"),
-			scanProject: () => Effect.die("not used"),
-			source: Effect.sync(() => "configured" as const)
-		});
+			}
+			expect(request.cursor).toBe("first-generation-only");
+			return Effect.fail(stale);
+		}
+	});
+	return {
+		generations,
+		layer: Layer.provide(
+			WorkbenchProjectLive,
+			Layer.mergeAll(configuredProject, dialog, history, reader, projectIndex)
+		)
+	};
+}
 
-		yield* Effect.gen(function* () {
-			const service = yield* WorkbenchProject;
-			expect((yield* service.current).status).toBe("ready");
-			const candidates = yield* service.candidates("saved_tables");
-			expect(candidates.assets).toHaveLength(1);
-			expect(candidates.generation).toBe(latestGeneration);
-			expect(generations).toEqual([1, 1, 2, 2]);
-		}).pipe(
-			Effect.provide(
-				Layer.provideMerge(
-					WorkbenchProjectLive,
-					Layer.mergeAll(configuredProject, dialog, history, assetReader, projectIndex)
-				)
-			)
-		);
-	})
-);
+it.effect("discards partial results and restarts at page one after a generation change", () => {
+	const { layer, generations } = changingProjectIndex();
+	return Effect.gen(function* () {
+		const project = yield* WorkbenchProject;
+		const candidates = yield* project.candidates("enhanced_input");
+		expect(candidates.assets).toMatchObject([
+			{ depth: "header", header: { path: "Content/Input/IA_Current.uasset" } }
+		]);
+		expect(candidates.generation).toBe(2);
+		expect(generations).toEqual([1, 1, 2]);
+	}).pipe(Effect.provide(layer));
+});
+
+it.effect("Input Atlas decodes only the replacement generation after a stale cursor", () => {
+	const scans: (readonly string[])[] = [];
+	const reader = projectReader(({ paths }) => {
+		scans.push(paths ?? []);
+		return Effect.succeed(legacyProjectIndex());
+	});
+	const { layer, generations } = changingProjectIndex(reader);
+	return Effect.gen(function* () {
+		const project = yield* WorkbenchProject;
+		expect((yield* project.inputAtlas).status).toBe("completed");
+		expect(scans).toEqual([["Content/Input/IA_Current.uasset"]]);
+		expect(generations).toEqual([1, 1, 2]);
+	}).pipe(Effect.provide(layer));
+});
+
+it.effect("returns the generation that supplied a retried count without reading headers", () => {
+	const { layer, generations } = changingProjectIndex();
+	return Effect.gen(function* () {
+		const project = yield* WorkbenchProject;
+		expect(yield* project.candidateSummary("game_text")).toEqual({
+			projectRoot,
+			generation: 2,
+			count: 1
+		});
+		expect(generations).toEqual([1, 2]);
+		expect(yield* project.current).toMatchObject({ project: { generation: 2, projectRoot } });
+	}).pipe(Effect.provide(layer));
+});
 
 it.effect("a refresh during a warm open's background refresh waits for it instead of failing", () =>
 	Effect.gen(function* () {
@@ -838,28 +732,7 @@ it.effect("a refresh during a warm open's background refresh waits for it instea
 				),
 			status: () => Effect.succeed({ status: "ready" as const, summary: summary(1) })
 		});
-		const assetReader = makeAssetReaderTestLayer({
-			configuration: Effect.sync(() => ({
-				executable: "uasset",
-				timeoutMs: 30_000,
-				catalogTimeoutMs: 50 * 60_000
-			})),
-			catalogProgress: Effect.suspend(() => Effect.die("not used")),
-			scanProgress: Effect.suspend(() => Effect.die("not used")),
-			savedWorldProgress: Effect.suspend(() => Effect.die("not used")),
-			readBlueprint: () => Effect.die("not used"),
-			readLevelSequence: () => Effect.die("not used"),
-			readSavedWorld: () => Effect.die("not used"),
-			extractProjectText: () => Stream.die("not used"),
-			extractProjectTextPackages: () => Stream.die("not used"),
-			extractProjectTextures: () => Stream.die("not used"),
-			discoverAssets: () => Effect.die("not used"),
-			discoverTables: () => Effect.die("not used"),
-			readAsset: () => Effect.die("not used"),
-			readTable: () => Effect.die("not used"),
-			scanProject: () => Effect.die("not used"),
-			source: Effect.sync(() => "configured" as const)
-		});
+		const assetReader = projectReader();
 
 		yield* Effect.gen(function* () {
 			const service = yield* WorkbenchProject;
@@ -949,28 +822,7 @@ for (const failingCurrent of [false, true]) {
 						chooseSaveFile: () => Effect.die("unused")
 					})
 				);
-				const assetReader = makeAssetReaderTestLayer({
-					configuration: Effect.sync(() => ({
-						executable: "uasset",
-						timeoutMs: 30_000,
-						catalogTimeoutMs: 50 * 60_000
-					})),
-					catalogProgress: Effect.suspend(() => Effect.die("not used")),
-					scanProgress: Effect.suspend(() => Effect.die("not used")),
-					savedWorldProgress: Effect.suspend(() => Effect.die("not used")),
-					readBlueprint: () => Effect.die("not used"),
-					readLevelSequence: () => Effect.die("not used"),
-					readSavedWorld: () => Effect.die("not used"),
-					extractProjectText: () => Stream.die("not used"),
-					extractProjectTextPackages: () => Stream.die("not used"),
-					extractProjectTextures: () => Stream.die("not used"),
-					discoverAssets: () => Effect.die("not used"),
-					discoverTables: () => Effect.die("not used"),
-					readAsset: () => Effect.die("not used"),
-					readTable: () => Effect.die("not used"),
-					scanProject: () => Effect.die("not used"),
-					source: Effect.sync(() => "configured" as const)
-				});
+				const assetReader = projectReader();
 				yield* Effect.gen(function* () {
 					const service = yield* WorkbenchProject;
 					const old = yield* (

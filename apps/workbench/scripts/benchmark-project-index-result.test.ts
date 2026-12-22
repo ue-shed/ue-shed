@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	nativeRefreshTiming,
 	summarizeDurations,
 	validateProjectIndexBenchmarkEvidence
 } from "./benchmark-project-index-result.js";
@@ -83,6 +84,26 @@ function evidence() {
 }
 
 describe("project-index benchmark evidence", () => {
+	const metrics =
+		"changed=12 staged_rows=12 committed_rows=12 removed_rows=0 duration_ms=135 " +
+		"enumerating_ms=3 comparing_ms=2 reading_headers_ms=100 committing_ms=30 evidence_write_ms=35";
+
+	it("excludes only staging from header time, leaving publication in the commit phase", () => {
+		expect(nativeRefreshTiming(metrics + " staging_ms=10")).toMatchObject({
+			headerProcessingExcludingEvidenceWritesMs: 90,
+			evidenceWriteMs: 35,
+			committingMs: 30
+		});
+		expect(
+			nativeRefreshTiming(metrics + " staging_ms=0")
+				?.headerProcessingExcludingEvidenceWritesMs
+		).toBe(100);
+	});
+
+	it("retains the previous estimate for baseline workers without staging timings", () => {
+		expect(nativeRefreshTiming(metrics)?.headerProcessingExcludingEvidenceWritesMs).toBe(65);
+	});
+
 	it("accepts coherent aggregate evidence", () => {
 		expect(validateProjectIndexBenchmarkEvidence(evidence())).toEqual(evidence());
 	});

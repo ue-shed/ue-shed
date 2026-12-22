@@ -18,9 +18,9 @@ use super::catalog::{
 };
 use super::checkpoint;
 use super::project_index::{
-    BundleListing, CatalogSnapshot, CoordinatorError, ProjectScanner, RefreshEvent, RefreshReach,
-    query, rebuild, rebuild_listing_changes, refresh, refresh_changed_paths,
-    refresh_listing_changes,
+    BundleListing, CatalogSnapshot, CoordinatorError, HeaderObservation, ProjectScanner,
+    RefreshEvent, RefreshReach, SignatureCheck, query, rebuild, rebuild_listing_changes, refresh,
+    refresh_changed_paths, refresh_listing_changes,
 };
 
 pub(crate) const FIXTURE_PROJECT_ROOT: &str = "C:/Fixture";
@@ -62,12 +62,12 @@ impl ProjectScanner for FakeScanner {
         Ok(self.entries.iter().collect())
     }
 
-    fn read_header_evidence(
+    fn read_header_observation(
         &self,
         _project_root: &str,
         signature: &PackageSignature,
         cancellation: &CancellationToken,
-    ) -> Result<HeaderEvidence, CoordinatorError> {
+    ) -> Result<HeaderObservation, CoordinatorError> {
         checkpoint(cancellation, "inspection")?;
         self.header_reads.set(self.header_reads.get() + 1);
         if self.fail_after_header.contains(&signature.relative_path) {
@@ -75,12 +75,23 @@ impl ProjectScanner for FakeScanner {
                 message: "injected header failure".to_owned(),
             });
         }
-        self.headers
+        let evidence = self
+            .headers
             .get(&signature.relative_path)
             .cloned()
             .ok_or_else(|| CoordinatorError::Unavailable {
                 message: format!("missing header fixture for {}", signature.relative_path),
-            })
+            })?;
+        let actual = self.reread_signature(&signature.relative_path, signature.kind);
+        let check = match actual {
+            Some(next) if next == *signature => SignatureCheck::Unchanged,
+            Some(next) => SignatureCheck::Changed(next),
+            None => SignatureCheck::Missing,
+        };
+        Ok(HeaderObservation {
+            evidence,
+            signature: Ok(check),
+        })
     }
 
     fn is_ignored_file(&self, _project_root: &str, relative_path: &str) -> bool {
@@ -106,15 +117,10 @@ impl ProjectScanner for FakeScanner {
         entries.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
         Ok(BundleListing::Entries(entries))
     }
+}
 
-    fn reread_signature(
-        &self,
-        _project_root: &str,
-        relative_path: &str,
-        kind: EntryKind,
-        cancellation: &CancellationToken,
-    ) -> Result<Option<PackageSignature>, CoordinatorError> {
-        checkpoint(cancellation, "read")?;
+impl FakeScanner {
+    fn reread_signature(&self, relative_path: &str, kind: EntryKind) -> Option<PackageSignature> {
         if self.unstable.contains(relative_path) {
             let mut next = self
                 .reread
@@ -131,17 +137,14 @@ impl ProjectScanner for FakeScanner {
             next.modified_nanos = next
                 .modified_nanos
                 .saturating_add(self.header_reads.get().max(1));
-            return Ok(Some(next));
+            return Some(next);
         }
-        Ok(self
-            .reread
+        self.reread
             .get(relative_path)
             .cloned()
-            .or_else(|| self.find_entry(relative_path)))
+            .or_else(|| self.find_entry(relative_path))
     }
-}
 
-impl FakeScanner {
     fn find_entry(&self, relative_path: &str) -> Option<PackageSignature> {
         self.entries
             .iter()
@@ -634,6 +637,62 @@ pub(crate) fn stale_generation_queries_fail_explicitly_and_ordering_is_stable<
         stale,
         CoordinatorError::Catalog(CatalogError::StaleGeneration { .. })
     ));
+}
+
+pub(crate) fn signature_revalidation_retries_then_commits<C: CatalogSnapshot>(
+    make: impl Fn() -> C,
+) {
+    let mut catalog = make();
+    let a = "Content/A.uasset";
+    let b = "Content/B.uasset";
+    let updated = package(a, 12, 2);
+    let scanner = FakeScanner {
+        entries: vec![package(a, 10, 1), package(b, 20, 1)],
+        headers: BTreeMap::from([
+            (
+                a.to_owned(),
+                header("/Game/A", &["/Script/Test.Shared"], &["Common"]),
+            ),
+            (
+                b.to_owned(),
+                header("/Game/B", &["/Script/Test.Shared"], &["Common"]),
+            ),
+        ]),
+        reread: BTreeMap::from([(a.to_owned(), updated.clone())]),
+        ..FakeScanner::default()
+    };
+    let events = refresh(
+        &mut catalog,
+        &scanner,
+        FIXTURE_PROJECT_ROOT,
+        &CancellationToken::new(),
+        |_| {},
+    )
+    .expect("second observation is stable");
+    assert_eq!(scanner.header_reads.get(), 3);
+    assert_eq!(catalog.committed_entries().unwrap()[0].signature, updated);
+    // The discarded first observation introduced strings used by the next package.
+    let items = collect_pages(
+        &catalog,
+        completed_summary(&events).generation,
+        QueryKind::SerializedNames {
+            values: vec!["Common".to_owned()],
+        },
+        1,
+    );
+    assert_eq!(items.iter().map(item_path).collect::<Vec<_>>(), [a, b]);
+    for item in items {
+        let QueryItem::Header {
+            classes,
+            serialized_names,
+            ..
+        } = item
+        else {
+            panic!("expected header");
+        };
+        assert_eq!(classes, ["/Script/Test.Shared"]);
+        assert_eq!(serialized_names, ["Common"]);
+    }
 }
 
 pub(crate) fn signature_revalidation_rejects_unstable_packages<C: CatalogSnapshot>(
@@ -2129,6 +2188,11 @@ macro_rules! catalog_conformance_tests {
             #[test]
             fn stale_generation_queries_fail_explicitly_and_ordering_is_stable() {
                 conformance::stale_generation_queries_fail_explicitly_and_ordering_is_stable($make);
+            }
+
+            #[test]
+            fn signature_revalidation_retries_then_commits() {
+                conformance::signature_revalidation_retries_then_commits($make);
             }
 
             #[test]

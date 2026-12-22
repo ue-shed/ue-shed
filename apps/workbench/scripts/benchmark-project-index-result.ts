@@ -64,6 +64,57 @@ export const BenchmarkNativeRefreshTiming = Schema.Struct({
 	stagedEvidenceRows: NonNegativeInt
 });
 
+export interface BenchmarkNativeRefreshTiming extends Schema.Schema.Type<
+	typeof BenchmarkNativeRefreshTiming
+> {}
+
+export function nativeRefreshTiming(message: string): BenchmarkNativeRefreshTiming | undefined {
+	const read = (key: string): number | undefined => {
+		const match = new RegExp(`${key}=(\\d+)`).exec(message);
+		if (match === null) return undefined;
+		const value = Number(match[1]);
+		return Number.isSafeInteger(value) ? value : undefined;
+	};
+	const committingMs = read("committing_ms");
+	const comparingMs = read("comparing_ms");
+	const committedEvidenceRows = read("committed_rows");
+	const durationMs = read("duration_ms");
+	const enumeratingMs = read("enumerating_ms");
+	const evidenceWriteMs = read("evidence_write_ms");
+	const headerReads = read("changed");
+	const removedEvidenceRows = read("removed_rows");
+	const readingHeadersMs = read("reading_headers_ms");
+	const stagedEvidenceRows = read("staged_rows");
+	if (
+		committingMs === undefined ||
+		comparingMs === undefined ||
+		committedEvidenceRows === undefined ||
+		durationMs === undefined ||
+		enumeratingMs === undefined ||
+		evidenceWriteMs === undefined ||
+		headerReads === undefined ||
+		removedEvidenceRows === undefined ||
+		readingHeadersMs === undefined ||
+		stagedEvidenceRows === undefined
+	)
+		return undefined;
+	// Older workers only emitted the combined cost of staging and publishing the snapshot.
+	const stagingMs = read("staging_ms") ?? evidenceWriteMs;
+	return {
+		committingMs,
+		comparingMs,
+		committedEvidenceRows,
+		durationMs,
+		enumeratingMs,
+		evidenceWriteMs,
+		headerReads,
+		headerProcessingExcludingEvidenceWritesMs: Math.max(0, readingHeadersMs - stagingMs),
+		removedEvidenceRows,
+		readingHeadersMs,
+		stagedEvidenceRows
+	};
+}
+
 export const BenchmarkPhaseTiming = Schema.Struct({
 	foldingMs: NonNegativeNumber,
 	inputDecodeMs: Schema.optionalKey(NonNegativeNumber),

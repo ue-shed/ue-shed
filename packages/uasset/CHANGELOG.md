@@ -1,5 +1,49 @@
 # @ue-shed/uasset
 
+## 0.37.0
+
+### Minor Changes
+
+- ae040ef: `uasset body-setups <package>` summarizes the collision each saved body setup holds: its simple
+  shapes, trace flag, double-sided geometry and the default body's collision profile, collision and
+  object type. Pass `--default-shape-complexity` to resolve "Project Default" to the project's setting.
+- 0f044a3: The reader answers protocol v1.28 `extract_assets`, and texture extraction now streams its results.
+  Both read a package's header and then only up to the end of the exports they decode, skipping bulk
+  data saved after them, such as texture pixels, so a project-wide texture pass reads kilobytes per
+  texture instead of the whole file.
+  `extract_assets` decodes only the properties a request's `properties` names. An extraction of a
+  whole project filtered by exact class paths reads only the packages a Project Index already in the
+  cache (`UE_SHED_PROJECT_INDEX_CACHE_ROOT`, or the default `uasset index` uses) says hold those
+  classes, after refreshing it, instead of every package's header; with no index it scans as before
+  and never creates one. Selected-export reads also run up to 24 workers, since they wait on files
+  more than they decode.
+- c6148aa: `uasset mesh-components <package>` reports each saved static mesh component's instance count, custom
+  data and cluster tree size, and its painted vertex colours per LOD. It flags colours that don't match
+  the mesh's vertex count (pass the counts with `--mesh-vertices`), colours for a LOD the mesh lacks,
+  and painted vertex caches the editor would discard. `uasset query` now shows these saved records as
+  `$native.*` fields instead of leaving them undecoded.
+- dee2eb6: `uasset morph-targets <package>` lists each saved morph target's LODs and the deltas Unreal's morph
+  delta codec would clamp or drop, at the skeletal mesh LOD's position error tolerance (or
+  `--position-tolerance` when the mesh is in another package). Clamped deltas render with a smaller
+  offset than was authored.
+- 92d6f11: `uasset curves <package>` evaluates every saved rich curve (float, vector and colour curves and
+  other `FRichCurve` properties) the way the editor's `FRichCurve::Eval` does, at times passed with
+  `--at` or at each curve's key times.
+
+### Patch Changes
+
+- f8750e7: Project Index header queries now skip blank serialized names that could cause a reader to reject
+  an entire page. Plain and dictionary responses keep up to 64 names per package, giving requested
+  names priority. Existing indexes work without a rebuild.
+- 194cb5c: Project Index scans avoid copying stable package paths and reuse encoded header records during
+  catalog staging. A failed metadata check now reports the read error separately from a missing
+  package. Refresh diagnostics report staging time separately from the total cost of catalog writes.
+- 8ecacae: The first refresh after importing a Project Index snapshot checks the destination workspace
+  before trusting watcher hints. This catches unreported edits, additions and deletions while
+  reusing matching Content headers. Plugin dependencies are checked under the local mount points.
+- a52892d: Large Project Index builds on Windows overlap slow file opens while keeping the same number of
+  header parsers. Fast scans continue to read packages directly.
+
 ## 0.36.0
 
 ### Minor Changes

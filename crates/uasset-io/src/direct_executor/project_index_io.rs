@@ -331,6 +331,7 @@ pub(crate) struct CatalogWriteEvidence {
     pub(crate) staged_evidence_rows: u64,
     pub(crate) committed_evidence_rows: u64,
     pub(crate) removed_evidence_rows: u64,
+    pub(crate) staging_ms: u64,
     pub(crate) evidence_write_ms: u64,
     /// Bytes of the snapshot file the commit wrote.
     pub(crate) written_bytes: u64,
@@ -676,7 +677,9 @@ pub(crate) fn refresh(
             staged_evidence_rows: writes.staged_evidence_rows,
             committed_evidence_rows: writes.committed_evidence_rows,
             removed_evidence_rows: writes.removed_evidence_rows,
-            evidence_write_ms: writes.evidence_write_duration.as_millis() as u64,
+            staging_ms: writes.staging_duration.as_millis() as u64,
+            evidence_write_ms: (writes.staging_duration + writes.snapshot_write_duration)
+                .as_millis() as u64,
             written_bytes: writes.written_bytes,
             delta: writes.delta,
         },

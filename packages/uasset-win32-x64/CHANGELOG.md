@@ -1,5 +1,21 @@
 # @ue-shed/uasset-win32-x64
 
+## 0.37.0
+
+### Patch Changes
+
+- f8750e7: Project Index header queries now skip blank serialized names that could cause a reader to reject
+  an entire page. Plain and dictionary responses keep up to 64 names per package, giving requested
+  names priority. Existing indexes work without a rebuild.
+- 194cb5c: Project Index scans avoid copying stable package paths and reuse encoded header records during
+  catalog staging. A failed metadata check now reports the read error separately from a missing
+  package. Refresh diagnostics report staging time separately from the total cost of catalog writes.
+- 8ecacae: The first refresh after importing a Project Index snapshot checks the destination workspace
+  before trusting watcher hints. This catches unreported edits, additions and deletions while
+  reusing matching Content headers. Plugin dependencies are checked under the local mount points.
+- a52892d: Large Project Index builds on Windows overlap slow file opens while keeping the same number of
+  header parsers. Fast scans continue to read packages directly.
+
 ## 0.36.0
 
 ### Minor Changes

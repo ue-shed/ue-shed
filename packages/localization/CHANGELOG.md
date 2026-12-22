@@ -1,5 +1,17 @@
 # @ue-shed/localization
 
+## 0.37.0
+
+### Patch Changes
+
+- 7841831: Review batched translation edits in one pass over the manifest and each affected culture's PO
+  and archive. This speeds up change-set review and the checks performed before writing translations.
+- Updated dependencies [0f044a3]
+    - @ue-shed/protocol@0.37.0
+    - @ue-shed/config-explorer@0.37.0
+    - @ue-shed/engine@0.37.0
+    - @ue-shed/unreal-connection@0.37.0
+
 ## 0.36.0
 
 ### Patch Changes

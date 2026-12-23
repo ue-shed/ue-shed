@@ -1,0 +1,127 @@
+/// The folders below one folder, with their paths.
+namespace ntfs
+
+pub struct Tree {
+    /// The place in `folders` of each entry that is a folder, and 1 more. 0 for all others.
+    priv places: Vec<u32>
+    priv folders: Vec<Folder>
+    /// Paths below the root, with forward slashes. The first is the root and empty. A folder comes after the one it is in.
+    pub paths: Vec<str>
+    /// For each path the one that it is in.
+    pub outer: Vec<u32>
+}
+
+/// The last part of a path.
+pub fn Tree.name_of(tree: Tree, path: u64) -> [u8] from { tree } {
+    let outer = tree.paths[tree.outer[path]].len()
+    let whole: [u8] = tree.paths[path]
+    whole[if outer == 0 { 0 } else { outer + 1 }..]
+}
+
+@derive(Copy)
+priv struct Folder {
+    name: Name
+    table: u32
+    /// Its place in `paths`, or one of these two.
+    path: u32
+}
+
+priv const UNKNOWN: u32 = 0xFFFF_FFFF
+priv const OUTSIDE: u32 = 0xFFFF_FFFE
+
+/// A file below the root.
+@derive(Copy)
+pub struct Found {
+    /// The place of its folder in [[Tree]]`.paths`.
+    pub folder: u32
+    /// Which [[Table]] has the name.
+    pub table: u32
+    pub name: Name
+}
+
+/// The folders below entry `root` of a file table with `entries` entries.
+pub fn Tree.below(tables: [Table], root: u64, entries: u64) -> Tree {
+    let tree = Tree { places: Vec.filled(entries, 0), folders: [], paths: [""], outer: [0] }
+    for table in 0..tables.len {
+        for name in tables[table].folders { tree.add(name, table) }
+    }
+    for table in 0..tables.len {
+        for name in tables[table].loose { tree.name_folder(name, table) }
+    }
+    if tree.is_folder(root) { tree.folders[tree.places[root] - 1].path = 0 }
+    let way: Vec<u32> = []
+    for i in 0..tree.folders.len() { tree.resolve(i.to_u32(), tables, mut way) }
+    tree
+}
+
+priv fn Tree.add(mut tree: Tree, name: Name, table: u64) {
+    if name.entry >= tree.places.len() || tree.is_folder(name.entry) { return }
+    tree.folders.push(Folder { name, table: table.to_u32(), path: UNKNOWN })
+    tree.places[name.entry] = tree.folders.len().to_u32()
+}
+
+/// Names a folder whose first entry had no room for it.
+priv fn Tree.name_folder(mut tree: Tree, name: Name, table: u64) {
+    if !tree.is_folder(name.entry) { return }
+    let at = tree.places[name.entry] - 1
+    let before = tree.folders[at].name
+    if before.folder == NOWHERE { tree.folders[at] = Folder { name: Name { turn: before.turn, ..name }, table: table.to_u32(), path: UNKNOWN } }
+}
+
+priv fn Tree.is_folder(tree: Tree, entry: u64) -> bool { entry < tree.places.len() && tree.places[entry] != 0 }
+
+/// Finds the paths of a folder and of all that it is in. `way` is storage.
+priv fn Tree.resolve(mut tree: Tree, folder: u32, tables: [Table], mut way: Vec<u32>) {
+    way.clear()
+    let at = folder
+    let path = tree.folders[at].path
+    while path == UNKNOWN {
+        // Until it is known, so that folders in a ring end here.
+        tree.folders[at].path = OUTSIDE
+        way.push(at)
+        let name = tree.folders[at].name
+        let .Some(next) = tree.folder_of(name) else {
+            path = OUTSIDE
+            break
+        }
+        at = next
+        path = tree.folders[at].path
+    }
+    if path == OUTSIDE { return }
+    while way.try_pop() is .Some(inner) {
+        let f = tree.folders[inner]
+        let text = std.bytes.Bytes.new()
+        text.push_str(tree.paths[path])
+        if path != 0 { text.push_byte(47) }
+        text.push_bytes(tables[f.table].name(f.name))
+        tree.paths.push((move text).into_str_lossy())
+        tree.outer.push(path)
+        path = (tree.paths.len() - 1).to_u32()
+        tree.folders[inner].path = path
+    }
+}
+
+/// The folder that a name is in, unless that was deleted and its entry given to another.
+priv fn Tree.folder_of(tree: Tree, name: Name) -> Option<u32> {
+    if !tree.is_folder(name.folder) { return .None }
+    let at = tree.places[name.folder] - 1
+    if tree.folders[at].name.turn != name.folder_turn { return .None }
+    .Some(at)
+}
+
+/// The files of a table that are below the root. `is_wanted` gets the names that the table couldn't judge.
+pub fn Tree.files(tree: Tree, tables: [Table], table: u64, is_wanted: |[u8]| -> bool) -> Vec<Found> {
+    let found: Vec<Found> = []
+    let t: view Table = tables[table]
+    for name in t.files { tree.push(name, table, mut found) }
+    for name in t.loose {
+        if is_wanted(t.name(name)) && !tree.is_folder(name.entry) { tree.push(name, table, mut found) }
+    }
+    found
+}
+
+priv fn Tree.push(tree: Tree, name: Name, table: u64, mut found: Vec<Found>) {
+    let .Some(at) = tree.folder_of(name) else { return }
+    let path = tree.folders[at].path
+    if path != OUTSIDE { found.push(Found { folder: path, table: table.to_u32(), name }) }
+}

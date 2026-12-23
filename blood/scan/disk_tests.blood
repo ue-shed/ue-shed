@@ -1,0 +1,57 @@
+/// Tests of the `disk` package, which itself may not make files.
+namespace scan
+
+/// A file of 3 steps and 5 bytes, in which every byte tells its place.
+priv fn made(t: std.r#test.TempDir) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = []
+    for i in 0..disk.STEP * 3 + 5 { bytes.push((i % 251).to_u8()) }
+    let path = t.join("volume")?
+    std.sys.Fs.write(path, bytes)?
+    path
+}
+
+priv fn is_from(bytes: [u8], at: u64) -> bool {
+    for i in 0..bytes.len { if bytes[i].to_u64() != (at + i) % 251 { return false } }
+    true
+}
+
+test "lanes read side by side, and any bytes can be fetched" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, disk.Kernel } {
+        let t = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d = disk.Disk.open(made(t)?)?
+        defer disk.Disk.close(move d)
+        let one = disk.Lane.open(disk.STEP * 2)?
+        defer disk.Lane.close(move one, d)
+        let two = disk.Lane.open(1)?
+        defer disk.Lane.close(move two, d)
+        assert two.most() == disk.STEP
+        assert one.begin(d, disk.STEP, disk.STEP * 2)
+        assert two.begin(d, 0, disk.STEP)
+        assert two.wait(d) && one.wait(d)
+        assert one.bytes().len == disk.STEP * 2 && is_from(one.bytes(), disk.STEP)
+        assert two.bytes().len == disk.STEP && is_from(two.bytes(), 0)
+        assert !two.wait(d)
+        for (at, len) in [(0u64, 1u64), (5, 4000), (4095, 2), (100, 12000), (disk.STEP * 3, 5), (77, 0)] {
+            let into: Vec<u8> = Vec.filled(len, 0)
+            assert two.fetch(d, at, mut into[0..len])
+            assert is_from(into.view_of(), at)
+        }
+        let past: Vec<u8> = Vec.filled(6, 0)
+        assert !two.fetch(d, disk.STEP * 3, mut past[0..6])
+        // Closed while it still runs.
+        assert one.begin(d, 0, disk.STEP)
+    }
+}
+
+test "what cannot be opened says why" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, disk.Kernel } {
+        match (try disk.Disk.open("Z:\\no such folder\\volume")) {
+            .Ok(d) => {
+                disk.Disk.close(move d)
+                assert false
+            },
+            .Err(refused) => { assert refused.code == 2 || refused.code == 3 },
+        }
+    }
+}

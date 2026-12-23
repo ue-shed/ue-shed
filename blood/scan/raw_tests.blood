@@ -1,0 +1,29 @@
+namespace scan
+
+test "sorting folder by folder gives the byte order of whole paths" {
+    let paths: Vec<str> = ["", "a", "a/b", "a-", "a.b", "B"]
+    let outer: [u32; 6] = [0, 0, 1, 0, 0, 0]
+    let files: Vec<(u32, str)> = [
+        (0, "a.uasset"), (0, "a-b.uasset"), (0, "a b.uasset"), (0, "A"), (0, "ab"), (0, "b.umap"), (1, "z.uasset"), (1, "b.uasset"), (1, "b-.uasset")
+        (2, "c.uasset"), (2, "é.uasset"), (3, "x"), (4, "y"), (5, "a"), (5, "A")
+    ]
+    let names: Vec<str> = ["", "a", "b", "a-", "a.b", "B"]
+    let whole: Vec<str> = []
+    for i in 0..files.len() { whole.push(if files[i].0 == 0 { files[i].1.clone() } else { "${paths[files[i].0]}/${files[i].1}" }) }
+    let expected = whole.clone()
+    expected.sort_unstable_by { a, b => std.bytes.cmp(std.bytes.of_str(a), std.bytes.of_str(b)) }
+    let count = files.len()
+    let order = ordered(outer, count, { i => files[i].0 }) { a, b => compare(child(files, names, a), child(files, names, b)) }
+    assert order.len() == count
+    for i in 0..count { assert whole[order[i]] == expected[i] }
+}
+
+priv fn child(files: Vec<(u32, str)>, names: Vec<str>, n: u32) -> Child from { files, names } {
+    let at = n.to_u64()
+    if at < files.len() { return Child { name: files[at].1, is_folder: false } }
+    Child { name: names[at - files.len()], is_folder: true }
+}
+
+test "without files there is no order" {
+    assert ordered([0u32], 0, { _ => 0u32 }) { _, _ => .Equal }.is_empty()
+}

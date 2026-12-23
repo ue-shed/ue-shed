@@ -1,0 +1,125 @@
+/// Makes the bytes of a volume for tests.
+namespace ntfs
+
+/// Writes a little-endian number of `size` bytes.
+fn put(mut out: Vec<u8>, at: u64, n: u64, size: u64) {
+    for i in 0..size { out[at + i] = (n >> (8 * i) & 0xFF).to_u8() }
+}
+
+/// A shape with 4 KB clusters and 1 KB entries, whose table starts at cluster 4.
+fn small_shape() -> Shape { Shape { sector: 512, cluster: 4096, clusters: 1000, entry: 1024, table: 4, serial: 7 } }
+
+fn first_sector(shape: Shape) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(512, 0)
+    let _ = std.slice.copy_bytes(mut out[3..11], b"NTFS    ")
+    put(mut out, 0x0B, shape.sector, 2)
+    out[0x0D] = (shape.cluster / shape.sector).to_u8()
+    put(mut out, 0x28, shape.clusters * shape.cluster / shape.sector, 8)
+    put(mut out, 0x30, shape.table, 8)
+    // 2 to the power of 10.
+    out[0x40] = 246
+    put(mut out, 0x48, shape.serial, 8)
+    out
+}
+
+/// An entry in the making.
+struct Draft { bytes: Vec<u8>, at: u64 }
+
+const HEADER: u64 = 56
+
+fn Draft.new(turn: u16, flags: u16, base: u64) -> Draft {
+    let bytes: Vec<u8> = Vec.filled(1024, 0)
+    put(mut bytes, 0, 0x454C_4946, 4)
+    put(mut bytes, 4, 48, 2)
+    put(mut bytes, 6, 3, 2)
+    put(mut bytes, 0x10, turn.to_u64(), 2)
+    put(mut bytes, 0x14, HEADER, 2)
+    put(mut bytes, 0x16, flags.to_u64(), 2)
+    put(mut bytes, 0x20, base, 8)
+    Draft { bytes, at: HEADER }
+}
+
+fn Draft.file(turn: u16) -> Draft { Draft.new(turn, 1, 0) }
+fn Draft.folder(turn: u16) -> Draft { Draft.new(turn, 3, 0) }
+
+priv fn Draft.u16(mut d: Draft, at: u64, n: u64) { put(mut d.bytes, d.at + at, n, 2) }
+priv fn Draft.u32(mut d: Draft, at: u64, n: u64) { put(mut d.bytes, d.at + at, n, 4) }
+priv fn Draft.u64(mut d: Draft, at: u64, n: u64) { put(mut d.bytes, d.at + at, n, 8) }
+
+fn Draft.here(mut d: Draft, kind: u32, value: [u8]) {
+    let len = (24 + value.len + 7) / 8 * 8
+    d.u32(0, kind.to_u64())
+    d.u32(4, len)
+    d.u32(16, value.len)
+    d.u16(20, 24)
+    let _ = std.slice.copy_bytes(mut d.bytes[d.at + 24..d.at + 24 + value.len], value)
+    d.at += len
+}
+
+fn Draft.outside(mut d: Draft, kind: u32, flags: u64, first: u64, size: u64, valid: u64, runs: [u8]) {
+    let len = (64 + runs.len + 1 + 7) / 8 * 8
+    d.u32(0, kind.to_u64())
+    d.u32(4, len)
+    d.bytes[d.at + 8] = 1
+    d.u16(12, flags)
+    d.u64(16, first)
+    d.u16(32, 64)
+    d.u64(48, size)
+    d.u64(56, valid)
+    let _ = std.slice.copy_bytes(mut d.bytes[d.at + 64..d.at + 64 + runs.len], runs)
+    d.at += len
+}
+
+/// `space` is 1 for an ordinary name, 2 for a short one and 3 for both in one.
+fn Draft.name(mut d: Draft, folder: u64, folder_turn: u64, name: str, space: u8) {
+    let units = std.utf16.utf8_to_utf16(name)
+    d.name_units(folder, folder_turn, units.view_of(), space)
+}
+
+fn Draft.name_units(mut d: Draft, folder: u64, folder_turn: u64, units: [u16], space: u8) {
+    let value: Vec<u8> = Vec.filled(66 + units.len * 2, 0)
+    put(mut value, 0, folder | (folder_turn << 48), 8)
+    value[64] = units.len.to_u8()
+    value[65] = space
+    for i in 0..units.len { put(mut value, 66 + i * 2, units[i].to_u64(), 2) }
+    d.here(0x30, value.view_of())
+}
+
+/// The entry as it is on a volume: with the end mark, and the check number over the end of each stride.
+fn Draft.done(move d: Draft) -> Vec<u8> {
+    let Draft { bytes, at } = move d
+    put(mut bytes, at, 0xFFFF_FFFF, 4)
+    put(mut bytes, 48, 0xABCD, 2)
+    for i in 0..2 {
+        let end = i * 512 + 510
+        for k in 0..2 {
+            bytes[50 + i * 2 + k] = bytes[end + k]
+            bytes[end + k] = if k == 0 { 0xCD } else { 0xAB }
+        }
+    }
+    bytes
+}
+
+fn ends_with_x(name: [u8]) -> bool { name.len > 0 && name[name.len - 1] == 120 }
+
+/// A table with these entries, from number 0 on.
+fn table_with(entries: [Vec<u8>]) -> Table {
+    let t = Table.new(small_shape())
+    for i in 0..entries.len {
+        let bytes = entries[i].clone()
+        t.add(mut bytes.view_of_mut(), i) { name => ends_with_x(name) }
+    }
+    t
+}
+
+/// The paths of files below entry `root`, in the order they were found.
+fn paths_below(t: Table, root: u64, entries: u64) -> Vec<str> {
+    let tables: Vec<Table> = [t.clone()]
+    let tree = Tree.below(tables.view_of(), root, entries)
+    let out: Vec<str> = []
+    for f in (tree.files(tables.view_of(), 0) { name => ends_with_x(name) }) {
+        let name = std.text.from_utf8_lossy(tables[0].name(f.name))
+        out.push("${tree.paths[f.folder]}/$name")
+    }
+    out
+}

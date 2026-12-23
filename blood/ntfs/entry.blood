@@ -1,0 +1,157 @@
+/// One entry of the file table: a file or a folder as a list of attributes.
+namespace ntfs
+
+/// Every so many bytes of an entry end with two that have to be put back.
+const STRIDE: u64 = 512
+const MOST_ENTRY: u64 = 4096
+priv const LEAST_ENTRY: u64 = 48
+priv const FILE: u32 = 0x454C_4946
+priv const IN_USE: u16 = 1
+priv const FOLDER: u16 = 2
+
+/// The part of a reference that numbers the entry. The rest is its turn.
+const NUMBER: u64 = 0xFFFF_FFFF_FFFF
+
+const LIST: u32 = 0x20
+const NAME: u32 = 0x30
+const DATA: u32 = 0x80
+const BITMAP: u32 = 0xB0
+const LINK: u32 = 0xC0
+priv const END: u32 = 0xFFFF_FFFF
+
+/// What is before an entry's attributes.
+@derive(Copy)
+struct Head {
+    /// How often the entry was given to another file. A reference names it, so one to an earlier file is known.
+    turn: u16
+    is_folder: bool
+    /// The entry that this one continues, or 0.
+    base: u64
+    /// Where the attributes start.
+    attributes: u64
+}
+
+@derive(Copy)
+enum Opened { Unused, Damaged, Ready(Head) }
+
+/// Makes an entry readable. NTFS puts a check number over the last two bytes of each stride when it writes one,
+/// so that a half-written entry shows; what was there is in a list near the start.
+fn open_entry(mut entry: [u8]) -> Opened {
+    if entry.len < LEAST_ENTRY || std.bytes.load_u32_le(entry, 0) != FILE { return .Unused }
+    let flags = std.bytes.load_u16_le(entry, 0x16)
+    if flags & IN_USE == 0 { return .Unused }
+    let list = std.bytes.load_u16_le(entry, 4).to_u64()
+    let count = std.bytes.load_u16_le(entry, 6).to_u64()
+    if entry.len % STRIDE != 0 || count != entry.len / STRIDE + 1 || list + count * 2 > STRIDE - 2 { return .Damaged }
+    let check = std.bytes.load_u16_le(entry, list)
+    for i in 1..count {
+        let end = i * STRIDE - 2
+        if std.bytes.load_u16_le(entry, end) != check { return .Damaged }
+        entry[end] = entry[list + i * 2]
+        entry[end + 1] = entry[list + i * 2 + 1]
+    }
+    .Ready(Head {
+        turn: std.bytes.load_u16_le(entry, 0x10), is_folder: flags & FOLDER != 0
+        base: std.bytes.load_u64_le(entry, 0x20) & NUMBER, attributes: std.bytes.load_u16_le(entry, 0x14).to_u64()
+    })
+}
+
+@derive(Copy)
+struct Attribute {
+    kind: u32
+    /// Where the next one starts.
+    end: u64
+    /// Some have the same kind and a name.
+    is_named: bool
+    /// Compressed or encrypted: its clusters aren't what a program reads.
+    is_coded: bool
+    kept: Kept
+}
+
+/// Where an attribute's value is, as places in the entry.
+@derive(Copy)
+enum Kept {
+    Here { from: u64, to: u64 }
+    /// In clusters, listed at `runs` for [[unpack]]. An attribute that needs several entries has the sizes in the first.
+    Outside { first: u64, runs: u64, size: u64, valid: u64 }
+}
+
+/// The attribute at `at`. None after the last, and if it is damaged, which `damaged` then tells.
+fn attribute(entry: [u8], at: u64, mut damaged: bool) -> Option<Attribute> {
+    if at + 4 > entry.len {
+        damaged = true
+        return .None
+    }
+    let kind = std.bytes.load_u32_le(entry, at)
+    if kind == END { return .None }
+    damaged = true
+    if at + 24 > entry.len { return .None }
+    let len = std.bytes.load_u32_le(entry, at + 4).to_u64()
+    if len < 24 || at + len > entry.len { return .None }
+    let end = at + len
+    let flags = std.bytes.load_u16_le(entry, at + 12)
+    let kept = Kept.Here { from: at, to: at }
+    if entry[at + 8] == 0 {
+        let from = at + std.bytes.load_u16_le(entry, at + 20).to_u64()
+        let to = from + std.bytes.load_u32_le(entry, at + 16).to_u64()
+        if to > end { return .None }
+        kept = .Here { from, to }
+    } else {
+        if len < 64 { return .None }
+        let runs = at + std.bytes.load_u16_le(entry, at + 32).to_u64()
+        let first = std.bytes.load_u64_le(entry, at + 16)
+        if runs > end || first > MOST_CLUSTERS { return .None }
+        kept = .Outside { first, runs, size: std.bytes.load_u64_le(entry, at + 48), valid: std.bytes.load_u64_le(entry, at + 56) }
+    }
+    damaged = false
+    .Some(Attribute { kind, end, is_named: entry[at + 9] != 0, is_coded: flags & CODED != 0, kept })
+}
+
+/// The bits of the way that a value is compressed, and the one for encrypted.
+priv const CODED: u16 = 0x40FF
+
+/// A name of an entry: a file has one for every folder that it is in.
+@derive(Copy)
+struct Named {
+    folder: u64
+    folder_turn: u16
+    /// Where its UTF-16 is in the entry.
+    from: u64
+    to: u64
+}
+
+/// The name in bytes `from..to`. None for the short name that Windows makes for old programs, or when damaged.
+fn named(entry: [u8], from: u64, to: u64) -> Option<Named> {
+    if from + 66 > to || entry[from + 65] == SHORT { return .None }
+    let ending = from + 66 + entry[from + 64].to_u64() * 2
+    if ending > to { return .None }
+    let folder = std.bytes.load_u64_le(entry, from)
+    .Some(Named { folder: folder & NUMBER, folder_turn: (folder >> 48).to_u16(), from: from + 66, to: ending })
+}
+
+priv const SHORT: u8 = 2
+
+/// Adds UTF-16 as UTF-8. Half a surrogate pair becomes U+FFFD, as when Rust and Blood list a folder.
+fn push_utf16(mut out: std.bytes.Bytes, units: [u8]) {
+    let i: u64 = 0
+    while i + 2 <= units.len {
+        let unit = std.bytes.load_u16_le(units, i)
+        i += 2
+        if unit < 128 {
+            out.push_byte(unit.to_u8())
+            continue
+        }
+        let letter = unit.to_u32()
+        if std.utf16.is_high_surrogate(unit) || std.utf16.is_low_surrogate(unit) {
+            letter = 0xFFFD
+            if std.utf16.is_high_surrogate(unit) && i + 2 <= units.len {
+                let low = std.bytes.load_u16_le(units, i)
+                if std.utf16.is_low_surrogate(low) {
+                    letter = std.utf16.surrogate_scalar(unit, low)
+                    i += 2
+                }
+            }
+        }
+        let _ = out.push_scalar(letter)
+    }
+}

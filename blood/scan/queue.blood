@@ -70,7 +70,7 @@ fn list(root: view str, folder: view str) -> Listing needs { std.sys.Fs } {
     for entry in entries {
         let path = if folder.len == 0 { entry.name.clone() } else { "$folder/${entry.name}" }
         if entry.kind is .Dir { listing.folders.push(path) }
-        else if stem(path).len < path.len { listing.files.push(path) }
+        else if is_package(std.bytes.of_str(path)) { listing.files.push(path) }
     }
     listing.divide()
     listing
@@ -88,12 +88,14 @@ fn Listing.divide(mut listing: Listing) {
 }
 
 /// The path without a package's extension.
-fn stem(path: view str) -> view str {
-    for end in [".uasset", ".umap"] {
-        if path.ends_with(end) { return path[..path.len - end.len] }
+fn stem(path: [u8]) -> [u8] {
+    for end in [std.bytes.of_str(".uasset"), std.bytes.of_str(".umap")] {
+        if path.len >= end.len() && path[path.len - end.len()..] == end { return path[..path.len - end.len()] }
     }
     path
 }
+
+fn is_package(path: [u8]) -> bool { stem(path).len < path.len }
 
 /// The numbers of all files in byte order of their paths.
 fn sorted(found: Vec<Vec<str>>) -> Vec<u32> {

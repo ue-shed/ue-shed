@@ -1,0 +1,25 @@
+namespace ntfs
+
+test "the first sector says where everything is" {
+    assert Shape.read(first_sector(small_shape()).view_of())? == small_shape()
+}
+
+test "what is no NTFS volume or has odd sizes is refused" {
+    let other = first_sector(small_shape())
+    other[3] = 65
+    assert (try Shape.read(other.view_of())) is .Err(.NotNtfs)
+    assert (try Shape.read(b"")) is .Err(.NotNtfs)
+    for (at, byte) in [(0x0Bu64, 1u8), (0x0D, 3), (0x0D, 0), (0x0D, 200), (0x40, 0), (0x40, 130), (0x30, 0xFF)] {
+        let odd = first_sector(small_shape())
+        odd[at] = byte
+        if at == 0x30 { odd[at + 4] = byte }
+        assert (try Shape.read(odd.view_of())) is .Err(.UnusualSizes)
+    }
+}
+
+test "clusters over 64 KB are counted as a power of two" {
+    let big = first_sector(small_shape())
+    // 2 to the power of 8 sectors.
+    big[0x0D] = 248
+    assert Shape.read(big.view_of())?.cluster == 128 * 1024
+}

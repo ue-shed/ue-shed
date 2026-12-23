@@ -1,0 +1,374 @@
+/// Scanning a volume without opening its files.
+///
+/// Windows opens tens of thousands of files a second and no more, while the drive could give their bytes several times as fast.
+/// So this reads the volume itself, in three steps:
+///
+/// 1. The whole file table. It says which packages are below the folder, and in which clusters they start.
+/// 2. Those starts in the order they have on the drive. Files made together mostly lie together, so one
+///    read gets several.
+/// 3. The packages that are inside the table, and those that only Windows can read, such as compressed ones.
+///
+/// What was written lately may still be in memory only, and is then missed.
+namespace scan
+
+/// How the volume is read.
+@derive(Copy)
+struct Reads {
+    /// Reads that each thread has going at once.
+    lanes: u64
+    /// Starts of packages with no more than this between them are read together.
+    gap: u64
+    most: u64
+}
+
+/// Bytes of the volume that are read at once.
+@derive(Copy)
+priv struct Read {
+    at: u64
+    len: u64
+    /// What they are: entries of the file table, or rows of [[Raw]]`.starts`.
+    first: u64
+    count: u64
+}
+
+/// A package whose first bytes have to be read.
+@derive(Copy)
+priv struct Start { cluster: u64, file: u32 }
+
+/// What the threads share once the table was read.
+priv struct Raw {
+    root: view str
+    disk: view disk.Disk
+    shape: ntfs.Shape
+    tables: [ntfs.Table]
+    tree: view ntfs.Tree
+    found: [ntfs.Found]
+    starts: [Start]
+    /// The files that no read is for.
+    others: [u32]
+    reads: Reads
+}
+
+fn scan_raw(root: view str, image: Option<str>, entry: u64, how: Reads) -> Made needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { Refused } {
+    let started = std.perf.now_ns()
+    let (path, folder, serial) = place_of(root, image, entry)?
+    let d = disk.Disk.open(path) catch { disk.Refused { code } => fail Refused { reason: why(path, code) } }
+    let made = try scan_disk(d, root, folder, serial, how, started)
+    disk.Disk.close(move d)
+    made?
+}
+
+priv fn why(path: view str, code: u32) -> str {
+    if code == disk.ACCESS_DENIED { "only an administrator can read $path" } else { "cannot open $path: Windows error $code" }
+}
+
+/// The entry of a volume's root folder.
+const ROOT: u64 = 5
+
+/// The volume that `root` is on, the entry of `root` and the number of the volume.
+priv fn place_of(root: view str, image: Option<str>, entry: u64) -> (str, u64, Option<u64>) needs { std.sys.Fs } fails { Refused } {
+    if image is .Some(file) { return (file.clone(), entry, .None) }
+    if root.len < 2 || root.byte(1) != 58 { fail Refused { reason: "$root must start with the letter of its drive" } }
+    let s = std.sys.Fs.stat(root) catch { _ => fail Refused { reason: "cannot open $root" } }
+    ("\\\\.\\${root[..2]}", s.inode & 0xFFFF_FFFF_FFFF, .Some(s.dev))
+}
+
+priv fn scan_disk(d: disk.Disk, root: view str, folder: u64, serial: Option<u64>, how: Reads, started: u64) -> Made needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { Refused } {
+    let threads = threads()
+    let (shape, master) = open_table(d) catch { disk.Refused { code } => fail Refused { reason: "Windows error $code" }, damage => fail Refused { reason: "$damage" } }
+    // The low half is what every way to ask Windows agrees on.
+    if serial is .Some(n) && (n ^ shape.serial) & 0xFFFF_FFFF != 0 { fail Refused { reason: "$root is on another volume than its letter says" } }
+    let table = std.Log.span("table")
+    let reads = table_reads(shape, master, how.most)
+    let next = std.sync.Atomic.new(0u64)
+    let tables = std.tasks.par_map_dynamic(threads.view_of(), 1) { _ => read_table(d, shape, reads.view_of(), next, how) }
+    let damaged: u64 = 0
+    for part in tables { damaged += part.table.damaged }
+    table.end_with(.Ok, [.Uint("entries", master.entries), .Uint("reads", reads.len()), .Uint("damaged", damaged)])
+    for part in tables {
+        if part.failed { fail Refused { reason: "the file table cannot be read" } }
+    }
+    let finding = std.Log.span("find")
+    let named: Vec<ntfs.Table> = []
+    for part in move tables {
+        let TablePart { table, .. } = move part
+        named.push(move table)
+    }
+    let tree = ntfs.Tree.below(named.view_of(), folder, master.entries)
+    let lists = std.tasks.par_map_dynamic(threads.view_of(), 1) { at => tree.files(named.view_of(), at) { name => is_package(name) } }
+    let found: Vec<ntfs.Found> = []
+    for list in lists {
+        for f in list { found.push(f) }
+    }
+    let (starts, others) = divide(shape, named.view_of(), found.view_of())
+    let groups = package_reads(shape, named.view_of(), found.view_of(), starts.view_of(), how)
+    let (inside, elsewhere, split) = counted(named.view_of(), found.view_of())
+    finding.end_with(.Ok, [.Uint("folders", tree.paths.len()), .Uint("packages", found.len()), .Uint("reads", groups.len()), .Uint("inside", inside), .Uint("elsewhere", elsewhere), .Uint("split", split)])
+    let found_ns = std.perf.now_ns() - started
+    let reading = std.Log.span("read")
+    let parent = reading.context()
+    let all = Raw {
+        root, disk: d, shape, tables: named.view_of(), tree, found: found.view_of(), starts: starts.view_of(), others: others.view_of(), reads: how
+    }
+    let (next_read, next_other) = (std.sync.Atomic.new(0u64), std.sync.Atomic.new(0u64))
+    let sorted = std.sync.Mutex.new(Vec.new<u32>())
+    // One thread puts the files in order first, while the others read.
+    threads.push(threads.len())
+    let parts = std.tasks.par_map_dynamic(threads.view_of(), 1) { at =>
+        if at == 0 { put_in_order(all, sorted) } else { read_packages(all, groups.view_of(), next_read, next_other, parent) }
+    }
+    let order = std.sync.Mutex.into_inner(move sorted)
+    reading.end_with(.Ok, [])
+    let read_ns = std.perf.now_ns() - started
+    let made: u64 = 0
+    for part in parts { made += part.rows.len() }
+    if made != order.len() { fail Refused { reason: "only $made of ${order.len()} packages were read" } }
+    let (index, sums) = Index.of(move parts, move order)
+    Made { index, sums, found_ns, read_ns, damaged }
+}
+
+priv fn open_table(d: disk.Disk) -> (ntfs.Shape, ntfs.Master) needs { disk.Kernel } fails { disk.Refused, ntfs.Damage } {
+    let lane = disk.Lane.open(disk.STEP)?
+    defer disk.Lane.close(move lane, d)
+    let first: Vec<u8> = Vec.filled(ntfs.FIRST_SECTOR, 0)
+    let _ = lane.fetch(d, 0, mut first.view_of_mut())
+    let shape = ntfs.Shape.read(first.view_of())?
+    let master = ntfs.Master.read(shape) { at, mut into => lane.fetch(d, at, mut into) }?
+    (shape, master)
+}
+
+/// The reads that give every entry in use.
+priv fn table_reads(shape: ntfs.Shape, master: ntfs.Master, most: u64) -> Vec<Read> {
+    let reads: Vec<Read> = []
+    for run in master.runs {
+        if run.at == ntfs.HOLE { continue }
+        let (from, len) = (run.from * shape.cluster, run.len * shape.cluster)
+        let done: u64 = 0
+        while done < len {
+            let size = std.num.min(len - done, most)
+            let first = (from + done) / shape.entry
+            let count = std.num.min(size / shape.entry, master.entries - std.num.min(first, master.entries))
+            if master.has_used(first, first + count) { reads.push(Read { at: run.at * shape.cluster + done, len: size, first, count }) }
+            done += size
+        }
+    }
+    reads
+}
+
+priv struct TablePart { table: ntfs.Table, failed: bool }
+
+priv fn read_table(d: disk.Disk, shape: ntfs.Shape, reads: [Read], next: std.sync.Atomic<u64>, how: Reads) -> TablePart needs { disk.Kernel } {
+    let part = TablePart { table: ntfs.Table.new(shape), failed: false }
+    let pumped = try pump(d, reads, next, how) { read, mut bytes =>
+        if bytes.len < read.count * shape.entry { part.failed = true }
+        else {
+            for i in 0..read.count {
+                part.table.add(mut bytes[i * shape.entry..(i + 1) * shape.entry], read.first + i) { name => is_package(name) }
+            }
+        }
+    }
+    if pumped is .Err(_) { part.failed = true }
+    part
+}
+
+/// Works off `reads` together with other threads. `each` gets the bytes of a read, or fewer if it failed. Others already
+/// run in the meantime. Gives how long it waited.
+priv fn pump(d: disk.Disk, reads: [Read], next: std.sync.Atomic<u64>, how: Reads, each: |Read, mut [u8]| -> ()) -> u64 needs { disk.Kernel } fails { disk.Refused } {
+    let lanes = open_lanes(d, how)?
+    let running: Vec<Option<Read>> = []
+    for i in 0..how.lanes { running.push(start(d, reads, next, mut lanes[i])) }
+    let waited: u64 = 0
+    let i: u64 = 0
+    // They started in turn, so the first lane without a read is after the last read.
+    while running[i] is .Some(read) {
+        let started = std.perf.now_ns()
+        let _ = lanes[i].wait(d)
+        waited += std.perf.now_ns() - started
+        each(read, mut lanes[i].bytes_mut())
+        running[i] = start(d, reads, next, mut lanes[i])
+        i = (i + 1) % how.lanes
+    }
+    close_lanes(move lanes, d)
+    waited
+}
+
+priv fn open_lanes(d: disk.Disk, how: Reads) -> Vec<disk.Lane> needs { disk.Kernel } fails { disk.Refused } {
+    let lanes: Vec<disk.Lane> = Vec.new_linear<disk.Lane>()
+    for _ in 0..how.lanes {
+        match (try disk.Lane.open(how.most)) {
+            .Ok(lane) => lanes.push_linear(move lane),
+            .Err(refused) => {
+                close_lanes(move lanes, d)
+                fail refused
+            },
+        }
+    }
+    lanes
+}
+
+priv fn close_lanes(move lanes: Vec<disk.Lane>, d: disk.Disk) needs { disk.Kernel } {
+    std.Vec.drain_with(move lanes) { move lane => disk.Lane.close(move lane, d) }
+}
+
+priv fn start(d: disk.Disk, reads: [Read], next: std.sync.Atomic<u64>, mut lane: disk.Lane) -> Option<Read> needs { disk.Kernel } {
+    let i = next.fetch_add(1, .Relaxed)
+    if i >= reads.len { return .None }
+    let _ = lane.begin(d, reads[i].at, reads[i].len)
+    .Some(reads[i])
+}
+
+/// The packages to read from the volume, in the order they have there, and all others.
+priv fn divide(shape: ntfs.Shape, tables: [ntfs.Table], found: [ntfs.Found]) -> (Vec<Start>, Vec<u32>) {
+    let starts: Vec<Start> = []
+    let others: Vec<u32> = []
+    for i in 0..found.len {
+        let cluster = first_cluster(tables[found[i].table], found[i].name)
+        if cluster is .Some(at) { starts.push(Start { cluster: at, file: i.to_u32() }) } else { others.push(i.to_u32()) }
+    }
+    starts.sort_unstable_by { a, b => a.cluster.cmp(b.cluster) }
+    (starts, others)
+}
+
+priv fn first_cluster(table: ntfs.Table, name: ntfs.Name) -> Option<u64> {
+    if name.file == ntfs.ELSEWHERE { return .None }
+    let file = table.file(name)
+    if file.is_here { return .None }
+    let runs = table.runs_of(file)
+    if file.size == 0 || runs.len == 0 || runs[0].at == ntfs.HOLE { return .None }
+    .Some(runs[0].at)
+}
+
+/// How many files are in the table, have to be opened, and are in several pieces.
+priv fn counted(tables: [ntfs.Table], found: [ntfs.Found]) -> (u64, u64, u64) {
+    let (inside, elsewhere, split) = (0u64, 0u64, 0u64)
+    for f in found {
+        if f.name.file == ntfs.ELSEWHERE {
+            elsewhere += 1
+            continue
+        }
+        let table: view ntfs.Table = tables[f.table]
+        let file = table.file(f.name)
+        if file.is_here { inside += 1 } else if table.runs_of(file).len > 1 { split += 1 }
+    }
+    (inside, elsewhere, split)
+}
+
+/// Puts starts near each other into one read.
+priv fn package_reads(shape: ntfs.Shape, tables: [ntfs.Table], found: [ntfs.Found], starts: [Start], how: Reads) -> Vec<Read> {
+    let reads: Vec<Read> = []
+    for i in 0..starts.len {
+        let f = found[starts[i].file]
+        let table: view ntfs.Table = tables[f.table]
+        let file = table.file(f.name)
+        let at = starts[i].cluster * shape.cluster
+        let clusters = (std.num.min(file.size, PROBE) + shape.cluster - 1) / shape.cluster
+        let ending = at + std.num.min(clusters, table.runs_of(file)[0].len) * shape.cluster
+        if reads.len() > 0 {
+            let last = reads[reads.len() - 1]
+            if at <= last.at + last.len + how.gap && ending - last.at <= how.most {
+                reads[reads.len() - 1].len = std.num.max(last.len, ending - last.at)
+                reads[reads.len() - 1].count += 1
+                continue
+            }
+        }
+        reads.push(Read { at, len: ending - at, first: i, count: 1 })
+    }
+    reads
+}
+
+priv const BATCH_OTHERS: u64 = 16
+
+/// Makes records until none are left.
+priv fn read_packages(all: Raw, reads: [Read], next: std.sync.Atomic<u64>, next_other: std.sync.Atomic<u64>, parent: Option<std.log.SpanContext>) -> Part needs { std.sys.Fs, std.os.Libc, disk.Kernel, std.Log } {
+    let p = Part.new()
+    // For the rest of packages that are longer than what is read at first. A thread without one leaves the work to others.
+    let lane = disk.Lane.open(all.reads.most) catch { _ => return p }
+    let span = std.Log.span_at(.Debug, "", parent, "thread")
+    let waited = pump(all.disk, reads, next, all.reads) { read, mut bytes =>
+        let near = Near { at: read.at, bytes }
+        for i in read.first..read.first + read.count { p.add_raw(all, all.starts[i].file, near, mut lane) }
+    } catch { _ => 0 }
+    p.files_ns += waited
+    loop {
+        let from = next_other.fetch_add(BATCH_OTHERS, .Relaxed)
+        if from >= all.others.len { break }
+        for i in from..std.num.min(from + BATCH_OTHERS, all.others.len) { p.add_raw(all, all.others[i], Near { at: 0, bytes: b"" }, mut lane) }
+    }
+    disk.Lane.close(move lane, all.disk)
+    span.end_with(.Ok, [.Uint("packages", p.rows.len()), .Uint("files_ns", p.files_ns), .Uint("parse_ns", p.parse_ns)])
+    p
+}
+
+/// Bytes of the volume that are at hand.
+@derive(Copy)
+priv struct Near { at: u64, bytes: [u8] }
+
+/// Adds the record of a file, from the volume if its clusters are known and can be read.
+priv fn Part.add_raw(mut p: Part, all: Raw, number: u32, near: Near, mut lane: disk.Lane) needs { std.sys.Fs, std.os.Libc, disk.Kernel } {
+    let f = all.found[number]
+    let table: view ntfs.Table = all.tables[f.table]
+    let name = table.name(f.name)
+    let folder: view str = all.tree.paths[f.folder]
+    p.begin(folder, name, number)
+    if f.name.file != ntfs.ELSEWHERE {
+        let file = table.file(f.name)
+        let made = try p.read(file.size) { from, mut into => fill(all, table, file, near, mut lane, from, mut into) }
+        if !(made is .Err(.Unreadable)) {
+            p.finish(made)
+            return
+        }
+    }
+    let text = std.text.from_utf8_lossy(name)
+    p.finish(try p.read_file(if folder.len == 0 { "${all.root}/$text" } else { "${all.root}/$folder/$text" }))
+}
+
+/// Fills `into` with the bytes of a file from `from` on.
+priv fn fill(all: Raw, table: ntfs.Table, file: ntfs.File, near: Near, mut lane: disk.Lane, from: u64, mut into: [u8]) -> bool needs { disk.Kernel } {
+    if file.is_here {
+        let _ = std.slice.copy_bytes(mut into, table.bytes_of(file)[from..from + into.len])
+        return true
+    }
+    let runs = table.runs_of(file)
+    let size = all.shape.cluster
+    let got: u64 = 0
+    while got < into.len && from + got < file.valid {
+        let at = from + got
+        let .Some(run) = ntfs.run_with(runs, at / size) else { return false }
+        let skip = at - run.from * size
+        let len = std.num.min(into.len - got, run.len * size - skip)
+        if run.at == ntfs.HOLE {
+            std.slice.fill(mut into[got..got + len], 0)
+        } else {
+            let place = run.at * size + skip
+            if place >= near.at && place < near.at + near.bytes.len {
+                let skipped = place - near.at
+                len = std.num.min(len, near.bytes.len - skipped)
+                let _ = std.slice.copy_bytes(mut into[got..got + len], near.bytes[skipped..skipped + len])
+            } else if !lane.fetch(all.disk, place, mut into[got..got + len]) { return false }
+        }
+        got += len
+    }
+    let known = if file.valid > from { std.num.min(file.valid - from, into.len) } else { 0 }
+    std.slice.fill(mut into[known..], 0)
+    true
+}
+
+/// Keeps the order of the files, and gives a part without any.
+priv fn put_in_order(all: Raw, sorted: std.sync.Mutex<Vec<u32>>) -> Part {
+    let children = Children { tree: all.tree, tables: all.tables, found: all.found }
+    let order = ordered(all.tree.outer.view_of(), all.found.len, { i => all.found[i].folder }) { a, b => compare(children.name(a), children.name(b)) }
+    sorted.with { mut o => std.mem.swap(mut o, mut order) }
+    Part.new()
+}
+
+/// What is in folders, as [[ordered]] numbers it.
+@derive(Copy)
+priv struct Children { tree: view ntfs.Tree, tables: [ntfs.Table], found: [ntfs.Found] }
+
+priv fn Children.name(c: Children, child: u32) -> Child from { c } {
+    if child.to_u64() < c.found.len {
+        let f = c.found[child]
+        return Child { name: c.tables[f.table].name(f.name), is_folder: false }
+    }
+    Child { name: c.tree.name_of(child.to_u64() - c.found.len), is_folder: true }
+}

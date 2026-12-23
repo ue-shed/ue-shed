@@ -1,0 +1,33 @@
+namespace ntfs
+
+priv fn runs(packed: [u8]) -> Option<Vec<Run>> {
+    let out: Vec<Run> = []
+    let _ = unpack(packed, 0, 1 << 30, mut out)?
+    .Some(out)
+}
+
+test "runs follow each other and may go back" {
+    let found = runs([0x21, 3, 0x00, 0x10, 0x11, 2, 0xF0, 0x01, 5, 0x11, 1, 4, 0]) ?? []
+    assert found == [
+        Run { from: 0, at: 0x1000, len: 3 }, Run { from: 3, at: 0xFF0, len: 2 }, Run { from: 5, at: HOLE, len: 5 }, Run { from: 10, at: 0xFF4, len: 1 }
+    ]
+}
+
+test "a damaged list is refused" {
+    let lists: Vec<Vec<u8>> = [
+        // Cut off, no length, sizes over 8, length below 0, before the volume, after it.
+        [0x21, 3, 0], [0x10, 1], [0x19, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1], [0x91, 1, 2, 3, 4, 5, 6, 7, 8, 9, 1], [0x11, 0x80, 1], [0x11, 1, 0x80], [0x51, 1, 0, 0, 0, 0, 1]
+        [0x18, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 1], [0x81, 1, 0, 0, 0, 0, 0, 0, 0, 0x80], [0x81, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F]
+    ]
+    for list in lists { assert runs(list.view_of()) is .None }
+}
+
+test "the run of a cluster is found" {
+    let list = [Run { from: 0, at: 9, len: 3 }, Run { from: 3, at: 50, len: 1 }, Run { from: 6, at: 70, len: 2 }]
+    assert (run_with(list, 2) ?? list[1]).at == 9
+    assert (run_with(list, 3) ?? list[0]).at == 50
+    assert (run_with(list, 7) ?? list[0]).at == 70
+    assert run_with(list, 4) is .None
+    assert run_with(list, 8) is .None
+    assert run_with([], 0) is .None
+}

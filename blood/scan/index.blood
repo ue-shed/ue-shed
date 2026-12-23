@@ -1,0 +1,60 @@
+/// Every record in the order of the paths.
+namespace scan
+
+/// Where a file and its record are: in the `out` of a part.
+@derive(Copy)
+priv struct Place { part: u64, from: u64, to: u64 }
+
+/// Every record, where its thread put it.
+struct Index {
+    parts: Vec<Part>
+    /// By the number of the file.
+    places: Vec<Place>
+    /// The numbers of the files in byte order of their paths.
+    order: Vec<u32>
+}
+
+/// The path and the record of the `i`th file.
+priv fn Index.entry(x: Index, i: u64) -> [u8] from { x } {
+    let at = x.places[x.order[i]]
+    x.parts[at.part].out.view_range(at.from, at.to)
+}
+
+priv const WRITE: u64 = 1024 * 1024
+
+fn Index.save(x: Index, target: view str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(target, .Truncate)?
+    defer std.sys.Fs.close_quiet(move file)
+    let ready = std.bytes.Bytes.with_capacity(WRITE * 2)
+    for i in 0..x.order.len() {
+        ready.push_bytes(x.entry(i))
+        if ready.len() >= WRITE {
+            std.sys.Fs.write_all(file, ready.view_of())?
+            ready.clear()
+        }
+    }
+    std.sys.Fs.write_all(file, ready.view_of())?
+}
+
+/// What the threads did together.
+@derive(Copy)
+struct Sums { bytes_read: u64 = 0, index_bytes: u64 = 0, files_ns: u64 = 0, parse_ns: u64 = 0 }
+
+/// Finds the records of `order`, which are in all the parts.
+fn Index.of(move parts: Vec<Part>, move order: Vec<u32>) -> (Index, Sums) {
+    let places: Vec<Place> = Vec.filled(order.len(), Place { part: 0, from: 0, to: 0 })
+    let sums = Sums {}
+    for at in 0..parts.len() {
+        let part: view Part = parts[at]
+        for i in 0..part.rows.len() {
+            let row = part.rows[i]
+            let to = if i + 1 < part.rows.len() { part.rows[i + 1].from } else { part.out.len() }
+            places[row.file] = Place { part: at, from: row.from, to }
+        }
+        sums.index_bytes += part.out.len()
+        sums.bytes_read += part.bytes_read
+        sums.files_ns += part.files_ns
+        sums.parse_ns += part.parse_ns
+    }
+    (Index { parts, places, order }, sums)
+}

@@ -1,4 +1,4 @@
-/// `scan <folder> <out> [--trace[=threads]]`: reads the header of every package below a folder and writes what a project
+/// `scan <folder> <out> [options]`: reads the header of every package below a folder and writes what a project
 /// index keeps of each, or with `-` only makes it. `tools/benchmarks/project-scan` is the same
 /// program in Rust and writes the same bytes.
 ///
@@ -8,43 +8,17 @@
 /// All threads take their work from one [[Queue]], so files are read while others are still looked for. Every
 /// thread keeps the records it made; what the scan makes besides is the order they are in.
 ///
-/// `--trace` writes to stderr how long each step took, and with `=threads` each thread too.
+///     --raw              reads the volume itself instead of opening files (`raw.blood`). Needs an administrator.
+///     --image=<file>     the same with an image of a volume, whose root has what is in <folder>
+///     --entry=<n>        the entry of the image's file table that is <folder>, when not its root
+///     --lanes=<n>        reads that each thread has going at once
+///     --gap=<KB>         reads that are this near become one
+///     --most=<KB>        the longest read
+///     --trace[=threads]  writes to stderr how long each step took, and each thread
 namespace scan
-
-const PROBE: u64 = 16 * 1024
-const MIN_SKIP: u64 = 16 * 1024
-const MAX_SUMMARY: u64 = 1024 * 1024
-const MAX_HEADER: u64 = 256 * 1024 * 1024
 
 @derive(Show)
 pub struct Refused { reason: str }
-
-/// Why a file has no record.
-@derive(Copy)
-priv enum Reason {
-    Unreadable
-    TooLarge
-    Refused(uasset.Failure)
-}
-
-/// What one thread read.
-priv struct Part {
-    reader: index.Reader
-    input: Vec<u8>
-    /// Where the open file is read from next.
-    position: u64
-    mounted: std.bytes.Bytes
-    out: std.bytes.Bytes
-    /// Each file by its number, and where it starts in `out`.
-    rows: Vec<Row>
-    bytes_read: u64
-    /// Where the thread's time went, in nanoseconds: opening, reading and closing files, and the rest.
-    files_ns: u64
-    parse_ns: u64
-}
-
-@derive(Copy)
-priv struct Row { file: u32, from: u64 }
 
 /// What the threads share.
 priv struct Work {
@@ -61,14 +35,16 @@ priv struct Work {
 /// Does whatever waits until nothing is left, in a span below `parent`: another thread doesn't know its caller's.
 priv fn work(root: view str, all: Work, parent: Option<std.log.SpanContext>) -> Part needs { std.sys.Fs, std.os.Libc, std.Log } {
     let span = std.Log.span_at(.Debug, "", parent, "thread")
-    let p = Part {
-        reader: index.Reader.new(), input: [], position: 0, mounted: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), rows: [], bytes_read: 0, files_ns: 0, parse_ns: 0
-    }
+    let p = Part.new()
     loop {
         all.waiting.acquire(1)
         match all.queue.with({ mut q => q.next() }) {
             .Done => { break }
-            .Read { batch } => for i in 0..batch.paths.len() { p.add(root, batch.paths[i], batch.first + i.to_u32()) },
+            .Read { batch } => for i in 0..batch.paths.len() {
+                let path: view str = batch.paths[i]
+                p.begin("", std.bytes.of_str(path), batch.first + i.to_u32())
+                p.finish(try p.read_file("$root/$path"))
+            },
             .List { folder } => {
                 let listing = list(root, folder)
                 let (made, is_last) = all.queue.with { mut q => q.add(mut listing) }
@@ -87,129 +63,75 @@ priv fn work(root: view str, all: Work, parent: Option<std.log.SpanContext>) -> 
     p
 }
 
-/// Adds the file at `path` and its record, or why there is none.
-priv fn Part.add(mut p: Part, root: view str, path: view str, file: u32) needs { std.sys.Fs, std.os.Libc } {
-    p.rows.push(Row { file, from: p.out.len() })
-    p.out.push_u32_le(path.len.to_u32())
-    p.out.push_str(path)
-    p.mounted.clear()
-    p.mounted.push_str("/Game/")
-    p.mounted.push_str(stem(path))
-    let started = std.perf.now_ns()
-    let files_before = p.files_ns
-    match (try p.read(root, path)) {
-        .Ok(_) => {
-            p.out.push_u32_le(0)
-            p.out.push_bytes(p.reader.record.view_of())
-        },
-        .Err(reason) => p.out.push_u32_le(code(reason)),
+/// How to scan.
+priv struct Options { raw: bool, image: Option<str>, entry: u64, reads: Reads, trace: Option<std.log.Level> }
+
+priv fn Options.read(args: [str]) -> Options fails { Refused } {
+    let o = Options { raw: false, image: .None, entry: ROOT, reads: Reads { lanes: 2, gap: 16 * 1024, most: 1024 * 1024 }, trace: .None }
+    for arg in args {
+        if arg == "--raw" { o.raw = true }
+        else if arg == "--trace" { o.trace = .Some(.Info) }
+        else if arg == "--trace=threads" { o.trace = .Some(.Debug) }
+        else if after(arg, "--image=") is .Some(file) { o.image = .Some(file.to_owned()) }
+        else if after(arg, "--entry=") is .Some(n) { o.entry = number(n)? }
+        else if after(arg, "--lanes=") is .Some(n) { o.reads.lanes = number(n)? }
+        else if after(arg, "--gap=") is .Some(n) { o.reads.gap = number(n)? * 1024 }
+        else if after(arg, "--most=") is .Some(n) { o.reads.most = number(n)? * 1024 }
+        else { fail Refused { reason: "unknown option $arg" } }
     }
-    p.parse_ns += std.perf.now_ns() - started - (p.files_ns - files_before)
+    if o.reads.lanes == 0 || o.reads.most < PROBE || o.reads.most % disk.STEP != 0 {
+        fail Refused { reason: "needs a lane, and reads of at least ${PROBE / 1024} KB in steps of ${disk.STEP / 1024}" }
+    }
+    o
 }
 
-priv fn code(reason: Reason) -> u32 {
-    match reason {
-        .Refused(f) => match f.fault.kind() {
-            .MalformedData => 1,
-            .ResourceLimit => 2,
-            .UnsupportedFormat => 3,
-            .UnsupportedVersion => 4,
-            .UnsupportedCapability => 5,
-        },
-        .TooLarge => 2,
-        .Unreadable => 6,
-    }
+priv fn after(arg: view str, start: view str) -> Option<view str> {
+    if arg.starts_with(start) { .Some(arg[start.len..]) } else { .None }
 }
 
-/// Makes the record of one package from as little of the file as possible.
-priv fn Part.read(mut p: Part, root: view str, path: view str) needs { std.sys.Fs, std.os.Libc } fails { Reason } {
-    let started = std.perf.now_ns()
-    let fd = std.sys.Fs.open("$root/$path", .Read) catch { _ => fail Reason.Unreadable }
-    let size = std.sys.Fs.size(fd) catch { _ => 0 }
-    p.position = 0
-    p.files_ns += std.perf.now_ns() - started
-    let made = try p.read_open(fd, size)
-    let ending = std.perf.now_ns()
-    std.os.close_quiet(move fd)
-    p.files_ns += std.perf.now_ns() - ending
-    if made is .Err(reason) { fail reason }
-}
-
-priv fn Part.read_open(mut p: Part, fd: std.os.Fd, size: u64) needs { std.os.Libc } fails { Reason } {
-    let loaded = std.num.min(PROBE, size)
-    p.load(fd, 0, loaded)?
-    let extent = index.Extent { header: 0, unread_from: 0, unread_to: 0 }
-    loop {
-        match (try p.reader.read_summary(p.input.view_range(0, loaded), size)) {
-            .Ok(read) => {
-                extent = read
-                break
-            },
-            .Err(f) => {
-                let most = std.num.min(MAX_SUMMARY, size)
-                if !(f.fault.kind() is .MalformedData) || loaded >= most { fail Reason.Refused(f) }
-                let more = std.num.min(loaded * 2, most)
-                p.load(fd, loaded, more)?
-                loaded = more
-            },
-        }
-    }
-    let header = extent.header.to_u64()
-    if header > MAX_HEADER { fail Reason.TooLarge }
-    let from = std.num.max(extent.unread_from.to_u64(), loaded)
-    let to = extent.unread_to.to_u64()
-    if to >= from + MIN_SKIP {
-        p.load(fd, loaded, from)?
-        p.load(fd, to, header)?
-        if p.parse(header, (from.to_u32(), to.to_u32()), size) is .None { return }
-        p.load(fd, from, to)?
-    } else if header > loaded {
-        p.load(fd, loaded, header)?
-    }
-    if p.parse(header, (0, 0), size) is .Some(f) { fail Reason.Refused(f) }
-}
-
-priv fn Part.parse(mut p: Part, header: u64, unread: (u32, u32), size: u64) -> Option<uasset.Failure> {
-    match (try p.reader.read(p.input.view_range(0, header), unread, size, p.mounted.view_of())) {
-        .Ok(_) => .None,
-        .Err(f) => .Some(f),
-    }
-}
-
-/// Reads bytes `from..to` of the file to the same place in `input`.
-priv fn Part.load(mut p: Part, fd: std.os.Fd, from: u64, to: u64) needs { std.os.Libc } fails { Reason } {
-    if p.input.len() < to { p.input.resize_u8(to, 0) }
-    let started = std.perf.now_ns()
-    defer { p.files_ns += std.perf.now_ns() - started }
-    // Not `pread`: on Windows that opens the file once more.
-    if from < to && from != p.position { p.position = fd.lseek(from.to_i64(), 0) catch { _ => fail Reason.Unreadable } }
-    while p.position < to {
-        let got = fd.read(mut p.input[p.position..to]) catch { _ => fail Reason.Unreadable }
-        if got == 0 { fail Reason.Unreadable }
-        p.position += got
-    }
-    if to > from { p.bytes_read += to - from }
+priv fn number(text: view str) -> u64 fails { Refused } {
+    let n = std.text.parse_u64(text) catch { _ => fail Refused { reason: "$text is no number" } }
+    if n > 1024 * 1024 { fail Refused { reason: "$text is too large" } }
+    n
 }
 
 pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.Log } fails { std.sys.IoError, Refused } {
     let args = std.os.args()
-    let least: Option<std.log.Level> = .None
-    if args.len() == 3 && args[2] == "--trace" { least = .Some(.Info) }
-    else if args.len() == 3 && args[2] == "--trace=threads" { least = .Some(.Debug) }
-    else if args.len() != 2 { fail Refused { reason: "scan <folder> <out> [--trace[=threads]]" } }
-    provide { std.tasks.PoolTasks, std.os.Libc } {
-        if least is .Some(min_level) {
-            provide { log.Stderr(log.Stderr.Config { min_level }) } { std.Log.with_span("scan", [], || scan(args[0], args[1])?)? }
+    if args.len() < 2 { fail Refused { reason: "scan <folder> <out> [options]" } }
+    let options = Options.read(args.view_of()[2..])?
+    provide { std.tasks.PoolTasks, std.os.Libc, disk.Kernel } {
+        if options.trace is .Some(min_level) {
+            provide { log.Stderr(log.Stderr.Config { min_level }) } { std.Log.with_span("scan", [], || run(args[0], args[1], options)?)? }
         } else {
-            scan(args[0], args[1])?
+            run(args[0], args[1], options)?
         }
     }
 }
 
-priv fn scan(root: view str, target: view str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, std.Log } fails { std.sys.IoError, Refused } {
+/// What a scan gives before anything is written.
+struct Made {
+    index: Index
+    sums: Sums
+    found_ns: u64
+    read_ns: u64
+    /// Entries of the file table that could not be read. Each may be a file that is missing.
+    damaged: u64
+}
+
+priv fn run(root: view str, target: view str, options: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { std.sys.IoError, Refused } {
     let started = std.perf.now_ns()
-    let threads: Vec<u64> = []
-    for i in 0..std.tasks.Tasks.width() { threads.push(i) }
+    let made = if options.raw || options.image is .Some(_) { scan_raw(root, options.image, options.entry, options.reads)? } else { scan(root)? }
+    let done = std.perf.now_ns() - started
+    let sums = made.sums
+    if made.damaged > 0 { std.sys.Stdio.eprintln("${made.damaged} entries of the file table are damaged, so files may be missing") }
+    if target != "-" { std.Log.with_span("write", [.Uint("bytes", sums.index_bytes)], || made.index.save(target)?)? }
+    let line = "{\"packages\":${made.index.order.len()},\"bytesRead\":${sums.bytes_read},\"indexBytes\":${sums.index_bytes},\"findMs\":${ms(made.found_ns)},\"readMs\":${ms(made.read_ns)},\"totalMs\":${ms(done)},\"threadFilesMs\":${ms(sums.files_ns)},\"threadParseMs\":${ms(sums.parse_ns)}}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+}
+
+priv fn scan(root: view str) -> Made needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, std.Log } fails { Refused } {
+    let started = std.perf.now_ns()
+    let threads = threads()
     let all = Work {
         queue: std.sync.Mutex.new(Queue.new()), waiting: std.sync.Semaphore.new(1), threads: threads.len(), order: std.sync.Mutex.new([])
         listed_at: std.sync.Atomic.new(started)
@@ -222,64 +144,16 @@ priv fn scan(root: view str, target: view str) needs { std.sys.Fs, std.sys.Stdio
     let found = std.sync.Atomic.into_inner(move listed_at)
     reading.end_with(.Ok, [.Uint("packages", files.len()), .Uint("listed_ns", found - started)])
     if std.sync.Mutex.into_inner(move queue).failed { fail Refused { reason: "a folder below $root cannot be listed" } }
-    let read = std.perf.now_ns()
-    let places: Vec<Place> = Vec.filled(files.len(), Place { part: 0, from: 0, to: 0 })
-    let total: u64 = 0
-    let bytes_read: u64 = 0
-    let files_ns: u64 = 0
-    let parse_ns: u64 = 0
-    for at in 0..parts.len() {
-        let part: view Part = parts[at]
-        for i in 0..part.rows.len() {
-            let row = part.rows[i]
-            let to = if i + 1 < part.rows.len() { part.rows[i + 1].from } else { part.out.len() }
-            places[row.file] = Place { part: at, from: row.from, to }
-        }
-        total += part.out.len()
-        bytes_read += part.bytes_read
-        files_ns += part.files_ns
-        parse_ns += part.parse_ns
-    }
-    let made = Index { parts, places, order: files }
-    let done = std.perf.now_ns()
-    if target != "-" { std.Log.with_span("write", [.Uint("bytes", total)], || made.save(target)?)? }
-    let line = "{\"packages\":${made.order.len()},\"bytesRead\":$bytes_read,\"indexBytes\":$total,\"findMs\":${ms(found - started)},\"readMs\":${ms(read - started)},\"totalMs\":${ms(done - started)},\"threadFilesMs\":${ms(files_ns)},\"threadParseMs\":${ms(parse_ns)}}\n"
-    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+    let read_ns = std.perf.now_ns() - started
+    let (index, sums) = Index.of(move parts, move files)
+    Made { index, sums, found_ns: found - started, read_ns, damaged: 0 }
 }
 
-/// Where a file and its record are: in the `out` of a part.
-@derive(Copy)
-priv struct Place { part: u64, from: u64, to: u64 }
-
-/// Every record, where its thread put it.
-priv struct Index {
-    parts: Vec<Part>
-    /// By the number of the file.
-    places: Vec<Place>
-    /// The numbers of the files in byte order of their paths.
-    order: Vec<u32>
-}
-
-/// The path and the record of the `i`th file.
-priv fn Index.entry(x: Index, i: u64) -> [u8] from { x } {
-    let at = x.places[x.order[i]]
-    x.parts[at.part].out.view_range(at.from, at.to)
-}
-
-priv const WRITE: u64 = 1024 * 1024
-
-priv fn Index.save(x: Index, target: view str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = std.sys.Fs.open(target, .Truncate)?
-    defer std.sys.Fs.close_quiet(move file)
-    let ready = std.bytes.Bytes.with_capacity(WRITE * 2)
-    for i in 0..x.order.len() {
-        ready.push_bytes(x.entry(i))
-        if ready.len() >= WRITE {
-            std.sys.Fs.write_all(file, ready.view_of())?
-            ready.clear()
-        }
-    }
-    std.sys.Fs.write_all(file, ready.view_of())?
+/// A number for each thread.
+fn threads() -> Vec<u64> needs { std.tasks.Tasks } {
+    let out: Vec<u64> = []
+    for i in 0..std.tasks.Tasks.width() { out.push(i) }
+    out
 }
 
 priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }

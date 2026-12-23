@@ -1,0 +1,149 @@
+/// What a scan needs of the file table: every folder, and the files with a name that is asked for.
+///
+/// Several threads each fill a [[Table]] with a part of it. [[Tree]] puts them together.
+namespace ntfs
+
+/// A name of a folder or file, and the folder it is in.
+@derive(Copy)
+pub struct Name {
+    /// The entry of what has this name.
+    pub entry: u64
+    pub turn: u16
+    folder_turn: u16
+    len: u32
+    folder: u64
+    at: u64
+    /// Of a file: which one of [[Table]]`.files` it is, or [[ELSEWHERE]].
+    pub file: u32
+}
+
+/// The file has to be opened by its name.
+pub const ELSEWHERE: u32 = 0xFFFF_FFFF
+
+/// The folder of a name that is in another entry.
+const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+@derive(Copy)
+pub struct File {
+    pub size: u64
+    /// From here on the file reads as zeros, whatever is in its clusters.
+    pub valid: u64
+    priv from: u64
+    priv count: u64
+    /// Whether that is a part of `here` or of `runs`.
+    pub is_here: bool
+}
+
+pub struct Table {
+    priv shape: Shape
+    folders: Vec<Name>
+    /// Names of files in every folder of the volume.
+    files: Vec<Name>
+    /// Names that didn't fit in the first entry of a folder or a file.
+    loose: Vec<Name>
+    priv names: std.bytes.Bytes
+    priv stored: Vec<File>
+    priv runs: Vec<Run>
+    /// Small files are in the table itself.
+    priv here: std.bytes.Bytes
+    /// Entries in use that cannot be read.
+    pub damaged: u64
+}
+
+pub fn Table.new(shape: Shape) -> Table {
+    Table {
+        shape, folders: [], files: [], loose: [], names: std.bytes.Bytes.new(), stored: [], runs: [], here: std.bytes.Bytes.new(), damaged: 0
+    }
+}
+
+pub fn Table.name(t: Table, name: Name) -> [u8] from { t } { t.names.view_range(name.at, name.at + name.len.to_u64()) }
+
+/// The file of a name that has one.
+pub fn Table.file(t: Table, name: Name) -> File { t.stored[name.file] }
+
+/// Where a file is on the volume. Empty for one that is in the table.
+pub fn Table.runs_of(t: Table, file: File) -> [Run] from { t } {
+    let from = if file.is_here { 0 } else { file.from }
+    t.runs.view_of()[from..from + if file.is_here { 0 } else { file.count }]
+}
+
+pub fn Table.bytes_of(t: Table, file: File) -> [u8] from { t } { t.here.view_range(file.from, file.from + file.count) }
+
+/// Adds what entry `number` says. Its bytes are changed. `is_wanted` gets the name of a file.
+pub fn Table.add(mut t: Table, mut entry: [u8], number: u64, is_wanted: |[u8]| -> bool) {
+    match open_entry(mut entry) {
+        .Unused => {},
+        .Damaged => t.damaged += 1,
+        .Ready(head) => t.add_ready(entry, head, number, is_wanted),
+    }
+}
+
+priv fn Table.add_ready(mut t: Table, entry: [u8], head: Head, number: u64, is_wanted: |[u8]| -> bool) {
+    let files_before = t.files.len()
+    let folders_before = t.folders.len()
+    let kept = File { size: 0, valid: 0, from: 0, count: 0, is_here: true }
+    let is_elsewhere = false
+    let damaged = false
+    let at = head.attributes
+    while attribute(entry, at, mut damaged) is .Some(a) {
+        at = a.end
+        if a.kind < NAME {
+            if a.kind == LIST { is_elsewhere = true }
+            continue
+        }
+        // Attributes are in order of their kinds.
+        if a.kind == NAME {
+            t.add_name(entry, a, head, number, is_wanted)
+        } else if t.files.len() == files_before {
+            break
+        } else if a.kind == LINK {
+            is_elsewhere = true
+        } else if a.kind == DATA && !a.is_named && !is_elsewhere {
+            is_elsewhere = a.is_coded || !t.keep(entry, a, mut kept)
+        }
+    }
+    if damaged { t.damaged += 1 }
+    if head.is_folder && head.base == 0 && t.folders.len() == folders_before {
+        t.folders.push(Name { entry: number, turn: head.turn, folder_turn: 0, len: 0, folder: NOWHERE, at: 0, file: ELSEWHERE })
+    }
+    if t.files.len() == files_before { return }
+    let file = ELSEWHERE
+    if !is_elsewhere && !damaged {
+        file = t.stored.len().to_u32()
+        t.stored.push(kept)
+    }
+    for i in files_before..t.files.len() { t.files[i].file = file }
+}
+
+priv fn Table.add_name(mut t: Table, entry: [u8], a: Attribute, head: Head, number: u64, is_wanted: |[u8]| -> bool) {
+    let .Here { from, to } = a.kept else { return }
+    let .Some(n) = named(entry, from, to) else { return }
+    let at = t.names.len()
+    push_utf16(mut t.names, entry[n.from..n.to])
+    let name = Name {
+        entry: number, turn: head.turn, folder_turn: n.folder_turn, len: (t.names.len() - at).to_u32(), folder: n.folder, at, file: ELSEWHERE
+    }
+    if head.base != 0 { t.loose.push(Name { entry: head.base, ..name }) }
+    else if head.is_folder { t.folders.push(name) }
+    else if is_wanted(t.names.view_range(at, t.names.len())) { t.files.push(name) }
+    else { t.names.truncate(at) }
+}
+
+/// Keeps where the contents of a file are. False if only Windows can tell.
+priv fn Table.keep(mut t: Table, entry: [u8], a: Attribute, mut file: File) -> bool {
+    match a.kept {
+        .Here { from, to } => {
+            file = File { size: to - from, valid: to - from, from: t.here.len(), count: to - from, is_here: true }
+            t.here.push_bytes(entry[from..to])
+            true
+        },
+        .Outside { first, runs, size, valid } => {
+            let before = t.runs.len()
+            let ending = if first == 0 { unpack(entry[runs..a.end], 0, t.shape.clusters, mut t.runs) } else { Option<u64>.None }
+            file = File { size, valid, from: before, count: t.runs.len() - before, is_here: false }
+            if ending is .Some(clusters) && size <= clusters * t.shape.cluster { return true }
+            t.runs.truncate(before)
+            false
+        },
+    }
+}

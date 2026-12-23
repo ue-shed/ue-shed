@@ -1,0 +1,51 @@
+/// Where the parts of a volume are, as its first sector says.
+namespace ntfs
+
+/// Why a volume cannot be read this way.
+@derive(Copy, Eq, Show)
+pub enum Damage {
+    NotNtfs
+    /// Sizes that no version of Windows makes by default.
+    UnusualSizes
+    /// The file table doesn't say where all of itself is.
+    LostTable
+}
+
+@derive(Copy, Eq, Show)
+pub struct Shape {
+    pub sector: u64
+    /// Bytes in a cluster. Files are kept in whole clusters.
+    pub cluster: u64
+    pub clusters: u64
+    /// Bytes in an entry of the file table.
+    pub entry: u64
+    /// The cluster where the file table starts.
+    pub table: u64
+    pub serial: u64
+}
+
+/// How much of a volume [[Shape.read]] needs.
+pub const FIRST_SECTOR: u64 = 512
+
+priv const MOST_CLUSTER: u64 = 2 * 1024 * 1024
+/// Clusters that a number on the volume can count, so that sums of them don't overflow.
+const MOST_CLUSTERS: u64 = 1 << 40
+
+pub fn Shape.read(first: [u8]) -> Shape fails { Damage } {
+    if first.len < FIRST_SECTOR || first[3..11] != b"NTFS    " { fail Damage.NotNtfs }
+    let sector = std.bytes.load_u16_le(first, 0x0B).to_u64()
+    let per_cluster = first[0x0D].to_u64()
+    // More than 128 is a power of two with a minus.
+    let cluster = if per_cluster <= 128 { sector * per_cluster } else { sector << std.num.min(256 - per_cluster, 32) }
+    let per_entry = first[0x40].to_u64()
+    let entry = if per_entry < 128 { cluster * per_entry } else { 1 << std.num.min(256 - per_entry, 32) }
+    let is_usual = is_power(sector) && is_power(cluster) && is_power(entry)
+        && sector >= STRIDE && cluster >= sector && cluster <= MOST_CLUSTER && entry >= STRIDE && entry <= MOST_ENTRY
+    if !is_usual { fail Damage.UnusualSizes }
+    let clusters = std.bytes.load_u64_le(first, 0x28) / (cluster / sector)
+    let table = std.bytes.load_u64_le(first, 0x30)
+    if clusters > MOST_CLUSTERS || table >= clusters { fail Damage.UnusualSizes }
+    Shape { sector, cluster, clusters, entry, table, serial: std.bytes.load_u64_le(first, 0x48) }
+}
+
+priv fn is_power(n: u64) -> bool { n > 0 && n & (n - 1) == 0 }

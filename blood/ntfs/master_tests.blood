@@ -1,0 +1,89 @@
+namespace ntfs
+
+/// Reads from a volume that has only some clusters.
+priv fn read_from(places: [(u64, Vec<u8>)], at: u64, mut into: [u8]) -> bool {
+    for place in places {
+        if at >= place.0 && at + into.len <= place.0 + place.1.len() {
+            let _ = std.slice.copy_bytes(mut into, place.1.view_range(at - place.0, at - place.0 + into.len))
+            return true
+        }
+    }
+    false
+}
+
+priv fn page_of(entries: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for entry in entries { out.push_bytes(entry.view_of()) }
+    out.resize_u8(4096, 0)
+    out
+}
+
+test "a table in one entry" {
+    let d = Draft.file(1)
+    d.name(5, 5, "$$MFT", 3)
+    d.outside(0x80, 0, 0, 12 * 1024, 12 * 1024, [0x11, 1, 4, 0x11, 2, 50])
+    d.here(0xB0, [0b0000_0001, 0b0000_0100])
+    let places: Vec<(u64, Vec<u8>)> = [(4 * 4096, page_of([(move d).done()]))]
+    let m = Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }?
+    assert m.entries == 12
+    assert m.runs == [Run { from: 0, at: 4, len: 1 }, Run { from: 1, at: 54, len: 2 }]
+    assert m.has_used(0, 1) && !m.has_used(1, 10) && m.has_used(8, 11) && !m.has_used(11, 12)
+    // Past the bits nothing is known.
+    assert m.has_used(16, 17)
+}
+
+/// A line of the list that says which entry has which part of an attribute.
+priv fn line(kind: u64, first: u64, entry: u64) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(32, 0)
+    put(mut out, 0, kind, 4)
+    put(mut out, 4, 32, 2)
+    put(mut out, 8, first, 8)
+    put(mut out, 16, entry | (1 << 48), 8)
+    out
+}
+
+test "a table spread over entries" {
+    let list: Vec<u8> = []
+    for part in [line(0x10, 0, 0), line(0x80, 0, 0), line(0x80, 1, 2), line(0x80, 3, 3), line(0xB0, 0, 3)] { list.push_bytes(part.view_of()) }
+    let first = Draft.file(1)
+    first.here(0x20, list.view_of())
+    first.outside(0x80, 0, 0, 16 * 1024, 16 * 1024, [0x11, 1, 4])
+    let second = Draft.new(1, 1, 1 << 48)
+    second.outside(0x80, 0, 1, 0, 0, [0x11, 2, 50])
+    let third = Draft.new(1, 1, 1 << 48)
+    third.outside(0x80, 0, 3, 0, 0, [0x11, 1, 60])
+    third.outside(0xB0, 0, 0, 2, 2, [0x11, 1, 70])
+    let unused = Draft.new(1, 0, 0)
+    let places: Vec<(u64, Vec<u8>)> = [
+        (4 * 4096, page_of([(move first).done(), (move unused).done(), (move second).done(), (move third).done()]))
+        (70 * 4096, page_of([[0xFF, 0x80]]))
+    ]
+    let m = Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }?
+    assert m.entries == 16
+    assert m.runs == [Run { from: 0, at: 4, len: 1 }, Run { from: 1, at: 50, len: 2 }, Run { from: 3, at: 60, len: 1 }]
+    assert m.used == [0xFFu8, 0x80]
+}
+
+test "a table that isn't whole is refused" {
+    let gap = Draft.file(1)
+    gap.outside(0x80, 0, 1, 16 * 1024, 16 * 1024, [0x11, 1, 4])
+    let short = Draft.file(1)
+    short.outside(0x80, 0, 0, 16 * 1024, 16 * 1024, [0x11, 1, 4])
+    let none = Draft.file(1)
+    for bytes in [(move gap).done(), (move short).done(), (move none).done(), Vec.filled(1024, 0u8)] {
+        let places: Vec<(u64, Vec<u8>)> = [(4 * 4096, page_of([bytes.clone()]))]
+        let made = try Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }
+        assert made is .Err(.LostTable)
+    }
+    let nothing: Vec<(u64, Vec<u8>)> = []
+    assert (try Master.read(small_shape()) { at, mut into => read_from(nothing.view_of(), at, mut into) }) is .Err(.LostTable)
+}
+
+test "a table with an entry in two places is refused" {
+    let shape = small_shape()
+    shape.cluster = 512
+    let d = Draft.file(1)
+    d.outside(0x80, 0, 0, 3 * 1024, 3 * 1024, [0x11, 3, 4, 0x11, 3, 50])
+    let places: Vec<(u64, Vec<u8>)> = [(4 * 512, page_of([(move d).done()]))]
+    assert (try Master.read(shape) { at, mut into => read_from(places.view_of(), at, mut into) }) is .Err(.UnusualSizes)
+}

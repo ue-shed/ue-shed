@@ -1,0 +1,144 @@
+/// Reads of a volume that go on while a thread works on the bytes of earlier ones.
+///
+/// A [[Disk]] is one open handle for all threads. Every read has a [[Lane]] of its own: memory for the bytes, and
+/// what Windows needs to say when they are there. Windows writes to that memory after the call that started
+/// the read has returned, so a lane is linear: [[Lane.close]] waits for a read that still runs.
+namespace disk
+
+/// Why Windows refused, as one of its error numbers.
+@derive(Copy, Eq, Show)
+pub struct Refused { pub code: u32 }
+
+/// Opening a volume needs an administrator.
+pub const ACCESS_DENIED: u32 = 5
+
+@target(os: "windows")
+pub shareable extern service Kernel {
+    priv fn create_file(@ptr path: [u16], access: u32, share: u32, security: Option<Address>, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    priv fn create_event(security: Option<Address>, is_manual: i32, is_set: i32, name: Option<Address>) -> u64 = "CreateEventW";
+    priv fn read_file(handle: Option<Address>, @ptr mut room: [u8], len: u32, mut done: Option<Count>, @ptr mut call: [u64]) -> i32 = "ReadFile";
+    priv fn finish(handle: u64, @ptr mut call: [u64], mut done: u32, wait: i32) -> i32 = "GetOverlappedResult";
+    priv fn last_error() -> u32 = "GetLastError";
+    priv fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    /// Copies a text and returns where to. The one call here that says which address a buffer has.
+    priv fn copy_text(@ptr mut to: [u8], from: std.ffi.CStr, most: i32) -> u64 = "lstrcpynA";
+}
+
+@derive(Copy)
+@repr(transparent)
+priv struct Address { priv at: u64 }
+
+@derive(Copy)
+@repr(C)
+priv struct Count { n: u32 }
+
+priv fn address(at: u64) -> Option<Address> { if at == 0 { .None } else { .Some(Address { at }) } }
+
+priv const READ: u32 = 0x8000_0000
+priv const SHARE_ALL: u32 = 7
+priv const EXISTING: u32 = 3
+priv const OVERLAPPED: u32 = 0x4000_0000
+/// The bytes go straight to the lane, not through the memory where Windows keeps files.
+priv const UNBUFFERED: u32 = 0x2000_0000
+priv const NO_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+priv const PENDING: u32 = 997
+
+pub linear struct Disk { priv handle: u64 }
+
+/// `path` is `\\.\C:` for a volume, or a file.
+pub fn Disk.open(path: view str) -> Disk needs { Kernel } fails { Refused } {
+    let wide = std.utf16.utf8_to_utf16(path)
+    wide.push(0)
+    let handle = Kernel.create_file(wide.view_of(), READ, SHARE_ALL, .None, EXISTING, OVERLAPPED | UNBUFFERED, 0)
+    if handle == NO_HANDLE { fail Refused { code: Kernel.last_error() } }
+    Disk { handle }
+}
+
+pub fn Disk.close(move d: Disk) needs { Kernel } {
+    let Disk { handle } = move d
+    let _ = Kernel.close_handle(handle)
+}
+
+pub linear struct Lane {
+    priv room: Vec<u8>
+    /// The first byte of `room` at an address that a disk can write to.
+    priv start: u64
+    /// Windows' `OVERLAPPED`: two words of its own, the place on the volume, and the event.
+    priv call: Vec<u64>
+    priv event: u64
+    /// How many bytes the running read should give, or 0 when none runs.
+    priv running: u64
+    /// Bytes that a read gave.
+    len: u64
+}
+
+/// Reads start and end at multiples of this, which is a multiple of every sector size.
+pub const STEP: u64 = 4096
+
+/// A lane for reads of up to `most` bytes.
+pub fn Lane.open(most: u64) -> Lane needs { Kernel } fails { Refused } {
+    let size = std.num.max(most + STEP - 1, STEP) / STEP * STEP
+    let room: Vec<u8> = Vec.filled(size + STEP, 0)
+    let at = Kernel.copy_text(mut room[0..STEP], c"", 1)
+    let event = Kernel.create_event(.None, 1, 0, .None)
+    if event == 0 { fail Refused { code: Kernel.last_error() } }
+    Lane { room, start: (STEP - at % STEP) % STEP, call: Vec.filled(4, 0), event, running: 0, len: 0 }
+}
+
+pub fn Lane.close(move l: Lane, d: Disk) needs { Kernel } {
+    let _ = l.wait(d)
+    let Lane { event, .. } = move l
+    let _ = Kernel.close_handle(event)
+}
+
+pub fn Lane.most(l: Lane) -> u64 { l.room.len() - STEP }
+
+/// Starts reading `len` bytes at byte `at` of the volume, both multiples of its sector. Ends any earlier read.
+// Not inlined: a compiler that sees both ends may take the memory for unchanged in between.
+@inline(never)
+pub fn Lane.begin(mut l: Lane, d: Disk, at: u64, len: u64) -> bool needs { Kernel } requires len <= l.most() {
+    let _ = l.wait(d)
+    l.len = 0
+    l.call[0] = 0
+    l.call[1] = 0
+    l.call[2] = at
+    l.call[3] = l.event
+    let none: Option<Count> = .None
+    let has_ended = Kernel.read_file(address(d.handle), mut l.room[l.start..l.start + len], len.to_u32(), mut none, mut l.call.view_of_mut()) != 0
+    if !has_ended && Kernel.last_error() != PENDING { return false }
+    l.running = len
+    true
+}
+
+/// Waits for the read. False if it failed or gave fewer bytes than wanted.
+@inline(never)
+pub fn Lane.wait(mut l: Lane, d: Disk) -> bool needs { Kernel } {
+    if l.running == 0 { return false }
+    let done: u32 = 0
+    let is_done = Kernel.finish(d.handle, mut l.call.view_of_mut(), mut done, 1) != 0
+    let is_whole = is_done && done.to_u64() == l.running
+    l.len = done.to_u64()
+    l.running = 0
+    is_whole
+}
+
+/// The bytes of the read that [[Lane.wait]] waited for.
+pub fn Lane.bytes(l: Lane) -> [u8] from { l } { l.room.view_range(l.start, l.start + l.len) }
+
+pub fn Lane.bytes_mut(mut l: Lane) -> [u8] from { l } { l.room.slice_mut(l.start, l.start + l.len) }
+
+/// Reads any bytes of the volume and waits for them. An image may end before the last whole step.
+pub fn Lane.fetch(mut l: Lane, d: Disk, at: u64, mut into: [u8]) -> bool needs { Kernel } {
+    let got: u64 = 0
+    while got < into.len {
+        let from = (at + got) / STEP * STEP
+        let skip = at + got - from
+        let len = std.num.min(into.len - got, l.most() - skip)
+        if !l.begin(d, from, (skip + len + STEP - 1) / STEP * STEP) { return false }
+        let _ = l.wait(d)
+        if l.len < skip + len { return false }
+        let _ = std.slice.copy_bytes(mut into[got..got + len], l.bytes()[skip..skip + len])
+        got += len
+    }
+    true
+}

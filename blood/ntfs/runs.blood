@@ -1,0 +1,70 @@
+/// Which clusters of the volume a file is in.
+namespace ntfs
+
+/// Clusters of a file that lie one after another.
+@derive(Copy, Eq, Show)
+pub struct Run {
+    /// The first, counted from the start of the file.
+    pub from: u64
+    /// Where that is on the volume, or [[HOLE]].
+    pub at: u64
+    pub len: u64
+}
+
+/// These clusters aren't on the volume. They read as zeros.
+pub const HOLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
+
+/// Unpacks a list of runs that starts with cluster `from` of the file and adds them to `runs`. Gives the cluster
+/// after the last, or none if the list is damaged.
+///
+/// Each run is a byte with two sizes, its length in that many bytes, and how far it starts from the run before. A hole has no
+/// second number. A 0 ends the list.
+fn unpack(packed: [u8], from: u64, clusters: u64, mut runs: Vec<Run>) -> Option<u64> {
+    let i: u64 = 0
+    let next = from
+    let place: i64 = 0
+    while i < packed.len && packed[i] != 0 {
+        let len_size = (packed[i] & 15).to_u64()
+        let step_size = (packed[i] >> 4).to_u64()
+        i += 1
+        if len_size == 0 || len_size > 8 || step_size > 8 || i + len_size + step_size > packed.len { return .None }
+        let len = signed(packed[i..i + len_size])
+        i += len_size
+        if len <= 0 || len > MOST_CLUSTERS.to_i64() || next + len.to_u64() > MOST_CLUSTERS { return .None }
+        let run = Run { from: next, at: HOLE, len: len.to_u64() }
+        if step_size > 0 {
+            let step = signed(packed[i..i + step_size])
+            i += step_size
+            if step > MOST_CLUSTERS.to_i64() || step < 0 - MOST_CLUSTERS.to_i64() { return .None }
+            place += step
+            if place < 0 || place.to_u64() + run.len > clusters { return .None }
+            run.at = place.to_u64()
+        }
+        runs.push(run)
+        next += run.len
+    }
+    .Some(next)
+}
+
+/// The little-endian number in up to 8 bytes, of which the last has the sign.
+@overflow(wrap)
+priv fn signed(bytes: [u8]) -> i64 {
+    let n: u64 = if bytes[bytes.len - 1] >= 128 { 0xFFFF_FFFF_FFFF_FFFF } else { 0 }
+    let i = bytes.len
+    while i > 0 {
+        i -= 1
+        n = (n << 8) | bytes[i].to_u64()
+    }
+    n.to_i64()
+}
+
+/// The run that has cluster `cluster` of a file. They are in order.
+pub fn run_with(runs: [Run], cluster: u64) -> Option<Run> {
+    let low: u64 = 0
+    let high = runs.len
+    while low < high {
+        let middle = (low + high) / 2
+        if runs[middle].from + runs[middle].len <= cluster { low = middle + 1 } else { high = middle }
+    }
+    if low < runs.len && runs[low].from <= cluster { .Some(runs[low]) } else { .None }
+}

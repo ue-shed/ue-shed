@@ -1,0 +1,161 @@
+/// Making the records of packages, wherever their bytes come from.
+namespace scan
+
+const PROBE: u64 = 16 * 1024
+const MIN_SKIP: u64 = 16 * 1024
+const MAX_SUMMARY: u64 = 1024 * 1024
+const MAX_HEADER: u64 = 256 * 1024 * 1024
+
+/// Why a file has no record.
+@derive(Copy)
+enum Reason {
+    Unreadable
+    TooLarge
+    Refused(uasset.Failure)
+}
+
+/// What one thread read.
+struct Part {
+    reader: index.Reader
+    input: Vec<u8>
+    mounted: std.bytes.Bytes
+    out: std.bytes.Bytes
+    /// Each file by its number, and where it starts in `out`.
+    rows: Vec<Row>
+    bytes_read: u64
+    /// Where the thread's time went, in nanoseconds: opening, reading and closing files, and the rest.
+    files_ns: u64
+    parse_ns: u64
+    /// When the record at hand was begun, and `files_ns` then.
+    priv began: (u64, u64)
+}
+
+@derive(Copy)
+struct Row { file: u32, from: u64 }
+
+fn Part.new() -> Part {
+    Part {
+        reader: index.Reader.new(), input: [], mounted: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), rows: [], bytes_read: 0, files_ns: 0, parse_ns: 0, began: (0, 0)
+    }
+}
+
+/// Starts the record of file `name` in `folder`. [[Part.finish]] ends it.
+fn Part.begin(mut p: Part, folder: view str, name: [u8], file: u32) {
+    p.rows.push(Row { file, from: p.out.len() })
+    let slash: view str = if folder.len == 0 { "" } else { "/" }
+    p.out.push_u32_le((folder.len + slash.len + name.len).to_u32())
+    p.out.push_str(folder)
+    p.out.push_str(slash)
+    p.out.push_bytes(name)
+    p.mounted.clear()
+    p.mounted.push_str("/Game/")
+    p.mounted.push_str(folder)
+    p.mounted.push_str(slash)
+    p.mounted.push_bytes(stem(name))
+    p.began = (std.perf.now_ns(), p.files_ns)
+}
+
+/// Adds the record that was made, or why there is none.
+fn Part.finish(mut p: Part, made: Result<(), Reason>) {
+    match made {
+        .Ok(_) => {
+            p.out.push_u32_le(0)
+            p.out.push_bytes(p.reader.record.view_of())
+        },
+        .Err(reason) => p.out.push_u32_le(code(reason)),
+    }
+    p.parse_ns += std.perf.now_ns() - p.began.0 - (p.files_ns - p.began.1)
+}
+
+priv fn code(reason: Reason) -> u32 {
+    match reason {
+        .Refused(f) => match f.fault.kind() {
+            .MalformedData => 1,
+            .ResourceLimit => 2,
+            .UnsupportedFormat => 3,
+            .UnsupportedVersion => 4,
+            .UnsupportedCapability => 5,
+        },
+        .TooLarge => 2,
+        .Unreadable => 6,
+    }
+}
+
+/// Makes the record of the package at `place`.
+fn Part.read_file(mut p: Part, place: view str) needs { std.sys.Fs, std.os.Libc } fails { Reason } {
+    let started = std.perf.now_ns()
+    let fd = std.sys.Fs.open(place, .Read) catch { _ => fail Reason.Unreadable }
+    let size = std.sys.Fs.size(fd) catch { _ => 0 }
+    let position: u64 = 0
+    p.files_ns += std.perf.now_ns() - started
+    let made = try p.read(size) { from, mut into =>
+        // Not `pread`: on Windows that opens the file once more.
+        if from != position { position = fd.lseek(from.to_i64(), 0) catch { _ => return false } }
+        let got: u64 = 0
+        while got < into.len {
+            let more = fd.read(mut into[got..]) catch { _ => return false }
+            if more == 0 { return false }
+            got += more
+        }
+        position += got
+        true
+    }
+    let ending = std.perf.now_ns()
+    std.os.close_quiet(move fd)
+    p.files_ns += std.perf.now_ns() - ending
+    if made is .Err(reason) { fail reason }
+}
+
+/// Makes the record of a package of `size` bytes from as few of them as possible. `fill` gets those from a place in the
+/// file on, or gives false.
+fn Part.read(mut p: Part, size: u64, fill: |u64, mut [u8]| -> bool) fails { Reason } {
+    let loaded = std.num.min(PROBE, size)
+    p.load(0, loaded, fill)?
+    let extent = index.Extent { header: 0, unread_from: 0, unread_to: 0 }
+    loop {
+        match (try p.reader.read_summary(p.input.view_range(0, loaded), size)) {
+            .Ok(read) => {
+                extent = read
+                break
+            },
+            .Err(f) => {
+                let most = std.num.min(MAX_SUMMARY, size)
+                if !(f.fault.kind() is .MalformedData) || loaded >= most { fail Reason.Refused(f) }
+                let more = std.num.min(loaded * 2, most)
+                p.load(loaded, more, fill)?
+                loaded = more
+            },
+        }
+    }
+    let header = extent.header.to_u64()
+    if header > MAX_HEADER { fail Reason.TooLarge }
+    let from = std.num.max(extent.unread_from.to_u64(), loaded)
+    let to = extent.unread_to.to_u64()
+    if to >= from + MIN_SKIP {
+        p.load(loaded, from, fill)?
+        p.load(to, header, fill)?
+        if p.parse(header, (from.to_u32(), to.to_u32()), size) is .None { return }
+        p.load(from, to, fill)?
+    } else if header > loaded {
+        p.load(loaded, header, fill)?
+    }
+    if p.parse(header, (0, 0), size) is .Some(f) { fail Reason.Refused(f) }
+}
+
+priv fn Part.parse(mut p: Part, header: u64, unread: (u32, u32), size: u64) -> Option<uasset.Failure> {
+    match (try p.reader.read(p.input.view_range(0, header), unread, size, p.mounted.view_of())) {
+        .Ok(_) => .None,
+        .Err(f) => .Some(f),
+    }
+}
+
+/// Fills bytes `from..to` of `input` with those of the file.
+priv fn Part.load(mut p: Part, from: u64, to: u64, fill: |u64, mut [u8]| -> bool) fails { Reason } {
+    if from >= to { return }
+    if p.input.len() < to { p.input.resize_u8(to, 0) }
+    let started = std.perf.now_ns()
+    let is_filled = fill(from, mut p.input[from..to])
+    p.files_ns += std.perf.now_ns() - started
+    if !is_filled { fail Reason.Unreadable }
+    p.bytes_read += to - from
+}

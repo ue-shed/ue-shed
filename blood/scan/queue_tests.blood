@@ -71,7 +71,7 @@ test "a folder that cannot be listed is remembered" {
 }
 
 test "only a package's extension is taken off" {
-    assert stem("a/b.uasset") == "a/b"
-    assert stem("a/b.umap") == "a/b"
-    assert stem("a/b.uexp") == "a/b.uexp"
+    assert stem(b"a/b.uasset") == b"a/b"
+    assert stem(b"a/b.umap") == b"a/b"
+    assert !is_package(b"a/b.uexp")
 }

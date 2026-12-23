@@ -1,0 +1,5 @@
+/// Reads the file table of an NTFS volume from its bytes. Nothing here opens a disk.
+Package {
+    name: "ntfs"
+    caps: []
+}

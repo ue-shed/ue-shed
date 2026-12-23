@@ -2,7 +2,7 @@
 Package {
     name: "scan"
     entry: "scan.main"
-    deps: [Dep { name: "uasset", caps: [] }, Dep { name: "index", caps: [] }, Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }]
+    deps: [Dep { name: "uasset", caps: [] }, Dep { name: "index", caps: [] }, Dep { name: "ntfs", caps: [] }, Dep { name: "disk", caps: [] }, Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }]
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
     ffi: Ffi {}
 }

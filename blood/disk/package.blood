@@ -1,0 +1,7 @@
+/// Reads a whole volume, or an image of one, past Windows' handling of files. It cannot write. Its tests are in `scan`,
+/// which may make files.
+Package {
+    name: "disk"
+    caps: []
+    ffi: Ffi { symbols: ["CreateFileW", "CreateEventW", "ReadFile", "GetOverlappedResult", "GetLastError", "CloseHandle", "lstrcpynA"] }
+}

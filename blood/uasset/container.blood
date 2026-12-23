@@ -14,6 +14,8 @@ priv struct Member {
     /// Whether one of these that decodes keeps the container raw if something after it fails.
     is_speculative: bool
     is_container: bool
+    /// Whether it is a struct that can only be a tagged stream.
+    is_stream: bool
     quick: Quick
 }
 
@@ -47,7 +49,11 @@ priv fn Decoder.judge_member(mut w: Decoder, input: [u8], t: TypeId, role: Slot,
     let quick = w.quick_of(input, t)
     // A boolean has a byte of its own here, and a date is a stream.
     if is_speculative || quick.from == .Flag || quick.kind == .DateTime { quick = Quick {} }
-    Member { role, t, kind, written, is_speculative, is_container: is_container(w.types.sym(t)), quick }
+    let sym = w.types.sym(t)
+    // Every struct that is read in a way of its own has a name that the parser knows, or has none at all.
+    // The latter counts as having a layout.
+    let is_stream = sym == .StructProperty && written == .Tagged && kind.name == .Other && !kind.has_layout && !w.types.is_user_struct(t)
+    Member { role, t, kind, written, is_speculative, is_container: is_container(sym), is_stream, quick }
 }
 
 /// The least a member takes in the file.
@@ -245,6 +251,11 @@ priv fn Decoder.map_entries(mut w: Decoder, mut c: cursor.Cur, first: Member, se
 
 @inline
 priv fn Decoder.slot(mut w: Decoder, mut c: cursor.Cur, m: Member, scope: Scope, mut used_layout: bool) fails { Failure } {
+    if m.is_stream {
+        if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.ValueDepth, .Whole) }
+        w.tagged_struct(mut c, .Struct(m.t), true, scope)?
+        return
+    }
     if !w.member_value(mut c, m.t, m.kind, m.written, true, scope)? {
         fail c.fault(.UnsupportedElement { slot: m.role, type_name: w.types.name(m.t) }, .Whole)
     }

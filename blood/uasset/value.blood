@@ -418,20 +418,32 @@ fn Decoder.struct_of(mut w: Decoder, mut c: cursor.Cur, t: TypeId, kind: StructK
             if is_known && w.known_struct(mut c, kind.name, scope)? { return true }
         }
     }
-    let nested = w.nested(scope)
-    let owner: Owner = if is_user { .Other } else { .Struct(t) }
-    let m = w.mark()
-    let at = w.doc.len()
-    let _ = w.stream(mut c, owner, nested)?
     if !is_user && kind.name == .DataTableRowHandle {
+        let m = w.mark()
+        let at = w.doc.len()
+        let _ = w.stream(mut c, .Struct(t), w.nested(scope))?
         w.shorten_row_handle(c, m, at)?
         return true
     }
-    if slot && scope.filtered && w.filter.omit && w.doc.len() == at + 1 {
-        w.doc.rewind(m.doc)
+    w.tagged_struct(mut c, if is_user { .Other } else { .Struct(t) }, slot, scope)?
+    true
+}
+
+/// Reads a struct that is a tagged stream. `slot` is as for [[Decoder.struct_of]].
+@inline
+fn Decoder.tagged_struct(mut w: Decoder, mut c: cursor.Cur, owner: Owner, slot: bool, scope: Scope) fails { Failure } {
+    let nested = w.nested(scope)
+    if !slot || !scope.filtered || !w.filter.omit {
+        let _ = w.stream(mut c, owner, nested)?
+        return
+    }
+    let m = w.doc.mark()
+    let at = w.doc.len()
+    let _ = w.stream(mut c, owner, nested)?
+    if w.doc.len() == at + 1 {
+        w.doc.rewind(m)
         w.doc.raw(.NotRequested)
     }
-    true
 }
 
 /// Makes a row handle of the stream at `at` when it has both a table and a row. Either is left out of a

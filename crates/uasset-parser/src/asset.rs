@@ -1422,18 +1422,7 @@ fn decode_enum_data(
     let cpp_form = enum_cpp_form(raw_form, cpp_form_offset)?;
     skip_enum_underlying_type(reader, context, object_path)?;
 
-    let display_names = display_name_map(context.package, properties);
-    let entries = raw_entries
-        .into_iter()
-        .map(|(name, value)| EnumEntry {
-            name,
-            value,
-            display_name: display_names
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, source)| source.clone()),
-        })
-        .collect();
+    let entries = enum_entries(context.package, properties, cpp_form, raw_entries);
 
     Ok(SourceEnumData { cpp_form, entries })
 }
@@ -1532,32 +1521,65 @@ impl AssetDecoder for EnumDecoder {
     }
 }
 
-/// Collects the `DisplayNameMap` (`TMap<FName, FText>`) entries from a decoded
-/// `UUserDefinedEnum` property stream as `(qualified name, display string)`
-/// pairs. Returns empty when the map is absent or carries unexpected value types.
-fn display_name_map(package: &Package, properties: &PropertyStream) -> Vec<(NameRef, String)> {
-    let Some(record) = properties
-        .records
-        .iter()
-        .find(|record| package.resolve_name_str(record.name) == Some("DisplayNameMap"))
-    else {
-        return Vec::new();
-    };
-    let PropertyValue::Map(entries) = &record.value else {
-        return Vec::new();
-    };
+/// Joins an enum's saved entries with their display names.
+///
+/// `UUserDefinedEnum::GetDisplayNameTextByIndex` looks an entry up in the `DisplayNameMap`
+/// (`TMap<FName, FText>`) by `UEnum::GetNameStringByIndex`, which leaves the enum's own name out:
+/// `E_Color::Red` is saved under `Red` (UserDefinedEnum.cpp and Enum.cpp, UE 4.27/5.7/5.8).
+/// Entries have distinct names, so each display name is used once.
+fn enum_entries(
+    package: &Package,
+    properties: &PropertyStream,
+    cpp_form: EnumCppForm,
+    entries: Vec<(NameRef, i64)>,
+) -> Vec<EnumEntry> {
+    let mut display_names = display_name_map(package, properties);
     entries
-        .iter()
-        .filter_map(|entry| {
-            let PropertyValue::Name(name) = entry.key else {
-                return None;
-            };
-            let PropertyValue::Text(text) = &entry.value else {
-                return None;
-            };
-            Some((name, text.source.clone()))
+        .into_iter()
+        .map(|(name, value)| {
+            let display_name = package.name_base(name).and_then(|qualified| {
+                let short = match cpp_form {
+                    EnumCppForm::Regular => qualified,
+                    _ => qualified.split_once("::")?.1,
+                };
+                display_names
+                    .remove(&(short.to_ascii_lowercase(), name.number()))
+                    .map(str::to_owned)
+            });
+            EnumEntry {
+                name,
+                value,
+                display_name,
+            }
         })
         .collect()
+}
+
+/// The display strings of a decoded `UUserDefinedEnum` property stream by entry name. Names compare
+/// as `FName` does, without case, and the first of two equal ones counts. Empty when the map is
+/// absent or carries unexpected value types.
+fn display_name_map<'a>(
+    package: &Package,
+    properties: &'a PropertyStream,
+) -> std::collections::HashMap<(String, u32), &'a str> {
+    let mut names = std::collections::HashMap::new();
+    let map = properties
+        .records
+        .iter()
+        .find(|record| package.resolve_name_str(record.name) == Some("DisplayNameMap"));
+    if let Some(PropertyValue::Map(entries)) = map.map(|record| &record.value) {
+        for entry in entries {
+            if let PropertyValue::Name(name) = entry.key
+                && let PropertyValue::Text(text) = &entry.value
+                && let Some(base) = package.name_base(name)
+            {
+                names
+                    .entry((base.to_ascii_lowercase(), name.number()))
+                    .or_insert(text.source.as_str());
+            }
+        }
+    }
+    names
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2855,6 +2877,7 @@ fn read_saved_text_at_depth(
         ));
     }
 
+    let start = reader.tell();
     let _flags = reader.read_i32(&format_args!("{path}.Flags"))?;
     match reader.read_i8(&format_args!("{path}.HistoryType"))? {
         -1 => {
@@ -2928,7 +2951,18 @@ fn read_saved_text_at_depth(
                 )?;
                 arguments.push(NamedTextFormatArgument { name, value });
             }
-            let source = render_named_text_format(&format.source, &arguments);
+            let limit = crate::codec::rendered_text_limit(
+                reader.tell() - start,
+                &format,
+                arguments.iter().map(|argument| &argument.value),
+            );
+            let source =
+                render_named_text_format(&format.source, &arguments, limit).ok_or_else(|| {
+                    AssetError::new(
+                        AssetErrorKind::ResourceLimit,
+                        format!("{path} renders more than {limit} bytes of text"),
+                    )
+                })?;
             Ok(TextValue {
                 source,
                 history: TextHistory::NamedFormat { format, arguments },
@@ -2992,27 +3026,70 @@ fn read_text_format_argument(
     }
 }
 
-fn render_named_text_format(format: &str, arguments: &[NamedTextFormatArgument]) -> String {
-    arguments
-        .iter()
-        .fold(format.to_owned(), |rendered, argument| {
-            rendered.replace(
-                &format!("{{{}}}", argument.name),
-                &render_text_format_argument(&argument.value),
-            )
-        })
-}
-
-fn render_text_format_argument(value: &TextFormatArgumentValue) -> String {
-    match value {
-        TextFormatArgumentValue::Int(value) => value.to_string(),
-        TextFormatArgumentValue::UInt(value) | TextFormatArgumentValue::Gender(value) => {
-            value.to_string()
-        }
-        TextFormatArgumentValue::Float(value) => value.to_string(),
-        TextFormatArgumentValue::Double(value) => value.to_string(),
-        TextFormatArgumentValue::Text(value) => value.source.clone(),
+/// Fills a format's `{Name}` arguments in one pass, as `FTextFormatData::Format_NoLock` does
+/// (TextFormatter.cpp, UE 4.27/5.7/5.8): inserted text is never a pattern itself, an unknown name
+/// stays as written, and a backtick makes the next `` ` ``, `{`, `}` or `|` plain. Argument
+/// modifiers such as `|plural(...)` depend on the locale, so unlike in Unreal they are plain text
+/// after their value, in which `{Name}` is filled in too.
+///
+/// Returns `None` when the text is longer than `limit` bytes.
+fn render_named_text_format(
+    format: &str,
+    arguments: &[NamedTextFormatArgument],
+    limit: usize,
+) -> Option<String> {
+    let mut values = std::collections::HashMap::with_capacity(arguments.len());
+    for argument in arguments {
+        values
+            .entry(argument.name.as_str())
+            .or_insert(&argument.value);
     }
+    let mut rendered = String::new();
+    let mut append = |text: &str| crate::codec::append_rendered_text(&mut rendered, text, limit);
+    let mut tail = format;
+    let mut closes = true;
+    while let Some(start) = tail.find(['`', '{']) {
+        append(&tail[..start])?;
+        let (pattern, rest) = tail[start..].split_at(1);
+        tail = rest;
+        if pattern == "`" {
+            if rest.starts_with(['`', '{', '}', '|']) {
+                append(&rest[..1])?;
+                tail = &rest[1..];
+            } else {
+                append(pattern)?;
+            }
+            continue;
+        }
+        let argument = if closes { rest.split_once('}') } else { None };
+        let Some((name, rest)) = argument else {
+            closes = false; // Nor does any later brace, so don't search the rest again.
+            append(pattern)?;
+            continue;
+        };
+        if name.is_empty() {
+            append("{}")?;
+            tail = rest;
+            continue;
+        }
+        match values.get(name) {
+            Some(TextFormatArgumentValue::Text(value)) => append(&value.source)?,
+            Some(TextFormatArgumentValue::UInt(value) | TextFormatArgumentValue::Gender(value)) => {
+                append(&value.to_string())?
+            }
+            Some(TextFormatArgumentValue::Int(value)) => append(&value.to_string())?,
+            Some(TextFormatArgumentValue::Float(value)) => append(&value.to_string())?,
+            Some(TextFormatArgumentValue::Double(value)) => append(&value.to_string())?,
+            None => {
+                append(pattern)?;
+                append(name)?;
+                append("}")?;
+            }
+        }
+        tail = rest;
+    }
+    append(tail)?;
+    Some(rendered)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -4086,18 +4163,22 @@ fn consume_uobject_export_footer_lenient(
     }
 }
 
-fn decode_simple_curve_keys(
-    source: &[u8],
+/// Opens a curve's saved `Keys` and returns the reader at the first key with the key count, which
+/// its bytes can hold. `None` when the curve has no `Keys`.
+fn read_curve_key_count<'a>(
+    source: &'a [u8],
     package: &Package,
     stream: &PropertyStream,
     path: &str,
-) -> Result<Vec<CurveKey>, AssetError> {
+    curve: &str,
+    key_bytes: usize,
+) -> Result<Option<(crate::archive::Reader<'a>, usize)>, AssetError> {
     let Some(record) = stream
         .records
         .iter()
         .find(|record| package.resolve_name_str(record.name) == Some("Keys"))
     else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     if package.resolve_name_str(record.type_name.name) != Some("ArrayProperty") {
         return Err(AssetError::new(
@@ -4114,15 +4195,55 @@ fn decode_simple_curve_keys(
     if count < 0 {
         return Err(AssetError::new(
             AssetErrorKind::MalformedData,
-            format!("negative SimpleCurve key count {count}"),
+            format!("negative {curve} key count {count}"),
         ));
+    }
+    let versions = &package.summary.versions;
+    if versions.uses_legacy_property_tags() {
+        // An array of structs saves one tag for its elements after their count, until
+        // PROPERTY_TAG_COMPLETE_TYPE_NAME (UE 4.27 PropertyArray.cpp, FArrayProperty::SerializeItem).
+        let path = format!("{path}.Keys.InnerTag");
+        let name = payload.read_name_ref(&format_args!("{path}.Name"))?;
+        let tag = crate::property::read_legacy_property_tag(
+            &mut payload,
+            versions,
+            &package.names,
+            name,
+            &path,
+        )?;
+        let element = tag.type_name.parameters.first();
+        if package.resolve_name_str(tag.type_name.name) != Some("StructProperty")
+            || element.and_then(|element| package.resolve_name_str(element.name))
+                != Some(&format!("{curve}Key"))
+            || payload.remaining() != 0
+        {
+            return Err(AssetError::new(
+                AssetErrorKind::MalformedData,
+                format!("{path} does not describe all of the keys as {curve}Key"),
+            ));
+        }
+        payload = reader.bounded(tag.payload, &path)?;
     }
     let capacity = payload.checked_vec_capacity::<CurveKey>(
         crate::convert::usize_from_checked(count),
-        8,
+        key_bytes,
         &format_args!("{path}.Keys.Count"),
     )?;
-    let mut keys = Vec::with_capacity(capacity);
+    Ok(Some((payload, capacity)))
+}
+
+fn decode_simple_curve_keys(
+    source: &[u8],
+    package: &Package,
+    stream: &PropertyStream,
+    path: &str,
+) -> Result<Vec<CurveKey>, AssetError> {
+    let Some((mut payload, count)) =
+        read_curve_key_count(source, package, stream, path, "SimpleCurve", 8)?
+    else {
+        return Ok(Vec::new());
+    };
+    let mut keys = Vec::with_capacity(count);
     for index in 0..count {
         keys.push(CurveKey::Simple(SimpleCurveKey {
             time: payload.read_f32(&format_args!("{path}.Keys[{index}].Time"))?,
@@ -4147,37 +4268,12 @@ fn decode_rich_curve_keys(
     stream: &PropertyStream,
     path: &str,
 ) -> Result<Vec<CurveKey>, AssetError> {
-    let Some(record) = stream
-        .records
-        .iter()
-        .find(|record| package.resolve_name_str(record.name) == Some("Keys"))
+    let Some((mut payload, count)) =
+        read_curve_key_count(source, package, stream, path, "RichCurve", 27)?
     else {
         return Ok(Vec::new());
     };
-    if package.resolve_name_str(record.type_name.name) != Some("ArrayProperty") {
-        return Err(AssetError::new(
-            AssetErrorKind::MalformedData,
-            format!("{path}.Keys is not an ArrayProperty"),
-        ));
-    }
-
-    let reader = crate::archive::Reader::new(source);
-    let mut payload = reader
-        .bounded(record.payload, &format_args!("{path}.Keys.Payload"))
-        .map_err(AssetError::from)?;
-    let count = payload.read_i32(&format_args!("{path}.Keys.Count"))?;
-    if count < 0 {
-        return Err(AssetError::new(
-            AssetErrorKind::MalformedData,
-            format!("negative RichCurve key count {count}"),
-        ));
-    }
-    let capacity = payload.checked_vec_capacity::<CurveKey>(
-        crate::convert::usize_from_checked(count),
-        27,
-        &format_args!("{path}.Keys.Count"),
-    )?;
-    let mut keys = Vec::with_capacity(capacity);
+    let mut keys = Vec::with_capacity(count);
     for index in 0..count {
         keys.push(CurveKey::Rich(RichCurveKey {
             interp_mode: payload.read_u8(&format_args!("{path}.Keys[{index}].InterpMode"))?,
@@ -4567,6 +4663,13 @@ mod tests {
         assert_eq!(error.kind(), AssetErrorKind::ResourceLimit);
     }
 
+    fn saved_text(has_dev_notes: bool) -> SavedText<'static> {
+        SavedText {
+            has_dev_notes,
+            package: None,
+        }
+    }
+
     #[test]
     fn reads_string_table_ftext_framing_and_needs_the_name_table() {
         let mut bytes = Vec::new();
@@ -4577,15 +4680,8 @@ mod tests {
         push_fstring(&mut bytes, "Farewell");
 
         let mut reader = Reader::new(&bytes);
-        let error = read_saved_text(
-            &mut reader,
-            "DefaultTextValue",
-            SavedText {
-                has_dev_notes: false,
-                package: None,
-            },
-        )
-        .unwrap_err();
+        let error =
+            read_saved_text(&mut reader, "DefaultTextValue", saved_text(false)).unwrap_err();
         assert_eq!(error.kind(), AssetErrorKind::MalformedData);
         assert!(error.message().contains("unresolved table ID"));
         // The whole history was read before the table ID was resolved.
@@ -4601,15 +4697,7 @@ mod tests {
         push_fstring(&mut bytes, "X");
 
         let mut reader = Reader::new(&bytes);
-        let text = read_saved_text(
-            &mut reader,
-            "FriendlyName",
-            SavedText {
-                has_dev_notes: false,
-                package: None,
-            },
-        )
-        .unwrap();
+        let text = read_saved_text(&mut reader, "FriendlyName", saved_text(false)).unwrap();
         assert_eq!(text.source, "X");
         assert_eq!(text.history, TextHistory::None);
         assert_eq!(reader.remaining(), 0);
@@ -4646,15 +4734,7 @@ mod tests {
             push_base_text(&mut bytes, "X");
 
             let mut reader = Reader::new(&bytes);
-            let text = read_saved_text(
-                &mut reader,
-                "FriendlyName",
-                SavedText {
-                    has_dev_notes: false,
-                    package: None,
-                },
-            )
-            .unwrap();
+            let text = read_saved_text(&mut reader, "FriendlyName", saved_text(false)).unwrap();
             assert_eq!(text.source, "Return Value X");
             let TextHistory::NamedFormat { format, arguments } = text.history else {
                 panic!("expected named-format history");
@@ -4662,6 +4742,99 @@ mod tests {
             assert_eq!(format.source, "{PinDisplayName} {ProtoPinDisplayName}");
             assert_eq!(arguments.len(), 2);
             assert_eq!(reader.remaining(), 0);
+        }
+    }
+
+    #[test]
+    fn a_named_format_is_filled_in_one_pass() {
+        let text = |source: &str| {
+            TextFormatArgumentValue::Text(Box::new(TextValue {
+                source: source.to_owned(),
+                history: TextHistory::None,
+            }))
+        };
+        let arguments = [
+            ("a", text("{b}`{c}")),
+            ("b", text("B")),
+            ("a", text("second a")),
+            ("n", TextFormatArgumentValue::Int(-3)),
+            ("", text("nameless")),
+        ]
+        .map(|(name, value)| NamedTextFormatArgument {
+            name: name.to_owned(),
+            value,
+        });
+        for (format, expected) in [
+            ("", ""),
+            ("plain }| text", "plain }| text"),
+            // Inserted text is not a pattern, and the first of two equal names counts.
+            ("{a}{b}", "{b}`{c}B"),
+            ("{A} {missing} {}", "{A} {missing} {}"),
+            ("{n}|plural(one=x,other=y)", "-3|plural(one=x,other=y)"),
+            ("`{a`} `` `| `x `", "{a} ` | `x `"),
+            ("{b} {b {b}", "B {b {b}"),
+            ("{b} {b `{ {a", "B {b { {a"),
+            ("é{b}猫", "éB猫"),
+        ] {
+            let render = |limit| render_named_text_format(format, &arguments, limit);
+            assert_eq!(
+                render(expected.len()).as_deref(),
+                Some(expected),
+                "{format}"
+            );
+            if !expected.is_empty() {
+                assert_eq!(render(expected.len() - 1), None, "{format}");
+            }
+        }
+    }
+
+    /// A format can repeat its arguments and formats nest, so a few saved bytes can ask for any
+    /// amount of text.
+    #[test]
+    fn nested_formats_cannot_render_far_more_than_was_saved() {
+        /// Each format repeats the text inside it, the last of `repeats` around all others.
+        fn nested(bytes: &mut Vec<u8>, repeats: &[usize], text: &str) {
+            push_i32(bytes, 0); // flags
+            let template = repeats.last().map(|count| "{a}".repeat(*count));
+            if template.is_some() {
+                bytes.push(1); // NamedFormat
+                push_i32(bytes, 0); // format-text flags
+            }
+            bytes.push(0); // Base
+            for value in ["", "", template.as_deref().unwrap_or(text)] {
+                push_fstring(bytes, value);
+            }
+            if let Some((_, inner)) = repeats.split_last() {
+                push_i32(bytes, 1); // named arguments
+                push_fstring(bytes, "a");
+                bytes.push(4); // Text
+                nested(bytes, inner, text);
+            }
+        }
+        let long = "text".repeat(256);
+        for (repeats, text, fits) in [
+            (&[8][..], "text", true),
+            (&[8; 3], "text", true),
+            (&[8; 5], "text", false),
+            (&[8; 12], "text", false),
+            // The history keeps what every format in it rendered.
+            (&[1; 12], &long, true),
+            (&[32, 1], &long, true),
+            (&[32, 1, 1, 1, 1], &long, false),
+        ] {
+            let mut bytes = Vec::new();
+            nested(&mut bytes, repeats, text);
+            assert!(bytes.len() < 2048);
+            match read_saved_text(&mut Reader::new(&bytes), "Pin", saved_text(false)) {
+                Ok(read) => {
+                    assert!(fits, "{repeats:?}");
+                    assert_eq!(read.source, text.repeat(repeats.iter().product()));
+                }
+                Err(error) => {
+                    assert!(!fits, "{repeats:?}");
+                    assert_eq!(error.kind(), AssetErrorKind::ResourceLimit);
+                }
+            }
         }
     }
 
@@ -5712,6 +5885,119 @@ mod tests {
         );
     }
 
+    /// Before UE 5.4 an array of structs saves a tag between its count and its first element.
+    #[test]
+    fn decodes_curve_keys_saved_with_legacy_property_tags() {
+        let keys = |bytes: &[u8]| {
+            let package = Package::parse(bytes).unwrap();
+            let export = package
+                .exports
+                .iter()
+                .find(|export| {
+                    export
+                        .class_path
+                        .as_ref()
+                        .is_some_and(|class| class.as_str() == CURVETABLE_CLASS)
+                })
+                .unwrap();
+            let decode = |schemas| {
+                let context = AssetDecodeContext {
+                    property_filter: None,
+                    source: bytes,
+                    package: &package,
+                    schemas,
+                };
+                match decode_export(export, &context).unwrap() {
+                    Some(DecodedAsset::CurveTable(table)) => table,
+                    _ => panic!("curve table"),
+                }
+            };
+            let table = decode(embedded_source_model());
+            assert_eq!(table, decode(&EmptySchemas));
+            table
+                .rows
+                .into_iter()
+                .map(|row| (package.resolve_name(row.name).unwrap(), row.keys))
+                .collect::<Vec<_>>()
+        };
+        let expected = [
+            ("Health", [100.0, 110.5, 125.0, 200.0]),
+            ("Speed", [1.0, 1.5, 2.0, 4.0]),
+            ("Empty_1", [0.0; 4]),
+        ];
+        let times = [0.0, 1.0, 2.5, 10.0];
+
+        let simple = keys(include_bytes!(
+            "../../../fixtures/curve-tables/4.27/CT_Simple.uasset"
+        ));
+        let rich = keys(include_bytes!(
+            "../../../fixtures/curve-tables/4.27/CT_Rich.uasset"
+        ));
+        assert_eq!((simple.len(), rich.len()), (3, 3));
+        for (row, (name, values)) in expected.into_iter().enumerate() {
+            let points = times.into_iter().zip(values);
+            assert_eq!(simple[row].0, name);
+            assert_eq!(
+                simple[row].1,
+                points
+                    .clone()
+                    .map(|(time, value)| CurveKey::Simple(SimpleCurveKey { time, value }))
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(rich[row].0, name);
+            assert_eq!(
+                rich[row]
+                    .1
+                    .iter()
+                    .map(|key| match key {
+                        CurveKey::Rich(key) => (key.interp_mode, key.time, key.value),
+                        CurveKey::Simple(_) => panic!("rich key"),
+                    })
+                    .collect::<Vec<_>>(),
+                points
+                    .map(|(time, value)| (2, time, value))
+                    .collect::<Vec<_>>()
+            );
+        }
+        // Unreal's own tangents, from the last fields of a key.
+        let CurveKey::Rich(key) = &rich[1].1[2] else {
+            panic!("rich key");
+        };
+        assert_eq!(key.arrive_tangent, key.leave_tangent);
+        assert!((key.leave_tangent - 0.277_777_8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn curve_keys_of_another_struct_are_not_read_as_curve_keys() {
+        let mut bytes =
+            include_bytes!("../../../fixtures/curve-tables/4.27/CT_Simple.uasset").to_vec();
+        let name = b"SimpleCurveKey\0";
+        let at = bytes
+            .windows(name.len())
+            .position(|window| window == name)
+            .unwrap();
+        bytes[at..at + 6].copy_from_slice(b"Strang");
+        let package = Package::parse(&bytes).unwrap();
+        for schemas in [
+            embedded_source_model() as &dyn SchemaProvider,
+            &EmptySchemas,
+        ] {
+            let context = AssetDecodeContext {
+                property_filter: None,
+                source: &bytes,
+                package: &package,
+                schemas,
+            };
+            let errors = package
+                .exports
+                .iter()
+                .filter_map(|export| decode_export(export, &context).err())
+                .collect::<Vec<_>>();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(errors[0].kind(), AssetErrorKind::MalformedData);
+        }
+    }
+
     #[test]
     fn source_modeled_curve_table_preserves_malformed_row_checks() {
         let mut export_bytes = write_curvetable_export(0, &[], 0, &[]);
@@ -5979,15 +6265,7 @@ mod tests {
             push_fstring(&mut bytes, value);
         }
         let mut reader = Reader::new(&bytes);
-        let text = read_saved_text(
-            &mut reader,
-            "FriendlyName",
-            SavedText {
-                has_dev_notes: true,
-                package: None,
-            },
-        )
-        .unwrap();
+        let text = read_saved_text(&mut reader, "FriendlyName", saved_text(true)).unwrap();
         assert_eq!(text.source, "Hello!");
         assert_eq!(text.dev_notes(), Some("Keep punctuation"));
         assert_eq!(reader.remaining(), 0);
@@ -6043,6 +6321,11 @@ mod tests {
             "MapProperty".into(),          // 5
             "NameProperty".into(),         // 6
             "TextProperty".into(),         // 7
+            // The display name map leaves the enum's own name out.
+            "Red".into(),            // 8
+            "green".into(),          // 9
+            "E_Color::Shade".into(), // 10
+            "Shade".into(),          // 11
         ]
     }
 
@@ -6119,30 +6402,93 @@ mod tests {
 
     #[test]
     fn resolves_user_defined_enum_display_names() {
-        let mut properties = Vec::new();
-        write_display_name_map_property(&mut properties, 4, 5, 6, 7, &[(1, "Red"), (2, "Green")]);
-        let export_bytes =
-            write_userdefinedenum_export(0, &properties, &[(1, 0), (2, 1), (3, 2)], 2);
-        let package = test_package(enum_names());
-        let export = test_export(
-            export_bytes.len() as u64,
-            "/Game/Test/E_Color.E_Color",
-            USERDEFINEDENUM_CLASS,
-        );
-
-        let legacy_schemas = EmptySchemas;
-        let legacy = decode_enum(&export_bytes, &package, &export, &legacy_schemas);
-        let decoded = decode_enum(&export_bytes, &package, &export, embedded_source_model());
-        assert_eq!(decoded, legacy);
-
-        assert_eq!(
+        let decode = |names: &[(i32, &str)], entries: &[(i32, i64)], cpp_form: u8| {
+            let mut properties = Vec::new();
+            write_display_name_map_property(&mut properties, 4, 5, 6, 7, names);
+            let bytes = write_userdefinedenum_export(0, &properties, entries, cpp_form);
+            let package = test_package(enum_names());
+            let export = test_export(
+                bytes.len() as u64,
+                "/Game/Test/E_Color.E_Color",
+                USERDEFINEDENUM_CLASS,
+            );
+            let decoded = decode_enum(&bytes, &package, &export, embedded_source_model());
+            assert_eq!(
+                decoded,
+                decode_enum(&bytes, &package, &export, &EmptySchemas)
+            );
             decoded
                 .entries
-                .iter()
-                .map(|entry| entry.display_name.clone())
-                .collect::<Vec<_>>(),
-            vec![Some("Red".to_owned()), Some("Green".to_owned()), None],
+                .into_iter()
+                .map(|entry| entry.display_name)
+                .collect::<Vec<_>>()
+        };
+        let some = |text: &str| Some(text.to_owned());
+
+        // `E_Color::Green` finds `green`: names compare without case.
+        let names = [(8, "Rot"), (9, "Leaf"), (8, "Second Red")];
+        assert_eq!(
+            decode(&names, &[(1, 0), (2, 1), (3, 2)], 2),
+            vec![some("Rot"), some("Leaf"), None]
         );
+        // Unreal never saves the qualified name here, so it isn't one of the entries.
+        assert_eq!(decode(&[(1, "Rot")], &[(1, 0)], 2), vec![None]);
+        // A regular enum's entries are short names already, and nothing is cut from them.
+        assert_eq!(
+            decode(&names, &[(8, 0), (9, 1), (1, 2)], 0),
+            vec![some("Rot"), some("Leaf"), None]
+        );
+        // Unreal finds no name in an entry that should be qualified and isn't.
+        assert_eq!(decode(&names, &[(8, 0)], 2), vec![None]);
+    }
+
+    #[test]
+    fn enum_display_names_tell_numbered_entries_apart() {
+        let package = test_package(enum_names());
+        let text = |source: &str| {
+            PropertyValue::Text(Box::new(TextValue {
+                source: source.to_owned(),
+                history: TextHistory::None,
+            }))
+        };
+        let properties = PropertyStream {
+            class_extensions: None,
+            records: vec![PropertyRecord {
+                name: name_ref(4, 0),
+                type_name: crate::property::PropertyTypeName {
+                    name: name_ref(5, 0),
+                    parameters: Vec::new().into(),
+                },
+                array_index: 0,
+                flags: Default::default(),
+                property_guid: None,
+                struct_guid: None,
+                extensions: None,
+                payload: Span::new(0, 0).unwrap(),
+                value: PropertyValue::Map(
+                    (0..12)
+                        .map(|number| crate::property::MapEntry {
+                            key: PropertyValue::Name(name_ref(11, number)),
+                            value: text(&format!("Shade {number}")),
+                        })
+                        .collect(),
+                ),
+            }],
+            terminator: Span::new(0, 0).unwrap(),
+        };
+        let entries = enum_entries(
+            &package,
+            &properties,
+            EnumCppForm::EnumClass,
+            (0..13)
+                .rev()
+                .map(|number| (name_ref(10, number), i64::from(number)))
+                .collect(),
+        );
+        for entry in entries {
+            let expected = (entry.value < 12).then(|| format!("Shade {}", entry.value));
+            assert_eq!(entry.display_name, expected);
+        }
     }
 
     /// UE 5.8 saves a `uint8 UnderlyingType` after `CppForm` (FortniteMain `EnumUnderlyingType`);

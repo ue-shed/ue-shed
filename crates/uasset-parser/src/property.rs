@@ -29,7 +29,7 @@ const CLASS_EXTENSION_RESERVE_FOR_FUTURE_USE: u8 = 0x01;
 const CLASS_EXTENSION_OVERRIDABLE_SERIALIZATION_INFORMATION: u8 = 0x02;
 const MAX_PROPERTY_TYPE_DEPTH: usize = 64;
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct PropertyTypeName {
     pub name: NameRef,
     pub parameters: TypeParameters,
@@ -45,6 +45,12 @@ pub struct TypeParameters(Option<Arc<Vec<PropertyTypeName>>>);
 impl TypeParameters {
     pub fn push(&mut self, parameter: PropertyTypeName) {
         Arc::make_mut(self.0.get_or_insert_default()).push(parameter);
+    }
+}
+
+impl std::hash::Hash for TypeParameters {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state);
     }
 }
 
@@ -104,7 +110,7 @@ impl fmt::Debug for TypeParameters {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct PropertyTagFlags(pub u8);
 
 impl PropertyTagFlags {

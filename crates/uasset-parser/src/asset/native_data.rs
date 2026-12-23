@@ -281,30 +281,6 @@ pub(super) fn enumeration(
     };
     let cpp_form = enum_cpp_form(raw_form, reader.tell().saturating_sub(1))?;
     skip_enum_underlying_type(reader, context, path)?;
-    let display_names = display_name_map(context.package, properties);
-    let display_index: Option<std::collections::HashMap<NameRef, &str>> = (display_names.len() > 8)
-        .then(|| {
-            let mut map = std::collections::HashMap::with_capacity(display_names.len());
-            for (key, value) in &display_names {
-                // Keep first match to match `.iter().find()` semantics on duplicates.
-                map.entry(*key).or_insert(value.as_str());
-            }
-            map
-        });
-    let mut entries = Vec::with_capacity(raw_pairs.len());
-    for (name, value) in raw_pairs {
-        let display_name = match &display_index {
-            Some(map) => map.get(&name).map(|value| (*value).to_owned()),
-            None => display_names
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| value.clone()),
-        };
-        entries.push(EnumEntry {
-            name,
-            value,
-            display_name,
-        });
-    }
+    let entries = enum_entries(context.package, properties, cpp_form, raw_pairs);
     Ok(SourceEnumData { cpp_form, entries })
 }

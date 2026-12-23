@@ -1,8 +1,7 @@
 //! Bounded retries for saved named/ordered formats with locale-independent text arguments.
 use super::*;
 use crate::property::{NamedTextFormatArgument, TextFormatArgumentValue};
-use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 pub(super) fn retry_record<'a>(
     source: &'a [u8],
@@ -20,7 +19,6 @@ pub(super) fn retry_record<'a>(
     let mut reader = Reader::new(source)
         .bounded(record.payload, "TextFormatProbe")
         .ok()?;
-    let budget = Cell::new(crate::archive::ArchiveLimits::default().max_allocation_bytes);
     let value = decode_typed_value(
         source,
         TypeSpec {
@@ -36,7 +34,7 @@ pub(super) fn retry_record<'a>(
             name: record.name,
         },
         DecodeScope {
-            formatted_text_budget: Some(&budget),
+            reads_text_formats: true,
             ..scope
         },
     )
@@ -49,11 +47,11 @@ pub(super) fn read_text(
     package: &Package,
     path: &dyn std::fmt::Display,
     depth: usize,
-    budget: &Cell<usize>,
 ) -> Option<TextValue> {
     if depth >= crate::asset::MAX_TEXT_HISTORY_DEPTH {
         return None;
     }
+    let start = reader.tell();
     let mut probe = reader.clone();
     probe.read_i32(path).ok()?; // FText flags.
     let kind = probe.read_i8(path).ok()?;
@@ -63,7 +61,7 @@ pub(super) fn read_text(
     // TextHistory.cpp (UE4.27/5.7/5.8): FormatText then native argument map/array.
     // TMap's native serializer uses one TSparseArray count, not property delta framing.
     // FTextHistory_Generated::Serialize in UE5 contributes no bytes.
-    let format = Box::new(read_text(&mut probe, package, path, depth + 1, budget)?);
+    let format = Box::new(read_text(&mut probe, package, path, depth + 1)?);
     if matches!(format.history, TextHistory::StringTableEntry { .. }) {
         return None;
     }
@@ -73,22 +71,26 @@ pub(super) fn read_text(
             .checked_vec_capacity::<NamedTextFormatArgument>(count, 10, path)
             .ok()?;
         let mut arguments = Vec::with_capacity(capacity);
-        let mut names = BTreeSet::new();
-        for _ in 0..count {
+        let mut places = HashMap::with_capacity(capacity);
+        for index in 0..count {
             let name = probe.read_fstring(path).ok()?;
-            if !names.insert(name.clone()) {
+            if places.insert(name.clone(), index).is_some() {
                 return None;
             }
-            let value = argument(&mut probe, package, path, depth + 1, budget)?;
+            let value = argument(&mut probe, package, path, depth + 1)?;
             arguments.push(NamedTextFormatArgument { name, value });
         }
         let source = render(
             &format.source,
-            |name| match &arguments.iter().find(|arg| arg.name == name)?.value {
+            |name| match &arguments[*places.get(name)?].value {
                 TextFormatArgumentValue::Text(text) => Some(text.as_ref()),
                 _ => None,
             },
-            budget,
+            rendered_text_limit(
+                probe.tell() - start,
+                &format,
+                arguments.iter().map(|argument| &argument.value),
+            ),
         )?;
         TextValue {
             source,
@@ -100,7 +102,7 @@ pub(super) fn read_text(
             .ok()?;
         let mut arguments = Vec::with_capacity(capacity);
         for _ in 0..count {
-            arguments.push(argument(&mut probe, package, path, depth + 1, budget)?);
+            arguments.push(argument(&mut probe, package, path, depth + 1)?);
         }
         let source = render(
             &format.source,
@@ -116,7 +118,7 @@ pub(super) fn read_text(
                     _ => None,
                 }
             },
-            budget,
+            rendered_text_limit(probe.tell() - start, &format, &arguments),
         )?;
         TextValue {
             source,
@@ -132,7 +134,6 @@ fn argument(
     package: &Package,
     path: &dyn std::fmt::Display,
     depth: usize,
-    budget: &Cell<usize>,
 ) -> Option<TextFormatArgumentValue> {
     // Text.cpp FFormatArgumentValue::ToFormattedString uses the current locale
     // for numeric arguments. Preserve those histories raw rather than inventing a locale.
@@ -140,22 +141,65 @@ fn argument(
         return None;
     }
     Some(TextFormatArgumentValue::Text(Box::new(read_text(
-        reader, package, path, depth, budget,
+        reader, package, path, depth,
     )?)))
 }
 
-fn append(output: &mut String, value: &str, budget: &Cell<usize>) -> Option<()> {
-    let remaining = budget.get().checked_sub(value.len())?;
+/// The longest text that a format saved in `saved_bytes` may render. A format can repeat its
+/// arguments and formats nest, so a few saved bytes could otherwise ask for any amount of text.
+/// Real formats use an argument once or twice. What the formats inside it rendered counts too,
+/// because the history keeps those texts.
+pub(crate) fn rendered_text_limit<'a>(
+    saved_bytes: u64,
+    format: &TextValue,
+    arguments: impl IntoIterator<Item = &'a TextFormatArgumentValue>,
+) -> usize {
+    usize::try_from(saved_bytes)
+        .map_or(usize::MAX, |saved| saved.saturating_mul(64))
+        .saturating_sub(rendered_bytes(format) + rendered_by_arguments(arguments))
+}
+
+/// How much text the formats in a text rendered.
+fn rendered_bytes(text: &TextValue) -> usize {
+    match &text.history {
+        TextHistory::NamedFormat { format, arguments } => {
+            text.source.len()
+                + rendered_bytes(format)
+                + rendered_by_arguments(arguments.iter().map(|argument| &argument.value))
+        }
+        TextHistory::OrderedFormat { format, arguments } => {
+            text.source.len() + rendered_bytes(format) + rendered_by_arguments(arguments)
+        }
+        TextHistory::None | TextHistory::Base { .. } | TextHistory::StringTableEntry { .. } => 0,
+    }
+}
+
+fn rendered_by_arguments<'a>(
+    arguments: impl IntoIterator<Item = &'a TextFormatArgumentValue>,
+) -> usize {
+    arguments
+        .into_iter()
+        .map(|argument| match argument {
+            TextFormatArgumentValue::Text(text) => rendered_bytes(text),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Adds to a text that may take up to `limit` bytes, or returns `None` when it would be longer.
+pub(crate) fn append(output: &mut String, value: &str, limit: usize) -> Option<()> {
+    if value.len() > limit.checked_sub(output.len())? {
+        return None;
+    }
     output.try_reserve(value.len()).ok()?;
     output.push_str(value);
-    budget.set(remaining);
     Some(())
 }
 
 fn render<'a>(
     format: &str,
     lookup: impl Fn(&str) -> Option<&'a TextValue>,
-    budget: &Cell<usize>,
+    limit: usize,
 ) -> Option<String> {
     // UE4.27/5.7/5.8 TextFormatter.cpp: a pipe only begins a modifier at a token
     // boundary and before an identifier followed by '('. Pipes in category paths
@@ -168,7 +212,7 @@ fn render<'a>(
             if !matches!(escaped, '`' | '{' | '}' | '|') {
                 return None;
             }
-            append(&mut output, &rest[..escaped.len_utf8()], budget)?;
+            append(&mut output, &rest[..escaped.len_utf8()], limit)?;
             tail = &rest[escaped.len_utf8()..];
         } else if let Some(argument) = tail.strip_prefix('{') {
             let end = argument.find('}')?;
@@ -181,7 +225,7 @@ fn render<'a>(
                 return None;
             }
             // Braces and pipes in replacement text are never a new format program.
-            append(&mut output, &text.source, budget)?;
+            append(&mut output, &text.source, limit)?;
             tail = &argument[end + 1..];
         } else {
             if let Some(modifier) = tail.strip_prefix('|')
@@ -196,7 +240,7 @@ fn render<'a>(
             if literal.contains('}') {
                 return None;
             }
-            append(&mut output, literal, budget)?;
+            append(&mut output, literal, limit)?;
             tail = &tail[end..];
         }
     }
@@ -445,11 +489,8 @@ mod tests {
                 reason: RawReason::UnsupportedTextHistory(2)
             }
         );
-        let budget = Cell::new(4);
-        assert!(render("12345", |_| None, &budget).is_none());
-        let budget = Cell::new(8);
-        assert_eq!(render("1234", |_| None, &budget), Some("1234".into()));
-        assert!(render("12345", |_| None, &budget).is_none());
+        assert!(render("12345", |_| None, 4).is_none());
+        assert_eq!(render("1234", |_| None, 4), Some("1234".into()));
     }
 
     #[test]

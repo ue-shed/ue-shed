@@ -3,14 +3,17 @@
 use std::borrow::Cow;
 use std::fmt;
 
+mod failed_reads;
 mod legacy_structs;
 mod locators;
 pub(crate) mod native_values;
 mod optionals;
 mod text_formats;
 pub(crate) use legacy_structs::object_containers;
+pub(crate) use text_formats::{append as append_rendered_text, rendered_text_limit};
 
-use crate::archive::{Guid, Reader};
+use self::failed_reads::{DeclaredLayout, FailedReads, Reading};
+use crate::archive::{Guid, NameRef, Reader, Span};
 use crate::asset::PropertyDecodeFilter;
 use crate::package::{Package, PackageIndex};
 use crate::property::{
@@ -79,7 +82,9 @@ impl<'a> StructReplayCache<'a> {
 pub(crate) struct DecodeScope<'f, 'a> {
     pub(crate) depth: usize,
     pub(crate) filter: Option<&'a dyn PropertyDecodeFilter>,
-    formatted_text_budget: Option<&'f std::cell::Cell<usize>>,
+    /// Whether text saved as a named or ordered format is read, rather than kept as a gap that
+    /// [`text_formats::retry_record`] looks at once more.
+    reads_text_formats: bool,
     /// The filter's [`PropertyDecodeFilter::omit_unrequested_records`] answer, asked once.
     omit_unrequested: bool,
     /// Whether each package name is one of [`crate::asset::DECODER_READ_PROPERTIES`], indexed by
@@ -87,6 +92,9 @@ pub(crate) struct DecodeScope<'f, 'a> {
     decoder_read_names: Option<&'f [bool]>,
     /// Optional session-level replay table for nested tagged structs across exports/containers.
     struct_replays: Option<&'f std::cell::RefCell<StructReplayCache<'a>>>,
+    /// What needn't be tried again while the same bytes are read a second time.
+    failed_reads: Option<&'f FailedReads>,
+    is_reread: bool,
 }
 
 impl<'f, 'a> DecodeScope<'f, 'a> {
@@ -111,10 +119,12 @@ impl<'f, 'a> DecodeScope<'f, 'a> {
         Self {
             depth: 0,
             filter,
-            formatted_text_budget: None,
+            reads_text_formats: false,
             omit_unrequested: filter.is_some_and(|filter| filter.omit_unrequested_records()),
             decoder_read_names,
             struct_replays,
+            failed_reads: None,
+            is_reread: false,
         }
     }
 
@@ -801,6 +811,10 @@ fn decode_property_record<'a>(
     package: &'a Package,
     scope: DecodeScope<'_, 'a>,
 ) -> Result<(), PropertyError> {
+    if let Some(reason) = scope.known_gap(record) {
+        record.value = PropertyValue::Raw { reason };
+        return Ok(());
+    }
     if let Err(error) = decode_property_record_inner(source, record, package, scope) {
         if !package.summary.versions.uses_legacy_property_tags() && error.raw_reason().is_none() {
             return Err(error);
@@ -817,7 +831,7 @@ fn decode_property_record<'a>(
     // Retry only an actual unsupported history, after the original decoder has
     // established its raw result. A failed whole-record probe retains that result,
     // even when an earlier container element decoded successfully in the probe.
-    if scope.formatted_text_budget.is_none()
+    if !scope.reads_text_formats
         && matches!(
             record.value,
             PropertyValue::Raw {
@@ -828,6 +842,7 @@ fn decode_property_record<'a>(
     {
         record.value = value;
     }
+    scope.remember_gap(record);
     Ok(())
 }
 
@@ -1091,9 +1106,9 @@ fn decode_typed_value<'a>(
             path,
         )),
         "TextProperty" => {
-            if let Some(budget) = scope.formatted_text_budget {
+            if scope.reads_text_formats {
                 let mut probe = payload.clone();
-                if let Some(text) = text_formats::read_text(&mut probe, package, path, 0, budget) {
+                if let Some(text) = text_formats::read_text(&mut probe, package, path, 0) {
                     *payload = probe;
                     return Ok(Some(PropertyValue::Text(Box::new(text))));
                 }
@@ -2455,7 +2470,8 @@ fn decode_struct_value<'a>(
             return Ok(value);
         }
     }
-    let nested = scope.nested();
+    let failed_reads = FailedReads::default();
+    let nested = scope.nested().remembering(package, &failed_reads);
     let is_element = element.is_some();
     let (mut stream, decoded) = match element {
         Some(replays) if replays.learning || !replays.replays.is_empty() => {

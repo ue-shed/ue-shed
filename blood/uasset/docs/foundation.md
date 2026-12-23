@@ -36,7 +36,7 @@ struct Item { names: Names, types: Types, frames: Frames, doc: Doc }
 /// Appends one struct stream to the document and returns its node.
 fn decode_item(mut w: Item, input: [u8], mut c: cursor.Cur, v: Versions) -> u32 fails { Failure } {
     let framed = w.frames.read(mut c, v, w.names, mut w.types, mut w.doc.trail)?
-    let stream = w.doc.open_stream(framed)
+    let stream = w.doc.open_stream(framed.class)
     let whole = cursor.Cur.over(input)?
     for i in framed.first..framed.last {
         let tag = w.frames.tag(i)
@@ -54,7 +54,7 @@ fn decode_item(mut w: Item, input: [u8], mut c: cursor.Cur, v: Versions) -> u32 
         w.doc.trail.pop()
         w.doc.close(record)
     }
-    w.doc.close(stream)
+    w.doc.end_stream(stream, framed.terminator)
     w.frames.close(framed)
     stream
 }

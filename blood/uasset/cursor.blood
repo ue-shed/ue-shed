@@ -2,6 +2,9 @@
 ///
 /// `start <= at <= end <= input.len <= MAX_BYTES` always holds. The namespace is the cursor's own
 /// because that stops every other file from writing its fields.
+///
+/// The small reads are always inlined. Out of line, a result comes back in memory in small pieces, and the
+/// processor waits when it is then read as a whole.
 namespace uasset.cursor
 
 /// Copy a cursor to try something, and call [[Cur.follow]] to commit it: one that came in as `mut`
@@ -73,7 +76,7 @@ priv fn Cur.short(c: Cur, need: u64, field: uasset.Field, part: uasset.Part) -> 
     uasset.Failure { part, ..c.fault(.OutOfBounds { need, left: c.end - c.at }, field) }
 }
 
-@inline
+@inline(always)
 pub fn Cur.u8(mut c: Cur, field: uasset.Field) -> u8 fails { uasset.Failure } {
     if c.at >= c.end { fail c.short(1, field, .Whole) }
     let v = c.input[c.at.to_u64()]
@@ -84,7 +87,7 @@ pub fn Cur.u8(mut c: Cur, field: uasset.Field) -> u8 fails { uasset.Failure } {
 @inline
 pub fn Cur.i8(mut c: Cur, field: uasset.Field) -> i8 fails { uasset.Failure } { c.u8(field)?.to_i8() }
 
-@inline
+@inline(always)
 pub fn Cur.u16(mut c: Cur, field: uasset.Field) -> u16 fails { uasset.Failure } {
     if c.end - c.at < 2 { fail c.short(2, field, .Whole) }
     let v = std.bytes.load_u16_le(c.input, c.at.to_u64())
@@ -96,7 +99,7 @@ pub fn Cur.u16(mut c: Cur, field: uasset.Field) -> u16 fails { uasset.Failure } 
 pub fn Cur.i16(mut c: Cur, field: uasset.Field) -> i16 fails { uasset.Failure } { c.u16(field)?.to_i16() }
 
 /// One 32-bit word whose failure names `part` of `field`.
-@inline
+@inline(always)
 pub fn Cur.word(mut c: Cur, field: uasset.Field, part: uasset.Part) -> u32 fails { uasset.Failure } {
     if c.end - c.at < 4 { fail c.short(4, field, part) }
     let v = std.bytes.load_u32_le(c.input, c.at.to_u64())
@@ -104,13 +107,13 @@ pub fn Cur.word(mut c: Cur, field: uasset.Field, part: uasset.Part) -> u32 fails
     v
 }
 
-@inline
+@inline(always)
 pub fn Cur.u32(mut c: Cur, field: uasset.Field) -> u32 fails { uasset.Failure } { c.word(field, .Whole)? }
 
-@inline
+@inline(always)
 pub fn Cur.i32(mut c: Cur, field: uasset.Field) -> i32 fails { uasset.Failure } { c.word(field, .Whole)?.to_i32() }
 
-@inline
+@inline(always)
 pub fn Cur.u64(mut c: Cur, field: uasset.Field) -> u64 fails { uasset.Failure } {
     if c.end - c.at < 8 { fail c.short(8, field, .Whole) }
     let v = std.bytes.load_u64_le(c.input, c.at.to_u64())
@@ -118,7 +121,7 @@ pub fn Cur.u64(mut c: Cur, field: uasset.Field) -> u64 fails { uasset.Failure } 
     v
 }
 
-@inline
+@inline(always)
 pub fn Cur.i64(mut c: Cur, field: uasset.Field) -> i64 fails { uasset.Failure } { c.u64(field)?.to_i64() }
 
 /// Bit for bit, NaN payloads included. The tape wants the bits, which [[Cur.u32]] reads.
@@ -129,7 +132,7 @@ pub fn Cur.f32(mut c: Cur, field: uasset.Field) -> f32 fails { uasset.Failure } 
 pub fn Cur.f64(mut c: Cur, field: uasset.Field) -> f64 fails { uasset.Failure } { std.f64.from_bits(c.u64(field)?) }
 
 /// An archive bool: 32 bits that must be 0 or 1.
-@inline
+@inline(always)
 pub fn Cur.bool(mut c: Cur, field: uasset.Field) -> bool fails { uasset.Failure } {
     let offset = c.at
     let v = c.u32(field)?
@@ -138,7 +141,7 @@ pub fn Cur.bool(mut c: Cur, field: uasset.Field) -> bool fails { uasset.Failure 
 }
 
 /// A short read still moves past its whole words, as in Rust.
-@inline
+@inline(always)
 pub fn Cur.guid(mut c: Cur, field: uasset.Field) -> uasset.Guid fails { uasset.Failure } {
     if c.end - c.at < 16 { fail c.short_guid(field) }
     let g = uasset.Guid.load(c.input, c.at)
@@ -156,7 +159,7 @@ priv fn Cur.short_guid(mut c: Cur, field: uasset.Field) -> uasset.Failure {
 
 /// A name reference with neither half negative. Whether the index exists is the name table's call.
 /// A failed read moves past each half it did read.
-@inline
+@inline(always)
 pub fn Cur.name(mut c: Cur, field: uasset.Field) -> uasset.NameRef fails { uasset.Failure } {
     if c.peek_name() is .Some(name) {
         c.at += 8
@@ -181,7 +184,7 @@ priv fn Cur.bad_name(mut c: Cur, field: uasset.Field) -> uasset.Failure {
 }
 
 /// The well-formed name reference at the cursor, without moving.
-@inline
+@inline(always)
 pub fn Cur.peek_name(c: Cur) -> Option<uasset.NameRef> {
     if c.end - c.at < 8 { return .None }
     let index = std.bytes.load_u32_le(c.input, c.at.to_u64())
@@ -191,7 +194,7 @@ pub fn Cur.peek_name(c: Cur) -> Option<uasset.NameRef> {
 }
 
 /// The word `ahead` bytes past the cursor, without moving.
-@inline
+@inline(always)
 pub fn Cur.peek_u32(c: Cur, ahead: u32) -> Option<u32> {
     let left = c.end - c.at
     if left < 4 || left - 4 < ahead { return .None }
@@ -199,7 +202,7 @@ pub fn Cur.peek_u32(c: Cur, ahead: u32) -> Option<u32> {
 }
 
 /// A count from 0 to [[uasset.MAX_ELEMENTS]]. Charge it with [[uasset.charge.room]] before trusting it.
-@inline
+@inline(always)
 pub fn Cur.count(mut c: Cur, field: uasset.Field) -> u32 fails { uasset.Failure } {
     let offset = c.at
     let v = c.u32(field)?
@@ -227,7 +230,7 @@ pub fn Cur.seek(mut c: Cur, target: u64, field: uasset.Field) fails { uasset.Fai
 pub fn Cur.follow(mut c: Cur, at: u32) requires c.start <= at && at <= c.end { c.at = at }
 
 /// Moves `len` bytes on.
-@inline
+@inline(always)
 pub fn Cur.skip(mut c: Cur, len: u64, field: uasset.Field) fails { uasset.Failure } {
     if len > c.end - c.at { fail c.bad_skip(len, field) }
     c.at += len.to_u32()
@@ -240,7 +243,7 @@ priv fn Cur.bad_skip(c: Cur, len: u64, field: uasset.Field) -> uasset.Failure {
 }
 
 /// Takes `len` bytes and returns the offset they start at.
-@inline
+@inline(always)
 pub fn Cur.run(mut c: Cur, len: u64, field: uasset.Field) -> u32 fails { uasset.Failure } {
     if len > c.end - c.at { fail c.bad_run(len, field) }
     let offset = c.at
@@ -255,7 +258,7 @@ priv fn Cur.bad_run(c: Cur, len: u64, field: uasset.Field) -> uasset.Failure {
 }
 
 /// A cursor over the absolute span, which must lie inside this one's bounds. This one stays put.
-@inline
+@inline(always)
 pub fn Cur.child(c: Cur, offset: u64, len: u64, field: uasset.Field) -> Cur from { c } fails { uasset.Failure } {
     if offset < c.start || offset > c.end || len > c.end.to_u64() - offset {
         fail c.bad_child(offset, len, field)
@@ -265,7 +268,7 @@ pub fn Cur.child(c: Cur, offset: u64, len: u64, field: uasset.Field) -> Cur from
 }
 
 /// The next `len` bytes as a cursor of their own. This one moves past them.
-@inline
+@inline(always)
 pub fn Cur.take(mut c: Cur, len: u64, field: uasset.Field) -> Cur from { c } fails { uasset.Failure } {
     if len > c.end - c.at { fail c.bad_child(c.at.to_u64(), len, field) }
     let at = c.at
@@ -279,6 +282,13 @@ priv fn Cur.bad_child(c: Cur, offset: u64, len: u64, field: uasset.Field) -> uas
         return uasset.Failure.at(offset, .SpanOverflow(len), .Span)
     }
     c.fault_at(offset, .ChildOutOfBounds { end: offset + len, from: c.start, to: c.end }, field)
+}
+
+/// A cursor over `len` bytes at `at`, which some cursor over the same `input` has passed.
+@inline(always)
+pub fn Cur.part(input: [u8], at: u32, len: u32) -> Cur
+    requires input.len <= uasset.MAX_BYTES && at <= input.len && len <= input.len - at.to_u64() {
+    Cur { input, start: at, at, end: at + len, row: .None, table: .Trail }
 }
 
 /// A cursor over the absolute span of `input` alone, whose failures are those of [[Cur.child]].

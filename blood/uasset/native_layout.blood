@@ -42,7 +42,8 @@ pub fn Decoder.layout_without_bulk(mut w: Decoder, mut c: cursor.Cur, layout: sc
 priv fn Decoder.read_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout, how: Reading) -> u32 fails { Failure } {
     if layout.accepts_any_bytes() && layout.min_size() <= c.left() {
         let at = c.run(layout.min_size(), .Whole)?
-        w.put_fixed(c.input(), at, layout, how.shaped)?
+        let stamp = w.stamps.find(layout, how.shaped)
+        w.doc.stamp(w.stamps.all[stamp], c.input(), at, 1)
         return 0
     }
     match layout.kind() {
@@ -81,7 +82,7 @@ priv fn Decoder.read_record(mut w: Decoder, mut c: cursor.Cur, record: schema.La
     let open = w.doc.open_fields()
     let field = record.child()
     for _ in 0..record.child_count() {
-        let name = w.doc.label(field.name())?
+        let name = field.label()
         w.doc.trail.push(.Named(name))
         if field.kind() == .Padding {
             let _ = c.run(field.min_size(), .Whole)?
@@ -107,7 +108,7 @@ priv fn Decoder.read_elements(mut w: Decoder, mut c: cursor.Cur, element: schema
             w.doc.close(open)
             return count
         }
-        w.put_fixed_array(c.input(), at, count, element, how.shaped)?
+        w.put_fixed_array(c.input(), at, count, element, how.shaped)
         return 0
     }
     let nested = Reading { omit_bulk: false, ..how }
@@ -141,7 +142,7 @@ priv fn Decoder.read_map(mut w: Decoder, mut c: cursor.Cur, map: schema.Layout, 
 }
 
 /// Appends an array whose bytes, at `at`, were checked and accept any value.
-priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32, element: schema.Layout, shaped: bool) fails { Failure } {
+priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32, element: schema.Layout, shaped: bool) {
     let packed: Option<Elem> = match element.kind() {
         .UInt8 => .Some(.UInt8),
         .Int32 => .Some(.Int32),
@@ -154,45 +155,8 @@ priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32
         w.doc.packed(elem, at, count)
         return
     }
-    let size = element.min_size().to_u32()
     let open = w.doc.open_array(count)
-    for i in 0..count { w.put_fixed(input, at + i * size, element, shaped)? }
+    let stamp = w.stamps.find(element, shaped)
+    w.doc.stamp(w.stamps.all[stamp], input, at, count)
     w.doc.close(open)
-}
-
-/// Appends a value whose bytes, at `at`, were checked and accept any value.
-priv fn Decoder.put_fixed(mut w: Decoder, input: [u8], at: u32, layout: schema.Layout, shaped: bool) fails { Failure } {
-    let from = at.to_u64()
-    match layout.kind() {
-        .UInt8 => w.doc.uint(input[from].to_u64()),
-        .Int32 => w.doc.int(std.bytes.load_i32_le(input, from).to_i64()),
-        .Int64 => w.doc.int(std.bytes.load_u64_le(input, from).to_i64()),
-        .Float => w.doc.float(std.bytes.load_u32_le(input, from)),
-        .Double => w.doc.double(std.bytes.load_u64_le(input, from)),
-        .Record => {
-            if shaped {
-                match layout.shape() {
-                    .Guid => { w.doc.guid(at); return }
-                    .Color => { w.doc.color(std.bytes.load_u32_le(input, from)); return }
-                    .Vector => { w.doc.vector(at, true); return }
-                    .Fields => {}
-                }
-            }
-            let open = w.doc.open_fields()
-            let field = layout.child()
-            let next = at
-            for _ in 0..layout.child_count() {
-                if field.kind() != .Padding {
-                    let name = w.doc.label(field.name())?
-                    w.doc.field(name)
-                    w.put_fixed(input, next, field, shaped)?
-                }
-                next += field.min_size().to_u32()
-                field = field.next()
-            }
-            w.doc.close(open)
-        }
-        // These hold something that can be wrong, and padding is no value.
-        .String | .Name | .Bool | .Padding | .Array | .SizedArray | .Map => {}
-    }
 }

@@ -1,0 +1,125 @@
+namespace uasset
+
+/// Types whose values are a single node, each with the flags of its tag and a payload.
+priv const SIMPLE: [(str, u8, str); 25] = [
+    ("BoolProperty", 0x10, "")
+    ("IntProperty", 0, "feffffff")
+    ("Int64Property", 0, "fdffffffffffffff")
+    // What stands for a name that is none.
+    ("Int64Property", 0, "00000000ffffffff")
+    ("UInt64Property", 0, "00000000ffffffff")
+    ("UInt32Property", 0, "ffffffff")
+    ("FloatProperty", 0, "0000c07f")
+    ("DoubleProperty", 0, "000000000000f8bf")
+    ("ObjectProperty", 0, "ffffffff")
+    ("ClassProperty", 0, "01000000")
+    ("NameProperty", 0, "0000000002000000")
+    ("NameProperty", 0, "0000000000000080")
+    ("EnumProperty<Kind</Script/Engine>,ByteProperty>", 0, "0000000000000000")
+    ("ByteProperty<Kind</Script/Engine>>", 0, "0000000001000000")
+    ("ByteProperty<Kind</Script/Engine>>", 0, "07")
+    ("ByteProperty", 0, "ff")
+    ("UInt8Property", 0, "80")
+    ("LazyObjectProperty", 0, "00112233445566778899aabbccddeeff")
+    ("StructProperty<Vector</Script/CoreUObject>>", 0x08, "000000000000f03f00000000000000400000000000000840")
+    ("StructProperty<Rotator</Script/CoreUObject>>", 0x08, "000000000000f03f00000000000000400000000000000840")
+    ("StructProperty<Guid</Script/CoreUObject>>", 0x08, "00112233445566778899aabbccddeeff")
+    ("StructProperty<LinearColor</Script/CoreUObject>>", 0x08, "0000803f0000004000004040000080bf")
+    ("StructProperty<Color</Script/CoreUObject>>", 0x08, "01020304")
+    ("StructProperty<IntPoint</Script/CoreUObject>>", 0x08, "01000000feffffff")
+    ("StructProperty<DateTime</Script/CoreUObject>>", 0x08, "0000000000000001")
+]
+
+/// Whether both orders of reading come to the same.
+priv fn Trial.agrees(mut s: Trial, input: [u8]) -> str {
+    let once = s.decode(input, false)
+    expect_text(once, s.decode(input, true))
+    // The second time every tag is known.
+    expect_text(s.decode(input, false), once)
+    once
+}
+
+test "simple values are the same whichever way they are read" {
+    for version in [1003i32, 1012, 1018] {
+        let s = Trial.new(version)
+        s.names.push("Rock")
+        for (kind, flags, payload) in SIMPLE {
+            for other in [0u8, tag_flag.BINARY_OR_NATIVE, tag_flag.SKIPPED, tag_flag.BOOL_TRUE] {
+                for extra in ["", "00", "0000"] {
+                    let bytes = unhex(payload)
+                    bytes.push_bytes(unhex(extra).view_of())
+                    let input = std.bytes.Bytes.new()
+                    if version == 1003 {
+                        if kind.contains("<") { continue }
+                        for _ in 0..3 { s.old_tag(mut input, "Value", kind, [], 0, bytes.view_of()) }
+                    } else { for _ in 0..3 { s.tag(mut input, "Value", kind, flags ^ other, bytes.view_of()) } }
+                    s.end(mut input)
+                    s.begin()
+                    let got = s.agrees(input.view_of())
+                    // A raw value says where it is.
+                    if got.starts_with("<") && !got.contains("raw") {
+                        let one = got[1..got.len - 1]
+                        assert one.len % 3 == 0 && one[..one.len / 3] == one[one.len / 3..one.len / 3 * 2]
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "simple values are the same in a container" {
+    let s = Trial.new(1018)
+    for (kind, flags, payload) in SIMPLE {
+        // A boolean takes a byte there and a date is a stream, and a byte of an enum is always a name.
+        if kind == "BoolProperty" || kind.contains("DateTime") || (kind.starts_with("ByteProperty<") && payload.len == 2) { continue }
+        let alone = s.value(kind, flags, unhex(payload).view_of())
+        let list = unhex("03000000")
+        for _ in 0..3 { list.push_bytes(unhex(payload).view_of()) }
+        let got = s.value("ArrayProperty<$kind>", flags, list.view_of())
+        // Numbers stay in the input.
+        if got.contains("[3]") { continue }
+        if !alone.starts_with("MalformedData") {
+            let one = alone["<Value=".len..alone.len - 1]
+            expect_text(got, "<Value=[$one$one$one];>")
+            for end in 4..list.len() - 1 { assert s.value("ArrayProperty<$kind>", flags, list.view_of()[..end]).starts_with("MalformedData") }
+        } else { assert got.starts_with("MalformedData") }
+    }
+}
+
+test "the first damaged tag is reported before any damaged value" {
+    let s = Trial.new(1018)
+    let input = sample_of_everything(mut s)
+    let whole = input.view_of()
+    s.begin()
+    for len in 0..whole.len { let _ = s.agrees(whole[..len]) }
+    let later: u64 = 0
+    let at: u64 = 0
+    while at < whole.len {
+        for second in [whole.len, whole.len - 20, whole.len - 26, whole.len - 40, whole.len - 80] {
+            let damaged = whole.to_vec()
+            damaged[at] = damaged[at] ^ 0x80
+            if second < whole.len { damaged[second] = damaged[second] ^ 0xFF }
+            let got = s.agrees(damaged.view_of())
+            if second < whole.len && got.starts_with("MalformedData") { later += 1 }
+        }
+        at += 3
+    }
+    assert later > whole.len / 3
+}
+
+test "a filter leaves the same out in either order" {
+    let s = Trial.new(1018)
+    let input = sample_of_everything(mut s)
+    for nested in [false, true] {
+        for word in ["Structs", "Value", "Map", "Text"] {
+            s.w.use_filter(Filter { names: ["$word"], omit: true, nested })
+            s.begin()
+            let _ = s.agrees(input.view_of())
+            for at in 0..input.len() {
+                let damaged = input.view_of().to_vec()
+                damaged[at] = damaged[at] ^ 0x81
+                let _ = s.agrees(damaged.view_of())
+            }
+        }
+    }
+}

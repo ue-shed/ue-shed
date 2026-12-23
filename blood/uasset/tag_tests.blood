@@ -303,7 +303,7 @@ test "types that start alike are told apart, and all are remembered within bound
     let first = frame_outcome(mut cold, b.view_of(), from, 1018, false, false)?
     for _ in 0..3 {
         assert frame_outcome(mut w, b.view_of(), from, 1018, false, false)? == first
-        assert w.frames.spelled.len() <= MAX_SPELLED && w.frames.seen.len() == SEEN_TAGS
+        assert w.frames.spelled.len() <= MAX_SPELLED && w.frames.seen.len() == NOT_SEEN + 1
     }
     let split = b.view_of()
     let c = cursor.Cur.over(split)?.child(from.to_u64(), split.len - from.to_u64(), .Whole)?

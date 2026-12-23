@@ -14,6 +14,7 @@ priv struct Member {
     /// Whether one of these that decodes keeps the container raw if something after it fails.
     is_speculative: bool
     is_container: bool
+    quick: Quick
 }
 
 /// Members that are read one after the other: all of an array or a set, a map's entries, or what to
@@ -40,14 +41,13 @@ priv struct Run {
     node: u32 = 0
 }
 
-priv fn Decoder.container_member(mut w: Decoder, c: cursor.Cur, container: TypeId, i: u32, role: Slot, written: Written) -> Member fails { Failure } {
-    let .Some(t) = w.types.param(container, i) else { fail c.fault_at(0, .MissingElementType(role), .Whole) }
-    w.judge_member(c, t, role, written)
-}
-
-priv fn Decoder.judge_member(mut w: Decoder, c: cursor.Cur, t: TypeId, role: Slot, written: Written) -> Member {
-    let kind = w.struct_kind(c.input(), t)
-    Member { role, t, kind, written, is_speculative: written == .Native && w.is_speculative(t), is_container: is_container(w.types.sym(t)) }
+priv fn Decoder.judge_member(mut w: Decoder, input: [u8], t: TypeId, role: Slot, written: Written) -> Member {
+    let kind = w.struct_kind(input, t)
+    let is_speculative = written == .Native && w.is_speculative(t)
+    let quick = w.quick(t, kind)
+    // A boolean has a byte of its own here, and a date is a stream.
+    if is_speculative || quick.from == .Flag || quick.kind == .DateTime { quick = Quick {} }
+    Member { role, t, kind, written, is_speculative, is_container: is_container(w.types.sym(t)), quick }
 }
 
 /// The least a member takes in the file.
@@ -118,7 +118,8 @@ priv fn Decoder.open_container(mut w: Decoder, mut c: cursor.Cur, t: TypeId, wri
 }
 
 priv fn Decoder.open_array(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
-    let inner = w.container_member(c, t, 0, .Array, written)?
+    let .Some(of) = w.types.param(t, 0) else { fail c.fault_at(0, .MissingElementType(.Array), .Whole) }
+    let inner = w.judge_member(c.input(), of, .Array, written)
     let count = c.count(.Count)?
     if !w.pack.summary.versions.has_legacy_tags() || w.types.sym(inner.t) != .StructProperty {
         w.elements(mut c, inner, count, scope, mut used_layout)?
@@ -130,7 +131,7 @@ priv fn Decoder.open_array(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written
     if w.types.sym(tag.type_id) != .StructProperty { fail c.fault(.ArrayTagType, .Whole) }
     let whole = cursor.Cur.over(c.input())?
     let body = whole.child(tag.at.to_u64(), tag.len.to_u64(), .Whole)?
-    let told = w.judge_member(c, tag.type_id, .Array, written)
+    let told = w.judge_member(c.input(), tag.type_id, .Array, written)
     w.elements(mut body, told, count, scope, mut used_layout)?
     if body.left() != 0 { fail body.fault(.TrailingElements, .Whole) }
 }
@@ -176,10 +177,13 @@ priv fn Decoder.start_run(mut w: Decoder, mut c: cursor.Cur, run: Run, scope: Sc
             w.runs.push(run)
             return
         }
+        let pairs = run.has_pairs()
         for i in 0..run.count {
-            w.doc.trail.replace(run.step(i, false))
-            w.slot(mut c, run.first, scope, mut used_layout)?
-            if run.has_pairs() {
+            if !w.quick_value(mut c, run.first.quick) {
+                w.doc.trail.replace(run.step(i, false))
+                w.slot(mut c, run.first, scope, mut used_layout)?
+            }
+            if pairs && !w.quick_value(mut c, run.second.quick) {
                 w.doc.trail.replace(run.step(i, true))
                 w.slot(mut c, run.second, scope, mut used_layout)?
             }
@@ -200,7 +204,8 @@ priv fn Decoder.end_run(mut w: Decoder, mut c: cursor.Cur, run: Run, scope: Scop
 }
 
 priv fn Decoder.open_set(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
-    let element = w.container_member(c, t, 0, .Set, written)?
+    let .Some(of) = w.types.param(t, 0) else { fail c.fault_at(0, .MissingElementType(.Set), .Whole) }
+    let element = w.judge_member(c.input(), of, .Set, written)
     let removed = c.i32(.ElementsToRemoveCount)?
     if removed < 0 { fail c.fault(.NegativeRemovedElements(removed), .Whole) }
     charge.room(c, removed.to_u32(), w.least(element), .ElementsToRemoveCount)?
@@ -217,8 +222,10 @@ priv fn Decoder.set_elements(mut w: Decoder, mut c: cursor.Cur, element: Member,
 }
 
 priv fn Decoder.open_map(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
-    let first = w.container_member(c, t, 0, .Key, written)?
-    let second = w.container_member(c, t, 1, .Value, written)?
+    let .Some(key) = w.types.param(t, 0) else { fail c.fault_at(0, .MissingElementType(.Key), .Whole) }
+    let .Some(value) = w.types.param(t, 1) else { fail c.fault_at(0, .MissingElementType(.Value), .Whole) }
+    let first = w.judge_member(c.input(), key, .Key, written)
+    let second = w.judge_member(c.input(), value, .Value, written)
     let removed = c.i32(.KeysToRemoveCount)?
     // -1 stands for a map that replaces the archetype's.
     if removed < -1 { fail c.fault(.RemovedKeyCount(removed), .Whole) }

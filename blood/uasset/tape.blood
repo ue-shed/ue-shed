@@ -238,6 +238,11 @@ priv fn Doc.put(mut d: Doc, node: Node) -> u32 {
     at.to_u32()
 }
 
+/// Makes room for `more` nodes at once. A document that grows at least doubles.
+fn Doc.make_room(mut d: Doc, more: u64) {
+    if d.nodes.cap() - d.nodes.len() < more { d.nodes.reserve(std.num.max(more, d.nodes.len())) }
+}
+
 /// Writes a node and its second half, or neither.
 @inline
 priv fn Doc.put_pair(mut d: Doc, node: Node, rest: Node) -> u32 {
@@ -256,15 +261,41 @@ pub fn Doc.close(mut d: Doc, at: u32) {
     if at < d.nodes.len() { d.nodes[at].a = d.nodes.len().to_u32() }
 }
 
-/// Opens a stream. Follow it with one record per kept tag, then [[Doc.close]].
-pub fn Doc.open_stream(mut d: Doc, framed: Framed) -> u32 {
-    let node = Node { kind: .Stream, b: framed.terminator }
-    if framed.class is .Some(class) {
-        node.flag = class.flags
+/// Opens a stream. Follow it with one record per kept tag, then [[Doc.end_stream]].
+pub fn Doc.open_stream(mut d: Doc, class: Option<ClassExtensions>) -> u32 {
+    let node = Node { kind: .Stream }
+    if class is .Some(saved) {
+        node.flag = saved.flags
         node.half = 1
-        if class.operation is .Some(op) { node.half = 3 | (op.to_u16() << 8) }
+        if saved.operation is .Some(op) { node.half = 3 | (op.to_u16() << 8) }
     }
     d.put(node)
+}
+
+/// Closes the stream opened at `at`. `terminator` is where the eight bytes of its final `None` are.
+pub fn Doc.end_stream(mut d: Doc, at: u32, terminator: u32) {
+    if at >= d.nodes.len() { return }
+    d.nodes[at].a = d.nodes.len().to_u32()
+    d.nodes[at].b = terminator
+}
+
+/// Writes a value that is a single node.
+@inline(always)
+fn Doc.single(mut d: Doc, kind: NodeKind, flag: u8, bits: u64) {
+    let _ = d.put(Node { kind, flag, a: (bits & 0xFFFF_FFFF).to_u32(), b: (bits >> 32).to_u32() })
+}
+
+/// Writes a record with nothing rare whose value is a single node.
+@inline(always)
+fn Doc.whole_record(mut d: Doc, tag: Tag, kind: NodeKind, flag: u8, bits: u64) {
+    let end = d.nodes.len() + 3
+    if end > d.limit {
+        d.limit = 0
+        return
+    }
+    d.nodes.push(Node { kind: .Record, flag: tag.flags, a: end.to_u32(), b: tag.name.index, c: tag.name.number })
+    d.nodes.push(Node { kind: .Rest, a: tag.type_id.index, b: tag.at, c: tag.len })
+    d.nodes.push(Node { kind, flag, a: (bits & 0xFFFF_FFFF).to_u32(), b: (bits >> 32).to_u32() })
 }
 
 /// Opens a record. Follow it with exactly one value, then [[Doc.close]]. `extra` is what

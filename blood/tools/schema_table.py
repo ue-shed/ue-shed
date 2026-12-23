@@ -298,6 +298,7 @@ def generate(models: Path) -> str:
 		f"priv const CLASS_COUNT: u64 = {len(classes)}\n"
 		f"priv const LAYOUT_COUNT: u64 = {len(engine)}\n",
 		text_slicer("name_text", names.data, "Class paths, layout names and the names of layout fields."),
+		text_slicer("name_bytes", names.data, "The same as bytes.", as_bytes=True),
 		integers("CLASS_PATHS", "u32", [named(value["path"]) for value in classes], "Span of each class's path, in the order of the JSON."),
 		integers("CLASS_SUPERS", "u8", supers(classes), "Each class's super as its position plus one, 0 for none."),
 		integers("CLASS_STEPS", "u8", starts(steps), "Where each class's steps start in `STEPS`; the next entry is where they end."),

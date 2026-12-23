@@ -86,8 +86,8 @@ fn Page.framed(mut p: Page) -> uasset.Framed fails { uasset.Failure } {
 /// An empty stream, whose terminator is at the returned offset.
 fn Page.stream(mut p: Page) -> (u32, u32) fails { uasset.Failure } {
     let framed = p.framed()?
-    let at = p.w.doc.open_stream(framed)
-    p.w.doc.close(at)
+    let at = p.w.doc.open_stream(framed.class)
+    p.w.doc.end_stream(at, framed.terminator)
     (at, framed.terminator)
 }
 
@@ -208,10 +208,9 @@ test "containers and structs are written like Rust's" {
 test "a stream has every field of its records" {
     let p = Page.new()?
     let framed = p.framed()?
-    framed.class = .Some(uasset.ClassExtensions { flags: 2, operation: .Some(3) })
     let inner = p.w.types.of(p.w.pack.names, name(2), false, [])
     let outer = p.w.types.of(p.w.pack.names, uasset.NameRef { index: 1, number: 5 }, false, [inner, inner][..])
-    let at = p.w.doc.open_stream(framed)
+    let at = p.w.doc.open_stream(.Some(uasset.ClassExtensions { flags: 2, operation: .Some(3) }))
     let plain = uasset.Tag { name: name(1), type_id: inner, at: 989, len: 4, extra: 0, flags: 0 }
     let record = p.w.doc.open_record(plain, uasset.Extra {})
     p.w.doc.int(5)
@@ -226,8 +225,8 @@ test "a stream has every field of its records" {
     record = p.w.doc.open_record(plain, uasset.Extra { extensions: .Some(uasset.TagExtensions { flags: 0 }) })
     p.w.doc.bool(false)
     p.w.doc.close(record)
-    p.w.doc.close(at)
     let end = framed.terminator
+    p.w.doc.end_stream(at, end)
     assert p.said(at) == "[\"struct\",[[2,3],[[[1,0],[[2,0],[]],0,0,null,null,null,[989,4],[\"int\",5]],[[1,0],[[1,5],[[[2,0],[]],[[2,0],[]]]],-7,255,[1,2,3,4],[5,6,7,8],[2,9,false],[989,4],[\"bool\",false]],[[1,0],[[2,0],[]],0,0,null,null,[0,null,null],[989,4],[\"bool\",false]]],[$end,8]]]"
     let (bare, bare_end) = p.stream()?
     assert p.said(bare) == "[\"struct\",[null,[],[$bare_end,8]]]"

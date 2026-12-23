@@ -1,0 +1,235 @@
+/// Reading a tagged stream in one go: each value right after its tag.
+///
+/// The order of reading must not show. All tags of a stream count as read before its first value, because
+/// the order decides which error a damaged file reports. So when a value fails, the tags after it are read
+/// first, and an error in one of them is the one to report. See [[Decoder.first_fault]].
+///
+/// Older packages keep the two steps apart, [[Decoder.frame]] and [[Decoder.materialize]]: a record that
+/// fails is ordinary there.
+namespace uasset
+
+/// A value that is a single node and that hardly any bytes of its length are wrong for.
+@derive(Copy, Eq)
+struct Quick {
+    /// How many bytes it takes, or [[NO_SIZE]] when values of the type are not that simple.
+    len: u32 = NO_SIZE
+    kind: NodeKind = .Raw
+    flag: u8 = 0
+    from: Bits = .Place
+    /// Whether the tag says binary or native.
+    is_native: bool = false
+}
+
+/// What the words of the node are.
+@derive(Copy, Eq)
+enum Bits {
+    /// Where the bytes are.
+    Place
+    /// 32 bits as they are.
+    Word
+    /// A signed number of 32 bits.
+    Signed
+    /// 64 bits as they are.
+    Long
+    /// A reference to a name, which the high bits can make invalid.
+    Name
+    Byte
+    /// The value is in the flags of the tag.
+    Flag
+}
+
+/// The quick reading of values of type `t`. In a tag, that of a struct is only for one that says native,
+/// and that of another value only for one that does not.
+fn Decoder.quick(w: Decoder, t: TypeId, kind: StructKind) -> Quick {
+    let (node, from, len): (NodeKind, Bits, u32) = match w.types.sym(t) {
+        .StructProperty => { return if w.types.is_user_struct(t) { Quick {} } else { w.quick_struct(kind) } }
+        .BoolProperty => (.Bool, .Flag, 0),
+        .IntProperty | .Int32Property => (.Int, .Signed, 4),
+        .Int64Property => (.Int, .Long, 8),
+        .UInt64Property => (.UInt, .Long, 8),
+        .UInt32Property => (.UInt, .Word, 4),
+        .FloatProperty => (.Float, .Word, 4),
+        .DoubleProperty => (.Double, .Long, 8),
+        .ObjectProperty | .ClassProperty | .WeakObjectProperty | .InterfaceProperty => (.Object, .Word, 4),
+        .NameProperty => (.Name, .Name, 8),
+        .EnumProperty => (.Enum, .Name, 8),
+        .ByteProperty => if w.types.width(t) == 1 { (.UInt, .Byte, 1) } else { (.Enum, .Name, 8) },
+        .UInt8Property => (.UInt, .Byte, 1),
+        .LazyObjectProperty => (.Guid, .Place, 16),
+        _ => { return Quick {} }
+    }
+    Quick { len, kind: node, from }
+}
+
+/// The structs that [[Decoder.math_struct]] and [[Decoder.core_struct]] read as one node.
+priv fn Decoder.quick_struct(w: Decoder, of: StructKind) -> Quick {
+    if of.recipe != .None { return Quick {} }
+    let is_wide = w.pack.summary.versions.is_ue5(ue5.LARGE_WORLD_COORDINATES)
+    let (width, flag): (u32, u8) = if is_wide { (24, 8) } else { (12, 4) }
+    let (kind, from, len): (NodeKind, Bits, u32) = match of.math {
+        .Vector => { return Quick { len: width, kind: .Vector, flag, is_native: true } }
+        .Rotator => { return Quick { len: width, kind: .Rotator, flag, is_native: true } }
+        .Guid => (.Guid, .Place, 16),
+        .LinearColor => (.LinearColor, .Place, 16),
+        .Color => (.Color, .Word, 4),
+        .IntPoint => (.IntPoint, .Long, 8),
+        .DateTime => (.DateTime, .Long, 8),
+        _ => { return Quick {} }
+    }
+    Quick { len, kind, from, is_native: true }
+}
+
+/// Reads a stream and its values. Leaves out what the filter declines, if one applies here.
+fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Owner, scope: Scope) fails { Failure } {
+    let v = w.pack.summary.versions
+    let class: Option<ClassExtensions> = .None
+    if is_object { class = read_class(mut c, v)? } else { check_version(c, v)? }
+    let judge = scope.filtered
+    let side = side_of(judge)
+    let stream = w.doc.open_stream(class)
+    let whole = c.input()
+    let input = whole[..c.end().to_u64()]
+    let start = c.at()
+    let last = NOT_SEEN
+    let guess = NOT_SEEN
+    while true {
+        let slot = w.frames.recall(input, start, guess, side)
+        if slot == NOT_SEEN && w.frames.is_end(input, start) { break }
+        if slot != NOT_SEEN {
+            if slot != guess && last != NOT_SEEN { w.frames.seen[last].next = slot }
+            let s = w.frames.seen[slot]
+            let at = start.to_u64() + (s.len + REST_LEN).to_u64()
+            if at <= input.len {
+                let size = std.bytes.load_u32_le(input, at - REST_LEN.to_u64())
+                let flags = input[at - 1]
+                // A negative size is larger than any input.
+                if (flags & RARE) == 0 && at + size.to_u64() <= input.len {
+                    start = (at + size.to_u64()).to_u32()
+                    last = slot
+                    guess = s.next
+                    if s.type_id == NO_TYPE { continue }
+                    if judge && !w.is_kept(whole, slot, flags) { continue }
+                    let tag = Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags }
+                    if size == s.quick.len && w.quick_record(input, tag, s.quick) { continue }
+                    if !s.is_learned { w.learn(whole, slot, tag) }
+                    w.tagged_record(whole, tag, .None, start, c, owner, scope)?
+                    continue
+                }
+            }
+        }
+        let here = c
+        here.follow(start)
+        last = NOT_SEEN
+        guess = NOT_SEEN
+        let (next, after) = w.next_tag(here, slot, judge)?
+        match next {
+            .End => { break }
+            .Declined => {}
+            .Kept { tag, extra } => w.tagged_record(whole, tag, if extra.is_empty() { .None } else { .Some(extra) }, after, c, owner, scope)?,
+        }
+        start = after
+    }
+    w.doc.end_stream(stream, start)
+    c.follow(start + 8)
+}
+
+@inline
+priv fn Decoder.is_kept(mut w: Decoder, input: [u8], slot: u32, flags: u8) -> bool {
+    if w.frames.seen[slot].asked == flags.to_u16() { return w.frames.seen[slot].keep }
+    let judge = Judge { filter: w.filter, names: w.pack.names, input, asked: w.asked.view_of() }
+    w.frames.is_kept(slot, flags, Extra {}, w.types, { tag, known => judge.keeps(tag, known) })
+}
+
+/// Reads the tag at `at` the ordinary way. Gives where its payload ends too.
+@inline(never)
+priv fn Decoder.next_tag(mut w: Decoder, at: cursor.Cur, slot: u32, judged: bool) -> (Next, u32) fails { Failure } {
+    let v = w.pack.summary.versions
+    let c = at
+    let next = if judged {
+        let judge = Judge { filter: w.filter, names: w.pack.names, input: at.input(), asked: w.asked.view_of() }
+        w.frames.read_tag(
+            mut c, slot, v, w.pack.names, mut w.types, mut w.doc.trail, true,
+            { name, top => judge.may_keep(name, top) }, { tag, known => judge.keeps(tag, known) },
+        )?
+    } else {
+        w.frames.read_tag(mut c, slot, v, w.pack.names, mut w.types, mut w.doc.trail, false, { _, _ => true }, { _, _ => true })?
+    }
+    (next, c.at())
+}
+
+/// Finds out how values like that of `tag` are read, for the next one.
+@inline(never)
+priv fn Decoder.learn(mut w: Decoder, input: [u8], slot: u32, tag: Tag) {
+    let kind = w.struct_kind(input, tag.type_id)
+    w.frames.seen[slot].quick = w.quick(tag.type_id, kind)
+    w.frames.seen[slot].is_learned = true
+}
+
+/// Writes a record whose value has the length for `quick`. `false` if it takes the ordinary way after all.
+@inline(always)
+priv fn Decoder.quick_record(mut w: Decoder, input: [u8], tag: Tag, quick: Quick) -> bool {
+    let native: u8 = if quick.is_native { tag_flag.BINARY_OR_NATIVE } else { 0 }
+    if (tag.flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) != native { return false }
+    let bits: u64 = if quick.from == .Flag { if tag.has(tag_flag.BOOL_TRUE) { 1 } else { 0 } } else { quick.bits(input, tag.at) }
+    if bits == BAD_NAME { return false }
+    w.doc.whole_record(tag, quick.kind, quick.flag, bits)
+    true
+}
+
+/// Reads a value at the cursor. `false` if it takes the ordinary way, which then finds what is wrong.
+@inline(always)
+fn Decoder.quick_value(mut w: Decoder, mut c: cursor.Cur, quick: Quick) -> bool {
+    if quick.len > c.left() { return false }
+    let at = c.at()
+    let bits = quick.bits(c.input(), at)
+    if bits == BAD_NAME { return false }
+    c.follow(at + quick.len)
+    w.doc.single(quick.kind, quick.flag, bits)
+    true
+}
+
+/// What [[Quick.bits]] gives for a name that is none.
+priv const BAD_NAME: u64 = 0xFFFF_FFFF_0000_0000
+
+/// The words of the node for the value at `at`.
+@inline(always)
+priv fn Quick.bits(q: Quick, input: [u8], at: u32) -> u64 {
+    let from = at.to_u64()
+    match q.from {
+        .Place => from,
+        .Word => std.bytes.load_u32_le(input, from).to_u64(),
+        .Signed => std.bytes.load_i32_le(input, from).to_i64().to_u64(),
+        .Long => std.bytes.load_u64_le(input, from),
+        .Name => {
+            let name = std.bytes.load_u64_le(input, from)
+            if (name & 0x8000_0000_8000_0000) != 0 { BAD_NAME } else { name }
+        }
+        .Byte | .Flag => input[from].to_u64(),
+    }
+}
+
+/// Writes a record whatever its value is. `next` is where the stream `c` goes on after it.
+@inline(never)
+priv fn Decoder.tagged_record(mut w: Decoder, input: [u8], tag: Tag, extra: Option<Extra>, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
+    let record = if extra is .Some(rare) { w.doc.open_record(tag, rare) } else { w.doc.open_plain(tag, 0) }
+    let trail = w.doc.trail.len()
+    let read = try w.record_in_place(input, tag, owner, scope)
+    if read is .Err(failure) { fail w.first_fault(c, next, trail, failure) }
+    w.doc.close(record)
+}
+
+/// The failure to report when a value failed with `failure`: that of a later tag of the stream, if one is
+/// damaged. `trail` is how long the trail was before the value.
+@cold
+priv fn Decoder.first_fault(mut w: Decoder, at: cursor.Cur, next: u32, trail: u64, failure: Failure) -> Failure {
+    let c = at
+    c.follow(next)
+    let place = Trail.new()
+    let rest = try w.frames.read(mut c, w.pack.summary.versions, w.pack.names, mut w.types, mut place)
+    if rest is .Ok(framed) { w.frames.close(framed) }
+    let .Err(sooner) = rest else { return failure }
+    w.raw_as = .Fails
+    w.doc.trail.rewind(trail)
+    for step in place.active() { w.doc.trail.push(step) }
+    sooner
+}

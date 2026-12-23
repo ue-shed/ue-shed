@@ -69,13 +69,21 @@ fn is_niagara_variable(name: Sym) -> bool {
 
 /// Reads a tagged property stream and its values. `scope` is that of its properties.
 pub fn Decoder.stream(mut w: Decoder, mut c: cursor.Cur, owner: Owner, scope: Scope) -> bool fails { Failure } {
-    let framed = w.frame(mut c, false, scope)?
-    w.materialize(c, framed, owner, scope)?
+    w.read_stream(mut c, false, owner, scope)?
 }
 
 /// The same for an object's own properties, which newer packages start with a byte of extensions.
 pub fn Decoder.object_stream(mut w: Decoder, mut c: cursor.Cur, owner: Owner, scope: Scope) -> bool fails { Failure } {
-    let framed = w.frame(mut c, true, scope)?
+    w.read_stream(mut c, true, owner, scope)?
+}
+
+@inline
+priv fn Decoder.read_stream(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Owner, scope: Scope) -> bool fails { Failure } {
+    if !w.pack.summary.versions.has_legacy_tags() && (!scope.filtered || w.filter.omit) {
+        w.tagged(mut c, is_object, owner, scope)?
+        return true
+    }
+    let framed = w.frame(mut c, is_object, scope)?
     w.materialize(c, framed, owner, scope)?
 }
 
@@ -97,7 +105,7 @@ fn Decoder.frame(mut w: Decoder, mut c: cursor.Cur, is_object: bool, scope: Scop
 /// Decodes the values of a stream that was framed already and closes its frames. `c` is any cursor over
 /// the input. For callers that must judge the bytes around a stream before its values.
 pub fn Decoder.materialize(mut w: Decoder, c: cursor.Cur, framed: Framed, owner: Owner, scope: Scope) -> bool fails { Failure } {
-    let stream = w.doc.open_stream(framed)
+    let stream = w.doc.open_stream(framed.class)
     let all = framed.judged || !scope.filtered
     for i in framed.first..framed.last {
         let tag = w.frames.tag(i)
@@ -107,7 +115,7 @@ pub fn Decoder.materialize(mut w: Decoder, c: cursor.Cur, framed: Framed, owner:
         if wanted { w.record(c.input(), tag, owner, scope)? } else { w.doc.raw(.NotRequested) }
         w.doc.close(record)
     }
-    w.doc.close(stream)
+    w.doc.end_stream(stream, framed.terminator)
     w.frames.close(framed)
     true
 }
@@ -144,23 +152,22 @@ priv fn Decoder.record(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scop
 }
 
 /// Decodes a payload that has to be used up. What cannot be decoded stays raw, as its mark says.
-priv fn Decoder.record_in_place(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
+fn Decoder.record_in_place(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
     let m = w.mark()
     if tag.has(tag_flag.SKIPPED) {
         w.doc.raw_failure(m.doc, .Rejected, Failure.unplaced(.SkippedSerialization, .Whole), .Detail)
         return
     }
-    let body = cursor.Cur.within(input, tag.at.to_u64(), tag.len.to_u64(), .PropertyPayload)?
     // Only an older package has records that were met.
-    if !w.met.is_empty() && w.declared_again(body, tag, owner, scope) { return }
-    let c = body
+    if !w.met.is_empty() && w.declared_again(cursor.Cur.part(input, tag.at, tag.len), tag, owner, scope) { return }
+    let c = cursor.Cur.part(input, tag.at, tag.len)
     w.doc.trail.push(.Record(tag.name))
     let read = try w.payload(mut c, tag, scope)
     if read is .Ok(true) && c.left() == 0 {
         w.doc.trail.pop()
         return
     }
-    w.record_otherwise(m, body, c, read, tag, owner, scope)?
+    w.record_otherwise(m, cursor.Cur.part(input, tag.at, tag.len), c, read, tag, owner, scope)?
 }
 
 /// Reads a record as its owner declares it, when it was met before and only that gave its value.

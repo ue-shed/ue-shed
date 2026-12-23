@@ -84,8 +84,11 @@ pub struct Framed {
 pub struct Frames {
     priv tags: Vec<Tag>
     priv extras: Vec<Extra>
-    /// Tags seen lately, by [[Head.slot]].
+    /// Tags seen lately: [[SEEN_TAGS]] by [[Head.slot]] for streams that no filter judges, as many for those
+    /// that one does, and [[NOT_SEEN]].
     priv seen: Vec<SeenTag>
+    /// The slots in use.
+    priv used: Vec<u32>
     /// The type parameters of `seen`, as the file spells them.
     priv spelled: std.bytes.Bytes
     /// The eight bytes that last ended a stream.
@@ -93,92 +96,125 @@ pub struct Frames {
 }
 
 pub fn Frames.new() -> Frames {
-    let f = Frames { tags: [], extras: [], seen: [], spelled: std.bytes.Bytes.new(), none: .None }
-    f.forget()
-    f
+    Frames { tags: [], extras: [], seen: std.Vec.filled(NOT_SEEN.to_u64() + 1, SeenTag {}), used: [], spelled: std.bytes.Bytes.new(), none: .None }
 }
 
 /// Forgets the tags seen.
 priv fn Frames.forget(mut f: Frames) {
-    f.seen.clear()
+    for slot in f.used { f.seen[slot] = SeenTag {} }
+    f.used.clear()
     f.spelled.clear()
     f.none = .None
-    for _ in 0..SEEN_TAGS { f.seen.push(SeenTag {}) }
 }
 
-priv const SEEN_TAGS: u64 = 256
+const SEEN_TAGS: u32 = 256
 priv const MAX_SPELLED: u64 = 65536
 
-/// The part every tag starts with: its name, and its type's name and parameter count.
-@derive(Copy, Eq)
-priv struct Head { name: u64 = 0, type_name: u64 = 0, params: u32 = 0 }
+/// The slot of a tag that is in none. It is there and always empty.
+const NOT_SEEN: u32 = SEEN_TAGS * 2
 
+/// The part every tag starts with: its name, and its type's name and parameter count.
 priv const HEAD_LEN: u32 = 20
+/// What follows the type of a tag: the size and the flags.
+const REST_LEN: u32 = 5
 
 /// What the name and the type of a tag led to. All of it is good when their bytes are the same again,
 /// because it depends on nothing else. Streams of one kind repeat their tags, whichever each leaves out.
 @derive(Copy)
-priv struct SeenTag {
-    head: Head = Head {}
+struct SeenTag {
+    /// The head as the file spells it.
+    name: u64 = 0
+    type_name: u64 = 0
+    params: u32 = 0
     /// The length of the name and the type, or 0 for an empty slot.
     len: u32 = 0
     /// Where the bytes after the head are in `spelled`.
     rest: u32 = 0
-    name: NameRef = NameRef { index: 0, number: 0 }
     /// [[NO_TYPE]] when the filter declined the tag before its type was read.
     type_id: TypeId = NO_TYPE
-    /// Whether the filter had a say in `type_id`.
-    judged: bool = false
-    /// What the filter then said about the tag with `flags` and nothing rare, if it was asked.
-    keep: Option<bool> = .None
-    flags: u8 = 0
+    /// The slot of the tag that came after this one the last time. Only a guess.
+    next: u32 = NOT_SEEN
+    /// How simple values are read, once that was worked out.
+    quick: Quick = Quick {}
+    is_learned: bool = false
+    /// What an older tag has after its type.
+    is_bool: bool = false
+    has_guid: bool = false
+    /// The flags that the filter was last asked about, or [[NOT_ASKED]], and its answer.
+    asked: u16 = NOT_ASKED
+    keep: bool = false
 }
 
-/// The slot of a tag that is in none.
-priv const NOT_SEEN: u64 = SEEN_TAGS
+priv const NOT_ASKED: u16 = 0xFFFF
+/// More than any tag can say.
+const NO_SIZE: u32 = 0xFFFF_FFFF
 
-@inline
-priv fn Head.load(input: [u8], at: u32) -> Head {
+@inline(always)
+fn SeenTag.name_ref(s: SeenTag) -> NameRef { NameRef { index: (s.name & 0xFFFF_FFFF).to_u32(), number: (s.name >> 32).to_u32() } }
+
+/// Whether `input` has this head at `at`.
+@inline(always)
+priv fn Frames.is_head(f: Frames, slot: u32, name: u64, type_name: u64, params: u32) -> bool {
+    ((f.seen[slot].name ^ name) | (f.seen[slot].type_name ^ type_name) | (f.seen[slot].params ^ params).to_u64()) == 0
+}
+
+@inline(always)
+priv fn slot_of_head(name: u64, type_name: u64) -> u32 {
+    ((name ^ type_name.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56).to_u32()
+}
+
+/// The slot that knows the tag at `at`, or [[NOT_SEEN]]. `guess` is looked at first. `side` is where the
+/// slots start that this stream may use.
+@inline(always)
+fn Frames.recall(f: Frames, input: [u8], at: u32, guess: u32, side: u32) -> u32 {
     let from = at.to_u64()
-    Head {
-        name: std.bytes.load_u64_le(input, from)
-        type_name: std.bytes.load_u64_le(input, from + 8)
-        params: std.bytes.load_u32_le(input, from + 16)
+    if from + HEAD_LEN.to_u64() > input.len { return NOT_SEEN }
+    let name = std.bytes.load_u64_le(input, from)
+    let type_name = std.bytes.load_u64_le(input, from + 8)
+    let params = std.bytes.load_u32_le(input, from + 16)
+    let slot = guess
+    if !f.is_head(slot, name, type_name, params) {
+        slot = side + slot_of_head(name, type_name)
+        if !f.is_head(slot, name, type_name, params) { return NOT_SEEN }
     }
-}
-
-@inline
-priv fn Head.slot(h: Head) -> u64 { (h.name ^ h.type_name.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56 }
-
-/// The slot that knows the tag at `at`, or [[NOT_SEEN]].
-@inline
-priv fn Frames.recall(f: Frames, input: [u8], at: u32, end: u32, judge: bool) -> u64 {
-    if end - at < HEAD_LEN { return NOT_SEEN }
-    let head = Head.load(input, at)
-    let slot = head.slot()
     let len = f.seen[slot].len
-    if f.seen[slot].head != head || len == 0 || len > end - at { return NOT_SEEN }
-    if len > HEAD_LEN {
-        let more = (len - HEAD_LEN).to_u64()
-        let (from, rest) = (at.to_u64() + HEAD_LEN.to_u64(), f.seen[slot].rest.to_u64())
-        if !std.bytes.eq(input[from..from + more], f.spelled.view_range(rest, rest + more)) { return NOT_SEEN }
-    }
-    // Streams that the filter leaves alone share the slots with those it judges.
-    let is_known = if judge { f.seen[slot].judged } else { f.seen[slot].type_id != NO_TYPE }
-    if is_known { slot } else { NOT_SEEN }
+    if len == HEAD_LEN { return slot }
+    if len < HEAD_LEN || from + len.to_u64() > input.len { return NOT_SEEN }
+    let rest = f.seen[slot].rest.to_u64()
+    if !is_same(input[from + HEAD_LEN.to_u64()..from + len.to_u64()], f.spelled.view_range(rest, rest + (len - HEAD_LEN).to_u64())) { return NOT_SEEN }
+    slot
 }
 
-/// Remembers the tag at `from`, whose type ends at `c`.
-priv fn Frames.remember(mut f: Frames, c: cursor.Cur, from: u32, name: NameRef, type_id: TypeId, judged: bool) {
-    let head = Head.load(c.input(), from)
+/// Whether two spellings of type parameters are the same. They are equally long, and at least 12 bytes.
+@inline(always)
+priv fn is_same(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len || a.len < 8 { return false }
+    let last = a.len - 8
+    let differs = std.bytes.load_u64_le(a, last) ^ std.bytes.load_u64_le(b, last)
+    let i: u64 = 0
+    while i < last {
+        differs |= std.bytes.load_u64_le(a, i) ^ std.bytes.load_u64_le(b, i)
+        i += 8
+    }
+    differs == 0
+}
+
+/// Remembers the tag at `from`, whose type ends at `c`, and gives its slot.
+@inline(never)
+priv fn Frames.remember(mut f: Frames, c: cursor.Cur, from: u32, type_id: TypeId, side: u32) -> u32 {
     let len = c.at() - from
     let more = (len - HEAD_LEN).to_u64()
-    if more > MAX_SPELLED { return }
+    if more > MAX_SPELLED { return NOT_SEEN }
     if f.spelled.len() + more > MAX_SPELLED { f.forget() }
     let rest = f.spelled.len().to_u32()
-    let at = from.to_u64() + HEAD_LEN.to_u64()
-    f.spelled.push_bytes(c.input()[at..at + more])
-    f.seen[head.slot()] = SeenTag { head, len, rest, name, type_id, judged }
+    let at = from.to_u64()
+    let input = c.input()
+    f.spelled.push_bytes(input[at + HEAD_LEN.to_u64()..at + HEAD_LEN.to_u64() + more])
+    let (name, type_name) = (std.bytes.load_u64_le(input, at), std.bytes.load_u64_le(input, at + 8))
+    let slot = side + slot_of_head(name, type_name)
+    if f.seen[slot].len == 0 { f.used.push(slot) }
+    f.seen[slot] = SeenTag { name, type_name, params: std.bytes.load_u32_le(input, at + 16), len, rest, type_id }
+    slot
 }
 
 /// Takes everything off the stack and forgets the tags seen. What they led to holds for one table of names
@@ -259,7 +295,7 @@ pub fn Frames.read_object(mut f: Frames, mut c: cursor.Cur, v: Versions, names: 
     f.read_judged(mut c, v, names, mut types, mut trail, class, false, { _, _ => true }, { _, _ => true })?
 }
 
-priv fn read_class(mut c: cursor.Cur, v: Versions) -> Option<ClassExtensions> fails { Failure } {
+fn read_class(mut c: cursor.Cur, v: Versions) -> Option<ClassExtensions> fails { Failure } {
     check_version(c, v)?
     if v.is_ue5(ue5.TAG_EXTENSIONS) { .Some(read_class_extensions(mut c)?) } else { .None }
 }
@@ -268,10 +304,11 @@ priv fn read_class(mut c: cursor.Cur, v: Versions) -> Option<ClassExtensions> fa
 /// such a tag before their elements. The tag is not part of any [[Framed]].
 pub fn Frames.read_legacy_tag(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, name: NameRef) -> (Tag, Extra) fails { Failure } {
     names.check(name, c, .TagName)?
-    read_legacy(mut c, v, names, mut types, name, true)?
+    let (tag, extra, _) = read_legacy(mut c, v, names, mut types, name, true)?
+    (tag, extra)
 }
 
-priv const RARE: u8 = tag_flag.ARRAY_INDEX | tag_flag.PROPERTY_GUID | tag_flag.EXTENSIONS
+const RARE: u8 = tag_flag.ARRAY_INDEX | tag_flag.PROPERTY_GUID | tag_flag.EXTENSIONS
 
 /// Reads to the terminator and returns its offset.
 ///
@@ -279,65 +316,202 @@ priv const RARE: u8 = tag_flag.ARRAY_INDEX | tag_flag.PROPERTY_GUID | tag_flag.E
 /// ordinary reader from its start, which so finds every fault.
 priv fn Frames.read_tags(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail, judge: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> u32 fails { Failure } {
     check_version(c, v)?
-    let legacy = v.has_legacy_tags()
-    let end = c.end()
+    if v.has_legacy_tags() { return f.read_legacy_tags(mut c, v, names, mut types, mut trail, judge, glance, keep)? }
+    let input = c.input()[..c.end().to_u64()]
     let start = c.at()
+    let side = side_of(judge)
+    let guess = NOT_SEEN
     while true {
-        let slot = if legacy { NOT_SEEN } else { f.recall(c.input(), start, end, judge) }
+        let slot = f.recall(input, start, guess, side)
+        if slot == NOT_SEEN && f.is_end(input, start) {
+            c.follow(start + 8)
+            return start
+        }
         if slot != NOT_SEEN {
-            let after = start + f.seen[slot].len
-            if end - after >= REST_LEN {
-                let size = std.bytes.load_u32_le(c.input(), after.to_u64())
-                let flags = c.input()[after.to_u64() + 4]
-                let at = after + REST_LEN
+            let s = f.seen[slot]
+            let at = start.to_u64() + (s.len + REST_LEN).to_u64()
+            if at <= input.len {
+                let size = std.bytes.load_u32_le(input, at - REST_LEN.to_u64())
+                let flags = input[at - 1]
                 // A negative size is larger than any input.
-                if (flags & RARE) == 0 && size <= end - at {
-                    start = at + size
-                    if f.seen[slot].type_id == NO_TYPE { continue }
-                    if judge && !f.is_kept(slot, flags, types, keep) { continue }
-                    f.tags.push(Tag { name: f.seen[slot].name, type_id: f.seen[slot].type_id, at, len: size, extra: 0, flags })
+                if (flags & RARE) == 0 && at + size.to_u64() <= input.len {
+                    start = (at + size.to_u64()).to_u32()
+                    guess = s.next
+                    if s.type_id == NO_TYPE || (judge && !f.is_kept(slot, flags, Extra {}, types, keep)) { continue }
+                    f.tags.push(Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags })
                     continue
                 }
             }
         }
-        c.follow(start)
-        if f.none is .Some(none) && end - start >= 8 && std.bytes.load_u64_le(c.input(), start.to_u64()) == none {
-            c.follow(start + 8)
-            return start
+        let here = c
+        here.follow(start)
+        match f.read_tag(mut here, slot, v, names, mut types, mut trail, judge, glance, keep)? {
+            .End => {
+                c.follow(start + 8)
+                return start
+            }
+            .Declined => {}
+            .Kept { tag, extra } => f.push(tag, extra),
         }
-        let name = c.name(.TagName)?
-        names.check(name, c, .TagName)?
-        if names.sym(name) == .None_ {
-            f.none = .Some(std.bytes.load_u64_le(c.input(), start.to_u64()))
-            return start
-        }
-        // A type that cannot be read is never declined, so the ordinary read reports it.
-        let wanted = if judge && c.peek_name() is .Some(top) { glance(name, top) } else { true }
-        let (tag, extra) = if legacy {
-            read_legacy(mut c, v, names, mut types, name, wanted)?
-        } else {
-            let type_id = NO_TYPE
-            if wanted { type_id = types.read(mut c, names, mut trail)? } else { types.skip(mut c, names, mut trail)? }
-            if slot == NOT_SEEN { f.remember(c, start, name, type_id, judge) }
-            read_rest(mut c, v, name, type_id)?
-        }
-        if wanted && (!judge || keep(Header { name, type_id: tag.type_id, flags: tag.flags, extra }, types)) { f.push(tag, extra) }
-        start = c.at()
+        start = here.at()
     }
     0
 }
 
-/// The size and the flags of a tag.
-priv const REST_LEN: u32 = 5
+/// The same for the tags of older packages. What such a tag says of its type is in fields of its own, some of
+/// them after the size.
+priv fn Frames.read_legacy_tags(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail, judge: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> u32 fails { Failure } {
+    let input = c.input()[..c.end().to_u64()]
+    let start = c.at()
+    let side = side_of(judge)
+    let has_extensions = v.is_ue5(ue5.TAG_EXTENSIONS)
+    let guess = NOT_SEEN
+    let last = NOT_SEEN
+    while true {
+        let slot = f.recall_legacy(input, start, guess, side)
+        if slot == NOT_SEEN && f.is_end(input, start) {
+            c.follow(start + 8)
+            return start
+        }
+        if slot != NOT_SEEN {
+            if slot != guess && last != NOT_SEEN { f.seen[last].next = slot }
+            last = slot
+            guess = f.seen[slot].next
+            let s = f.seen[slot]
+            let from = start.to_u64() + LEGACY_HEAD_LEN.to_u64() + s.len.to_u64()
+            // After the type come the value of a boolean, whether there is a GUID, and in the last of these
+            // versions the extensions.
+            let at = from + (if s.is_bool { 2 } else { 1 }) + (if has_extensions { 1 } else { 0 })
+            if at <= input.len {
+                let size = std.bytes.load_u32_le(input, start.to_u64() + 16)
+                let index = std.bytes.load_u32_le(input, start.to_u64() + 20)
+                let is_plain = index == 0 && input[at - 1] == 0 && (!has_extensions || input[at - 2] == 0)
+                if is_plain && at + size.to_u64() <= input.len {
+                    let flags: u8 = if s.is_bool && input[from] != 0 { tag_flag.BOOL_TRUE } else { 0 }
+                    if s.type_id != NO_TYPE {
+                        let extra = Extra {}
+                        if s.has_guid { extra.struct_guid = .Some(Guid.load(input, (from - 16).to_u32())) }
+                        if has_extensions { extra.extensions = .Some(TagExtensions { flags: 0 }) }
+                        if !judge || f.is_kept(slot, flags, extra, types, keep) {
+                            f.push(Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags }, extra)
+                        }
+                    }
+                    start = (at + size.to_u64()).to_u32()
+                    continue
+                }
+            }
+        }
+        let here = c
+        here.follow(start)
+        match f.read_tag(mut here, slot, v, names, mut types, mut trail, judge, glance, keep)? {
+            .End => {
+                c.follow(start + 8)
+                return start
+            }
+            .Declined => {}
+            .Kept { tag, extra } => f.push(tag, extra),
+        }
+        start = here.at()
+    }
+    0
+}
 
-/// Whether the filter keeps a tag with nothing rare. It is asked once for each slot and flags.
+/// What an older tag has before the parts of its type: its name, its type's name, the size and the index.
+const LEGACY_HEAD_LEN: u32 = 24
+
+/// The slot that knows the older tag at `at`, as [[Frames.recall]]. Its `len` is only that of the parts.
+@inline(always)
+priv fn Frames.recall_legacy(f: Frames, input: [u8], at: u32, guess: u32, side: u32) -> u32 {
+    let from = at.to_u64()
+    if from + LEGACY_HEAD_LEN.to_u64() > input.len { return NOT_SEEN }
+    let name = std.bytes.load_u64_le(input, from)
+    let type_name = std.bytes.load_u64_le(input, from + 8)
+    let slot = guess
+    if !f.is_head(slot, name, type_name, LEGACY) {
+        slot = side + slot_of_head(name, type_name)
+        if !f.is_head(slot, name, type_name, LEGACY) { return NOT_SEEN }
+    }
+    let len = f.seen[slot].len.to_u64()
+    if len == 0 { return slot }
+    let parts = from + LEGACY_HEAD_LEN.to_u64()
+    if parts + len > input.len { return NOT_SEEN }
+    let rest = f.seen[slot].rest.to_u64()
+    if !is_same(input[parts..parts + len], f.spelled.view_range(rest, rest + len)) { return NOT_SEEN }
+    slot
+}
+
+/// The `params` of an older tag. No other tag has so many.
+priv const LEGACY: u32 = 0xFFFF_FFFE
+
+/// Remembers the older tag at `from`, whose type has `len` bytes of parts.
+priv fn Frames.remember_legacy(mut f: Frames, input: [u8], from: u32, len: u32, type_id: TypeId, sym: Sym, side: u32) {
+    if f.spelled.len() + len.to_u64() > MAX_SPELLED { f.forget() }
+    let rest = f.spelled.len().to_u32()
+    let at = from.to_u64()
+    let parts = at + LEGACY_HEAD_LEN.to_u64()
+    f.spelled.push_bytes(input[parts..parts + len.to_u64()])
+    let (name, type_name) = (std.bytes.load_u64_le(input, at), std.bytes.load_u64_le(input, at + 8))
+    let slot = side + slot_of_head(name, type_name)
+    if f.seen[slot].params == 0 { f.used.push(slot) }
+    f.seen[slot] = SeenTag { name, type_name, params: LEGACY, len, rest, type_id, is_bool: sym == .BoolProperty, has_guid: sym == .StructProperty }
+}
+
 @inline
-priv fn Frames.is_kept(mut f: Frames, slot: u64, flags: u8, types: Types, keep: (Header, Types) -> bool) -> bool {
-    if f.seen[slot].flags == flags && f.seen[slot].keep is .Some(known) { return known }
-    let answer = keep(Header { name: f.seen[slot].name, type_id: f.seen[slot].type_id, flags }, types)
-    f.seen[slot].keep = .Some(answer)
-    f.seen[slot].flags = flags
-    answer
+fn side_of(judge: bool) -> u32 { if judge { SEEN_TAGS } else { 0 } }
+
+/// What a stream has at some place.
+@derive(Copy)
+enum Next {
+    End
+    /// A tag that the filter declined.
+    Declined
+    Kept { tag: Tag, extra: Extra }
+}
+
+/// Reads the next tag of a stream the ordinary way, up to the end of its payload. It is remembered, unless
+/// `slot` says that it is already.
+@inline(never)
+fn Frames.read_tag(mut f: Frames, mut c: cursor.Cur, slot: u32, v: Versions, names: Names, mut types: Types, mut trail: Trail, judge: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> Next fails { Failure } {
+    let start = c.at()
+    let name = c.name(.TagName)?
+    names.check(name, c, .TagName)?
+    if names.sym(name) == .None_ {
+        f.none = .Some(std.bytes.load_u64_le(c.input(), start.to_u64()))
+        return .End
+    }
+    // A type that cannot be read is never declined, so the ordinary read reports it.
+    let wanted = if judge && c.peek_name() is .Some(top) { glance(name, top) } else { true }
+    let (tag, extra) = if v.has_legacy_tags() {
+        let (tag, extra, parts) = read_legacy(mut c, v, names, mut types, name, wanted)?
+        if slot == NOT_SEEN {
+            let top = NameRef { index: std.bytes.load_u32_le(c.input(), start.to_u64() + 8), number: std.bytes.load_u32_le(c.input(), start.to_u64() + 12) }
+            f.remember_legacy(c.input(), start, parts, tag.type_id, names.sym(top), side_of(judge))
+        }
+        (tag, extra)
+    } else {
+        let type_id = NO_TYPE
+        if wanted { type_id = types.read(mut c, names, mut trail)? } else { types.skip(mut c, names, mut trail)? }
+        if slot == NOT_SEEN { let _ = f.remember(c, start, type_id, side_of(judge)) }
+        read_rest(mut c, v, name, type_id)?
+    }
+    if wanted && (!judge || keep(Header { name, type_id: tag.type_id, flags: tag.flags, extra }, types)) { .Kept { tag, extra } } else { .Declined }
+}
+
+/// Whether the name that ends a stream is at `at`, if it was met before.
+@inline(always)
+fn Frames.is_end(f: Frames, input: [u8], at: u32) -> bool {
+    f.none is .Some(none) && at.to_u64() + 8 <= input.len && std.bytes.load_u64_le(input, at.to_u64()) == none
+}
+
+/// Whether the filter keeps a tag. It is asked once for each slot and flags, so `extra` holds nothing that
+/// those do not tell.
+@inline
+fn Frames.is_kept(mut f: Frames, slot: u32, flags: u8, extra: Extra, types: Types, keep: (Header, Types) -> bool) -> bool {
+    if f.seen[slot].asked != flags.to_u16() {
+        f.seen[slot].keep = keep(Header { name: f.seen[slot].name_ref(), type_id: f.seen[slot].type_id, flags, extra }, types)
+        f.seen[slot].asked = flags.to_u16()
+    }
+    f.seen[slot].keep
 }
 
 /// Reads what follows the type of a tag.
@@ -364,7 +538,7 @@ priv fn Frames.push(mut f: Frames, tag: Tag, extra: Extra) {
 }
 
 @inline
-priv fn check_version(c: cursor.Cur, v: Versions) fails { Failure } {
+fn check_version(c: cursor.Cur, v: Versions) fails { Failure } {
     if v.ue4 < 522 || (!v.has_legacy_tags() && !v.is_ue5(ue5.COMPLETE_TYPE_NAME)) {
         fail c.fault(.TagVersion, .Whole)
     }
@@ -402,8 +576,8 @@ priv fn read_class_extensions(mut c: cursor.Cur) -> ClassExtensions fails { Fail
 }
 
 /// A legacy tag spells its type out in fields that depend on the type. Without `keep` every field is
-/// still checked, but the type stays out of the table.
-priv fn read_legacy(mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, name: NameRef, keep: bool) -> (Tag, Extra) fails { Failure } {
+/// still checked, but the type stays out of the table. Gives also how many bytes the parts of the type take.
+priv fn read_legacy(mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, name: NameRef, keep: bool) -> (Tag, Extra, u32) fails { Failure } {
     let top = c.name(.TagType)?
     names.check(top, c, .Whole)?
     let size_at = c.at()
@@ -435,6 +609,7 @@ priv fn read_legacy(mut c: cursor.Cur, v: Versions, names: Names, mut types: Typ
         extra.struct_guid = .Some(id)
         user_struct = !id.is_zero()
     }
+    let parts = c.at() - size_at - 8
     if sym == .BoolProperty && c.u8(.TagBoolVal)? != 0 { flags |= tag_flag.BOOL_TRUE }
     if c.u8(.TagHasPropertyGuid)? != 0 {
         flags |= tag_flag.PROPERTY_GUID
@@ -446,5 +621,5 @@ priv fn read_legacy(mut c: cursor.Cur, v: Versions, names: Names, mut types: Typ
     let at = c.at()
     c.skip(size.to_u64(), .TagPayload)?
     let type_id = if keep { types.of(names, top, user_struct, params[..count]) } else { NO_TYPE }
-    (Tag { name, type_id, at, len: size.to_u32(), extra: 0, flags }, extra)
+    (Tag { name, type_id, at, len: size.to_u32(), extra: 0, flags }, extra, parts)
 }

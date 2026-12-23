@@ -2,8 +2,12 @@
 namespace uasset
 
 priv const POOLED: u32 = 0x8000_0000
+/// From here on `start` means a name of the engine model, which no pool has to hold.
+priv const KNOWN: u32 = 0xFFFF_0000
+priv const POOL_ROOM: u64 = (KNOWN - POOLED).to_u64()
 
-/// UTF-8 in the input or, with the top bit of `start` set, in a [[Pool]]. Eight bytes, `Copy`.
+/// UTF-8 in the input or, with the top bit of `start` set, in a [[Pool]] or the engine model. Eight
+/// bytes, `Copy`.
 /// It means nothing without the input and pool it was read with.
 @derive(Copy, Eq, Show)
 pub struct Text { pub start: u32, pub len: u32 }
@@ -14,6 +18,10 @@ pub fn Text.empty() -> Text { Text { start: 0, len: 0 } }
 @inline
 pub fn Text.is_empty(t: Text) -> bool { t.len == 0 }
 
+/// `len` bytes at `from` of the engine model's names.
+@inline
+fn Text.known(from: u32, len: u32) -> Text requires from < 0x1_0000 { Text { start: KNOWN | from, len } }
+
 @inline
 pub fn Text.is_pooled(t: Text) -> bool { t.start >= POOLED }
 
@@ -21,6 +29,7 @@ pub fn Text.is_pooled(t: Text) -> bool { t.start >= POOLED }
 @inline
 pub fn Text.bytes(t: Text, input: [u8], pool: Pool) -> [u8] from { input, pool } {
     if t.start >= POOLED {
+        if t.start >= KNOWN { return schema.known_text(t.start - KNOWN, t.len) }
         let from = (t.start - POOLED).to_u64()
         return pool.bytes.view_range(from, from + t.len.to_u64())
     }
@@ -35,7 +44,7 @@ pub fn Text.to_str(t: Text, input: [u8], pool: Pool) -> str {
 /// Append-only storage for text the input does not hold as UTF-8.
 pub struct Pool { priv bytes: std.bytes.Bytes, priv limit: u64 }
 
-pub fn Pool.new() -> Pool { Pool { bytes: std.bytes.Bytes.new(), limit: MAX_BYTES } }
+pub fn Pool.new() -> Pool { Pool { bytes: std.bytes.Bytes.new(), limit: POOL_ROOM } }
 
 @inline
 pub fn Pool.len(p: Pool) -> u64 { p.bytes.len() }
@@ -64,12 +73,12 @@ fn Pool.add_bytes(mut p: Pool, text: [u8]) -> Text fails { Failure } {
 
 /// Whether `t` is pool text that a rewind to `len` drops.
 fn Pool.is_past(p: Pool, t: Text, len: u64) -> bool {
-    t.start >= POOLED && (t.start - POOLED).to_u64() + t.len.to_u64() > len
+    t.start >= POOLED && t.start < KNOWN && (t.start - POOLED).to_u64() + t.len.to_u64() > len
 }
 
 /// Whether `t` still lies in the pool and says `text`.
 fn Pool.holds(p: Pool, t: Text, text: [u8]) -> bool {
-    if t.start < POOLED || t.len != text.len { return false }
+    if t.start < POOLED || t.start >= KNOWN || t.len != text.len { return false }
     let from = (t.start - POOLED).to_u64()
     if from > p.bytes.len() || t.len > p.bytes.len() - from { return false }
     std.bytes.eq(p.bytes.view_range(from, from + t.len.to_u64()), text)

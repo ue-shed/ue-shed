@@ -235,6 +235,20 @@ pub fn Layout.kind(l: Layout) -> LayoutKind { std.arena.Ordinal.of((l.bits() & 0
 /// and values.
 pub fn Layout.name(l: Layout) -> view str { name_text(NODE_NAMES[l.node.to_u64()]) }
 
+/// [[Layout.name]] for a document.
+@inline
+fn Layout.label(l: Layout) -> uasset.Text {
+    let span = NODE_NAMES[l.node.to_u64()]
+    uasset.Text.known(span & 0xFFFF, span >> 24)
+}
+
+/// The bytes of a [[Layout.label]].
+fn known_text(from: u32, len: u32) -> [u8] { name_bytes(from | (len << 24)) }
+
+/// Tells layouts apart, from 0 up.
+@inline
+fn Layout.position(l: Layout) -> u64 { l.node.to_u64() }
+
 /// The fewest bytes a value can take. It bounds how many elements the remaining bytes can hold:
 /// for an array take the child's, for a map the sum of both children's. For a sized array the
 /// child's is also the element size the file must state.

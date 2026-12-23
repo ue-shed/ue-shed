@@ -100,15 +100,20 @@ fn Trial.read(mut s: Trial, input: [u8]) -> str {
     s.reread(input)
 }
 
-fn Trial.reread(mut s: Trial, input: [u8]) -> str {
+fn Trial.reread(mut s: Trial, input: [u8]) -> str { s.decode(input, false) }
+
+/// With `apart`, all tags are read before any value, as for an older package.
+fn Trial.decode(mut s: Trial, input: [u8], apart: bool) -> str {
     s.w.clear()
     s.w.doc.trail.push(.Object)
     s.w.doc.int(7)
     let scope = s.w.root_scope()
     let read = try {
         let c = cursor.Cur.over(input)?
-        let made = s.w.stream(mut c, .Other, scope)?
-        assert made
+        if apart {
+            let framed = s.w.frame(mut c, false, scope)?
+            let _ = s.w.materialize(c, framed, .Other, scope)?
+        } else { let _ = s.w.stream(mut c, .Other, scope)? }
         c.left()
     }
     assert s.w.text_budget is .None

@@ -118,8 +118,7 @@ fn put_kind(mut d: Doc, kind: u32) fails { Failure } {
         }
         31 => d.raw_instance(PackageIndex { raw: -3 }),
         _ => {
-            let framed = Framed { first: 0, last: 2, class: .Some(ClassExtensions { flags: 2, operation: .Some(255) }), terminator: 40, extras: 0 }
-            let at = d.open_stream(framed)
+            let at = d.open_stream(.Some(ClassExtensions { flags: 2, operation: .Some(255) }))
             let plain = d.open_record(Tag { name: test_name(9, 0), type_id: TypeId { index: 3 }, at: 10, len: 4, extra: 0, flags: 0 }, Extra {})
             d.int(4)
             d.close(plain)
@@ -128,7 +127,7 @@ fn put_kind(mut d: Doc, kind: u32) fails { Failure } {
             let inner = d.open_array(0)
             d.close(inner)
             d.close(record)
-            d.close(at)
+            d.end_stream(at, 40)
         }
     }
 }

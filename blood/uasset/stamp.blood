@@ -1,0 +1,143 @@
+/// Values of a fixed layout, written in blocks.
+///
+/// Every value of such a layout has the same nodes, apart from its numbers. So the nodes are made once,
+/// copied for each value, and only the numbers are filled in.
+namespace uasset
+
+/// What a node of a copy still lacks.
+@derive(Copy, Eq)
+priv enum Fill {
+    /// The end of a record. Its `a` counts from the first node of the copy.
+    End
+    /// Where the bytes are.
+    Place
+    /// 32 bits as they are.
+    Word
+    /// A signed number of 32 bits.
+    Signed
+    /// All 64 bits.
+    Long
+    Byte
+}
+
+/// A node to fill in, and where its bytes are in the value.
+@derive(Copy)
+priv struct Gap { node: u32, from: u32, fill: Fill }
+
+/// The nodes of one value of a layout that accepts any bytes.
+pub struct Stamp {
+    priv nodes: Vec<Node>
+    priv gaps: Vec<Gap>
+    /// How many bytes a value takes.
+    priv size: u32
+}
+
+/// With `shaped`, a record that has a [[schema.RecordShape]] is a single value.
+fn Stamp.of(layout: schema.Layout, shaped: bool) -> Stamp {
+    let s = Stamp { nodes: [], gaps: [], size: layout.min_size().to_u32() }
+    s.add(layout, 0, shaped)
+    s
+}
+
+priv fn Stamp.add(mut s: Stamp, layout: schema.Layout, from: u32, shaped: bool) {
+    match layout.kind() {
+        .UInt8 => s.put(.UInt, 0, from, .Byte),
+        .Int32 => s.put(.Int, 0, from, .Signed),
+        .Int64 => s.put(.Int, 0, from, .Long),
+        .Float => s.put(.Float, 0, from, .Word),
+        .Double => s.put(.Double, 0, from, .Long),
+        .Record => {
+            let shape: schema.RecordShape = if shaped { layout.shape() } else { .Fields }
+            match shape {
+                .Guid => s.put(.Guid, 0, from, .Place),
+                .Color => s.put(.Color, 0, from, .Word),
+                .Vector => s.put(.Vector, 8, from, .Place),
+                .Fields => s.add_fields(layout, from, shaped),
+            }
+        }
+        // These hold something that can be wrong, and padding is no value.
+        .String | .Name | .Bool | .Padding | .Array | .SizedArray | .Map => {}
+    }
+}
+
+priv fn Stamp.add_fields(mut s: Stamp, record: schema.Layout, from: u32, shaped: bool) {
+    let open = s.nodes.len()
+    s.put(.Fields, 0, 0, .End)
+    let field = record.child()
+    let at = from
+    for _ in 0..record.child_count() {
+        if field.kind() != .Padding {
+            let name = field.label()
+            s.nodes.push(Node { kind: .Field, a: name.start, b: name.len })
+            s.add(field, at, shaped)
+        }
+        at += field.min_size().to_u32()
+        field = field.next()
+    }
+    s.nodes[open].a = s.nodes.len().to_u32()
+}
+
+priv fn Stamp.put(mut s: Stamp, kind: NodeKind, flag: u8, from: u32, fill: Fill) {
+    s.gaps.push(Gap { node: s.nodes.len().to_u32(), from, fill })
+    s.nodes.push(Node { kind, flag })
+}
+
+/// Appends `count` values whose bytes lie one after the other from `at` on. The caller has checked that
+/// they are in the input.
+fn Doc.stamp(mut d: Doc, s: Stamp, input: [u8], at: u32, count: u32) {
+    let each = s.nodes.len()
+    let from = d.nodes.len()
+    if from + each * count.to_u64() > d.limit {
+        d.limit = 0
+        return
+    }
+    d.make_room(each * count.to_u64())
+    let size = s.size.to_u64()
+    let gaps: [Gap] = s.gaps.view_of()
+    for i in 0..count.to_u64() {
+        let base = from + i * each
+        let place = at.to_u64() + i * size
+        d.nodes.append_copy(s.nodes)
+        let nodes = d.nodes.slice_mut(base, base + each)
+        let bytes = input[place..place + size]
+        for gap in gaps {
+            let node = gap.node.to_u64()
+            let from = gap.from.to_u64()
+            match gap.fill {
+                .End => nodes[node].a += base.to_u32(),
+                .Place => nodes[node].a = (place + from).to_u32(),
+                .Word => nodes[node].a = std.bytes.load_u32_le(bytes, from),
+                .Signed => {
+                    let v = std.bytes.load_i32_le(bytes, from)
+                    nodes[node].a = v.to_u32()
+                    nodes[node].b = (v >> 31).to_u32()
+                }
+                .Long => {
+                    nodes[node].a = std.bytes.load_u32_le(bytes, from)
+                    nodes[node].b = std.bytes.load_u32_le(bytes, from + 4)
+                }
+                .Byte => nodes[node].a = bytes[from].to_u32(),
+            }
+        }
+    }
+}
+
+/// The stamps made so far. They follow from the engine model alone, so they stay from package to package.
+pub struct Stamps {
+    priv all: Vec<Stamp>
+    /// By layout: which stamp it has, counted from 1.
+    priv at: Vec<u16>
+}
+
+pub fn Stamps.new() -> Stamps { Stamps { all: [], at: [] } }
+
+/// Where the stamp for `layout` is in `all`.
+fn Stamps.find(mut s: Stamps, layout: schema.Layout, shaped: bool) -> u64 {
+    let slot = layout.position() * 2 + (if shaped { 1 } else { 0 })
+    while s.at.len() <= slot { s.at.push(0) }
+    if s.at[slot] == 0 {
+        s.all.push(Stamp.of(layout, shaped))
+        s.at[slot] = s.all.len().to_u16()
+    }
+    s.at[slot].to_u64() - 1
+}

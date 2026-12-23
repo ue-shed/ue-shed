@@ -91,15 +91,15 @@ def integers(name: str, kind: str, values: list[int], doc: str) -> str:
 	return "\n".join(lines) + "\n"
 
 
-def text_slicer(name: str, data: bytes, doc: str) -> str:
-	"""A function that lends the piece of one text blob that a span names. Blood lets a function return a slice of a
-	literal, but not of a constant."""
+def text_slicer(name: str, data: bytes, doc: str, as_bytes: bool = False) -> str:
+	"""A function that lends the piece of one text blob that a span names, as text or as bytes. Blood lets a function
+	return a slice of a literal, but not of a constant."""
 	if any(byte < 0x20 or byte > 0x7E or byte in b'"\\$' for byte in data):
 		raise ValueError(f"{name}: only plain ASCII text can be written unescaped")
 	lines = [f"/// {line}" for line in doc.splitlines()]
 	lines += [
-		f"priv fn {name}(span: u32) -> view str {{",
-		f'    let all: view str = "{data.decode()}"',
+		f"priv fn {name}(span: u32) -> {'[u8]' if as_bytes else 'view str'} {{",
+		f'    let all: {"[u8]" if as_bytes else "view str"} = {"b" if as_bytes else ""}"{data.decode()}"',
 		"    let from: u64 = (span & 0xFF_FFFF).to_u64()",
 		"    all[from..from + (span >> 24).to_u64()]",
 		"}",

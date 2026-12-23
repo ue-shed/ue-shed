@@ -34,6 +34,7 @@ pub struct Decoder {
     pub frames: Frames
     pub doc: Doc
     pub details: Details
+    priv stamps: Stamps
     priv filter: Filter
     /// The filter for the next package, if that is another one.
     priv next_filter: Filter
@@ -70,7 +71,7 @@ pub struct Decoder {
 pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
     Decoder {
         pack: Package.new(), types: Types.new(key), frames: Frames.new(), doc: Doc.new(),
-        details: Details.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], asked: [], raw_as: .Fails, text_budget: .None,
+        details: Details.new(), stamps: Stamps.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], asked: [], raw_as: .Fails, text_budget: .None,
         graphs: Graphs.new(key),
         struct_kinds: [], instance_types: [], runs: [],
         classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),
@@ -256,13 +257,13 @@ struct Judge {
 }
 
 /// Whether the filter could want a property with this name and outermost type.
-priv fn Judge.may_keep(j: Judge, name: NameRef, type_name: NameRef) -> bool {
+fn Judge.may_keep(j: Judge, name: NameRef, type_name: NameRef) -> bool {
     if is_listed_in(j.asked, name) { return true }
     let .Some(ask) = j.filter.may_keep else { return true }
     ask(Glance { name, type_name, names: j.names, input: j.input, asked: j.asked })
 }
 
-priv fn Judge.keeps(j: Judge, tag: Header, types: Types) -> bool {
+fn Judge.keeps(j: Judge, tag: Header, types: Types) -> bool {
     if is_listed_in(j.asked, tag.name) { return true }
     let .Some(ask) = j.filter.keep else { return false }
     ask(Question { tag, types, names: j.names, input: j.input, asked: j.asked })

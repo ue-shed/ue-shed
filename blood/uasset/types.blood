@@ -21,7 +21,8 @@ priv struct Known {
     user_struct: bool
     first_param: u32
     params: u32
-    /// The next entry with the same hash, or 0.
+    hash: u32
+    /// The next entry of the same chain, or 0.
     next: u32
 }
 
@@ -32,9 +33,11 @@ priv struct Seen { at: u32, len: u32, id: TypeId }
 pub struct Types {
     priv entries: Vec<Known>
     priv params: Vec<TypeId>
-    priv heads: std.SecureMap<u64, u32>
+    /// The first entry of each chain, or 0. The low bits of a hash choose the chain, and there are at least as
+    /// many as types. The key is secret, so no file can put its types into one.
+    priv heads: Vec<u32>
     priv key: std.crypto.SipKey
-    /// By name index: the unnumbered type without parameters, or 0.
+    /// By name index: the unnumbered type without parameters, or 0. Such a type is in no chain.
     priv plain: Vec<u32>
     /// Recently interned ids and recently read spellings, both direct-mapped and always verified.
     priv near: Vec<u32>
@@ -48,7 +51,7 @@ pub struct Types {
 /// An empty table. File content decides the hash input, so the host supplies a random key.
 pub fn Types.new(key: std.crypto.SipKey) -> Types {
     let t = Types {
-        entries: [], params: [], heads: std.SecureMap.with_key(key), key, plain: [], near: [],
+        entries: [], params: [], heads: [], key, plain: [], near: [],
         seen: [], wire: std.bytes.Bytes.new(), spelled: [], open: [], scratch: std.bytes.Bytes.new(),
     }
     t.clear()
@@ -69,11 +72,12 @@ pub fn Types.clear(mut t: Types) {
     t.open.clear()
     let nothing = Seen { at: 0, len: 0, id: NO_TYPE }
     for _ in 0..SLOTS {
+        t.heads.push(0)
         t.near.push(0)
         t.seen.push(nothing)
     }
     let nameless = NameRef { index: 0xFFFF_FFFF, number: 0 }
-    t.entries.push(Known { name: nameless, sym: .Other, width: 0, user_struct: false, first_param: 0, params: 0, next: 0 })
+    t.entries.push(Known { name: nameless, sym: .Other, width: 0, user_struct: false, first_param: 0, params: 0, hash: 0, next: 0 })
     t.spelled.push(nothing)
 }
 
@@ -209,11 +213,10 @@ priv fn Types.bare(mut t: Types, names: Names, name: NameRef) -> TypeId {
         return TypeId { index: t.plain[name.index] }
     }
     let base = t.open.len()
-    let id = t.intern(names, name, false, base)
-    if indexed {
-        while t.plain.len() < names.len() { t.plain.push(0) }
-        t.plain[name.index] = id.index
-    }
+    if !indexed { return t.intern(names, name, false, base) }
+    let id = t.add(names, name, false, base, 0)
+    while t.plain.len() < names.len() { t.plain.push(0) }
+    t.plain[name.index] = id.index
     id
 }
 
@@ -232,10 +235,8 @@ priv fn Types.intern(mut t: Types, names: Names, name: NameRef, user_struct: boo
     t.scratch.push_u32_le(name.number)
     t.scratch.push_byte(if user_struct { 1 } else { 0 })
     for i in base..t.open.len() { t.scratch.push_u32_le(t.open[i].index) }
-    let hash = t.key.hash13(t.scratch.view_of())
-    let head: u32 = 0
-    if t.heads.get_view(hash) is .Some(found) { head = found.to_owned() }
-    let at = head
+    let hash = (t.key.hash13(t.scratch.view_of()) & 0xFFFF_FFFF).to_u32()
+    let at = t.heads[t.chain_of(hash)]
     while at != 0 {
         if t.matches(at, name, user_struct, base) {
             t.near[slot] = at
@@ -244,6 +245,39 @@ priv fn Types.intern(mut t: Types, names: Names, name: NameRef, user_struct: boo
         }
         at = t.entries[at].next
     }
+    let id = t.add(names, name, user_struct, base, hash)
+    if t.entries.len() > t.heads.len() { t.add_chains() }
+    let chain = t.chain_of(hash)
+    t.entries[id.index].next = t.heads[chain]
+    t.heads[chain] = id.index
+    t.near[slot] = id.index
+    id
+}
+
+@inline
+priv fn Types.chain_of(t: Types, hash: u32) -> u64 { hash.to_u64() & (t.heads.len() - 1) }
+
+/// Doubles the chains.
+priv fn Types.add_chains(mut t: Types) {
+    t.heads = Vec.filled(t.heads.len() * 2, 0u32)
+    // The last entry is the new one, which its maker puts in.
+    for i in 1..t.entries.len() - 1 {
+        if t.is_plain(i.to_u32()) { continue }
+        let chain = t.chain_of(t.entries[i].hash)
+        t.entries[i].next = t.heads[chain]
+        t.heads[chain] = i.to_u32()
+    }
+}
+
+/// Whether `plain` knows the entry.
+priv fn Types.is_plain(t: Types, at: u32) -> bool {
+    let name = t.entries[at].name
+    name.number == 0 && name.index < t.plain.len() && t.plain[name.index] == at
+}
+
+/// Adds the type whose parameters are `open[base..]`, and takes those off the stack.
+priv fn Types.add(mut t: Types, names: Names, name: NameRef, user_struct: bool, base: u64, hash: u32) -> TypeId {
+    let count = (t.open.len() - base).to_u32()
     let id = t.entries.len().to_u32()
     let sym = names.sym(name)
     let first_param = t.params.len().to_u32()
@@ -252,10 +286,8 @@ priv fn Types.intern(mut t: Types, names: Names, name: NameRef, user_struct: boo
         t.params.push(param)
     }
     t.open.truncate(base)
-    t.entries.push(Known { name, sym, width: width_of(sym, count), user_struct, first_param, params: count, next: head })
+    t.entries.push(Known { name, sym, width: width_of(sym, count), user_struct, first_param, params: count, hash, next: 0 })
     t.spelled.push(Seen { at: 0, len: 0, id: TypeId { index: id } })
-    t.heads.insert(hash, id)
-    t.near[slot] = id
     TypeId { index: id }
 }
 

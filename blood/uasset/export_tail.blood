@@ -10,14 +10,16 @@ priv const CLASS_DEFAULT_OBJECT: u32 = 0x10
 fn Decoder.object(mut w: Decoder, mut c: cursor.Cur, i: u32, facts: ClassFacts) -> Object fails { Failure } {
     let properties = w.properties_of(mut c, facts)?
     let is_default = !facts.is_blueprint && (w.pack.exports.object_flags(c.input(), i) & CLASS_DEFAULT_OBJECT) != 0
-    let node = w.doc.len()
-    let guid: Option<Guid> = .None
-    if !is_default && w.whole_record(mut c, facts, mut guid) { return Object { guid, properties, native: .Some(node), tail: rest(c) } }
+    if !is_default && (facts.is_blueprint || facts.is_niagara || facts.is_morph) {
+        let node = w.doc.len()
+        let guid: Option<Guid> = .None
+        if w.whole_record(mut c, facts, mut guid) { return Object { guid, properties, native: .Some(node), tail: rest(c) } }
+    }
     if facts.is_blueprint || is_default || !facts.is_placed {
         let (last_guid, tail) = guid_or_tail(mut c)
         return Object { guid: last_guid, properties, native: .None, tail }
     }
-    guid = own_guid(mut c)?
+    let guid = own_guid(mut c)?
     let native = w.placed_record(mut c, properties, facts)?
     Object { guid, properties, native, tail: rest(c) }
 }
@@ -31,6 +33,7 @@ priv fn Decoder.whole_record(mut w: Decoder, mut c: cursor.Cur, facts: ClassFact
 }
 
 /// The GUID that stands before native data, with the words these classes use for a bad one.
+@inline(always)
 fn own_guid(mut c: cursor.Cur) -> Option<Guid> fails { Failure } {
     let marker = c.i32(.OwnGuidPresent)?
     if marker == 0 { return .None }

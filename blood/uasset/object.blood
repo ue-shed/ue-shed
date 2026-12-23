@@ -58,6 +58,7 @@ pub fn guid_at_end(mut c: cursor.Cur) -> Option<Guid> fails { Failure } {
 
 /// The same for classes that may add data of their own: what is no GUID becomes the tail, up to the end.
 /// Without a tail the empty span is where the marker starts.
+@inline(always)
 pub fn guid_or_tail(mut c: cursor.Cur) -> (Option<Guid>, Span) {
     let at = c.at()
     let len = c.left()

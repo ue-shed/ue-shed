@@ -34,7 +34,6 @@ pub struct Decoder {
     pub frames: Frames
     pub doc: Doc
     pub details: Details
-    priv stamps: Stamps
     priv filter: Filter
     /// The filter for the next package, if that is another one.
     priv next_filter: Filter
@@ -77,7 +76,7 @@ pub struct Decoder {
 pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
     Decoder {
         pack: Package.new(), types: Types.new(key), frames: Frames.new(), doc: Doc.new(),
-        details: Details.new(), stamps: Stamps.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], places: [], asked: [], raw_as: .Fails, text_budget: .None,
+        details: Details.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], places: [], asked: [], raw_as: .Fails, text_budget: .None,
         graphs: Graphs.new(key),
         struct_kinds: [], quicks: [], instance_types: [], runs: [], expressions: [],
         classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),

@@ -231,6 +231,7 @@ fn compound_value(mut s: str, r: Read, pack: Package, at: u32) {
             }
             s.push(">")
         }
+        .Fixed(_) | .FixedItems(_) => compound_value(mut s, spread(r, r.value(at)).read(r.input, r.names, r.types), pack, 0),
         .Fields(all) => {
             let fields = all
             s.push("(")

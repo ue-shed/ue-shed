@@ -184,11 +184,11 @@ priv fn Decoder.check_channel(w: Decoder, c: cursor.Cur, at: u32) fails { Failur
     let ticks: i64 = 0
     while fields.next(r) is .Some(field) {
         let name = r.text(field.name)
-        match r.value(field.value) {
-            .Packed(packed) => if name.eq("Times") { times = .Some(packed) },
-            .Array(items) => if name.eq("Values") { values = items.count },
-            .Int(value) => if name.eq("TickDenominator") { ticks = value },
-            _ => {}
+        let value = r.value(field.value)
+        match value {
+            .Packed(packed) if name.eq("Times") => times = .Some(packed),
+            .Int(value) if name.eq("TickDenominator") => ticks = value,
+            _ => if name.eq("Values") { values = value.count() ?? 0 },
         }
     }
     let .Some(keys) = times else { return }

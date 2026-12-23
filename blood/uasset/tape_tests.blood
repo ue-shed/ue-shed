@@ -1,6 +1,12 @@
 namespace uasset
 
-const KINDS: u32 = 33
+const KINDS: u32 = 35
+
+/// A layout of nothing but numbers.
+fn curve_key() -> schema.Layout fails { Failure } {
+    let .Some(layout) = schema.Layout.find("FRichCurveKey") else { fail Failure.unplaced(.DocumentFull, .Whole) }
+    layout
+}
 
 /// Bytes that the nodes made by [[put_kind]] point at.
 fn tape_input() -> std.bytes.Bytes {
@@ -56,6 +62,8 @@ fn put_kind(mut d: Doc, kind: u32) fails { Failure } {
             d.close(at)
         }
         22 => d.packed(.Int16, 2, 5),
+        33 => d.fixed(curve_key()?, false, [], 3),
+        34 => d.fixed_items(curve_key()?, true, 4, 6),
         23 => {
             let at = d.open_fields()
             let rate = d.label("Rate")?
@@ -171,7 +179,7 @@ test "every kind of node is written by some value" {
     for kind in [
         NodeKind.Stream, .Record, .Rest, .Bool, .Int, .UInt, .Float, .Double, .DateTime, .Name, .Enum, .Object, .Str,
         .SoftPath, .Guid, .Color, .LinearColor, .IntPoint, .Vector, .Rotator, .FrameRange, .RowHandle, .Array, .Set,
-        .Map, .Packed, .Fields, .Field, .Instance, .FText, .Arg, .Raw,
+        .Map, .Packed, .Fixed, .FixedItems, .Fields, .Field, .Instance, .FText, .Arg, .Raw,
     ] {
         let seen = false
         for n in d.nodes() { if n.kind == kind { seen = true } }

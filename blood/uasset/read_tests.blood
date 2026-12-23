@@ -50,6 +50,10 @@ test "every value reads back" {
             31 => {
                 if v is .Raw(raw) { raw.reason == .Rejected && raw.instance == .Some(PackageIndex { raw: -3 }) } else { false }
             }
+            33 => {
+                if v is .Fixed(value) { value.at == 3 } else { false }
+            }
+            34 => v.count() == .Some(6) && v is .FixedItems(_),
             _ => v is .Stream(_),
         }
         assert ok

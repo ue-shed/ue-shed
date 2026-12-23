@@ -1,7 +1,7 @@
 /// Reading what a [[schema.Layout]] describes.
 ///
-/// A value that takes a fixed number of bytes and accepts any is checked once and then only copied to
-/// the document. Everything else is read field by field, with the trail telling where.
+/// Of a value that takes a fixed number of bytes and accepts any, only the place is written down: see
+/// [[Fixed]]. Everything else is read field by field, with the trail telling where.
 namespace uasset
 
 /// How a layout is read, the same for all of its parts.
@@ -42,9 +42,7 @@ pub fn Decoder.layout_without_bulk(mut w: Decoder, mut c: cursor.Cur, layout: sc
 priv fn Decoder.read_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout, how: Reading) -> u32 fails { Failure } {
     if layout.accepts_any_bytes() && layout.min_size() <= c.left() {
         let at = c.run(layout.min_size(), .Whole)?
-        if w.doc.number(layout.kind(), c.input(), at) { return 0 }
-        let stamp = w.stamps.find(layout, how.shaped)
-        w.doc.stamp(w.stamps.all[stamp], c.input(), at, 1)
+        w.doc.fixed(layout, how.shaped, c.input(), at)
         return 0
     }
     match layout.kind() {
@@ -109,7 +107,7 @@ priv fn Decoder.read_elements(mut w: Decoder, mut c: cursor.Cur, element: schema
             w.doc.close(open)
             return count
         }
-        w.put_fixed_array(c.input(), at, count, element, how.shaped)
+        w.put_fixed_array(at, count, element, how.shaped)
         return 0
     }
     let nested = Reading { omit_bulk: false, ..how }
@@ -143,7 +141,7 @@ priv fn Decoder.read_map(mut w: Decoder, mut c: cursor.Cur, map: schema.Layout, 
 }
 
 /// Appends an array whose bytes, at `at`, were checked and accept any value.
-priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32, element: schema.Layout, shaped: bool) {
+priv fn Decoder.put_fixed_array(mut w: Decoder, at: u32, count: u32, element: schema.Layout, shaped: bool) {
     let packed: Option<Elem> = match element.kind() {
         .UInt8 => .Some(.UInt8),
         .Int32 => .Some(.Int32),
@@ -156,8 +154,5 @@ priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32
         w.doc.packed(elem, at, count)
         return
     }
-    let open = w.doc.open_array(count)
-    let stamp = w.stamps.find(element, shaped)
-    w.doc.stamp(w.stamps.all[stamp], input, at, count)
-    w.doc.close(open)
+    w.doc.fixed_items(element, shaped, at, count)
 }

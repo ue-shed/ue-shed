@@ -47,6 +47,10 @@ pub enum Value {
     Map(Entries)
     /// An array whose elements are still in the input.
     Packed(Packed)
+    /// A native struct of nothing but numbers, which is still in the input.
+    Fixed(Fixed)
+    /// An array of such structs.
+    FixedItems(FixedItems)
     Stream(Stream)
     Fields(Fields)
     Instance(Instance)
@@ -56,6 +60,12 @@ pub enum Value {
 
 @derive(Copy, Eq, Show)
 pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+/// A color as it is saved.
+@inline
+fn Color.of_bits(bits: u32) -> Color {
+    Color { b: (bits & 0xFF).to_u8(), g: ((bits >> 8) & 0xFF).to_u8(), r: ((bits >> 16) & 0xFF).to_u8(), a: (bits >> 24).to_u8() }
+}
 
 /// Four `f32` as bits.
 @derive(Copy, Eq, Show)
@@ -135,6 +145,16 @@ pub fn Doc.next(d: Doc, at: u32) -> u32 {
     0
 }
 
+/// How many elements an array has, however it is stored. `.None` for any other value.
+pub fn Value.count(v: Value) -> Option<u32> {
+    match v {
+        .Array(items) => .Some(items.count),
+        .Packed(items) => .Some(items.count),
+        .FixedItems(items) => .Some(items.count),
+        _ => .None,
+    }
+}
+
 /// The value at `at`, which must be the node of a value. Iterators and `close`d builders give those.
 ///
 /// Inlined because most callers ask for one kind, of which only a comparison and a load are left then.
@@ -155,9 +175,7 @@ pub fn Read.value(r: Read, at: u32) -> Value {
         .SoftPath => .SoftPath(Text { start: n.a, len: n.b }),
         .ListedPath => .ListedPath(n.a),
         .Guid => .Guid(Guid.load(r.input, n.a)),
-        .Color => .Color(Color {
-            b: (n.a & 0xFF).to_u8(), g: ((n.a >> 8) & 0xFF).to_u8(), r: ((n.a >> 16) & 0xFF).to_u8(), a: (n.a >> 24).to_u8(),
-        }),
+        .Color => .Color(Color.of_bits(n.a)),
         .LinearColor => {
             let g = Guid.load(r.input, n.a)
             .LinearColor(LinearColor { r: g.a, g: g.b, b: g.c, a: g.d })
@@ -174,6 +192,8 @@ pub fn Read.value(r: Read, at: u32) -> Value {
         .Set => .Set(Items { count: n.b, at: at + 1, end: n.a }),
         .Map => .Map(Entries { count: n.b, at: at + 1, end: n.a }),
         .Packed => .Packed(Packed { elem: std.arena.Ordinal.of(n.flag.to_u64()), count: n.b, at: n.a }),
+        .Fixed => .Fixed(n.fixed()),
+        .FixedItems => .FixedItems(n.fixed_items()),
         .Stream => {
             let class: Option<ClassExtensions> = .None
             if (n.half & 1) != 0 {

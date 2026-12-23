@@ -106,6 +106,7 @@ fn say_name(r: Read, name: NameRef) -> str {
 /// Like [[sample_value]], and also the records that exports are made of.
 fn say_value(mut out: str, r: Read, pack: Package, at: u32) {
     match r.value(at) {
+        .Fixed(_) | .FixedItems(_) => say_value(mut out, spread(r, r.value(at)).read(r.input, r.names, r.types), pack, 0),
         .Fields(fields) => {
             out.push("(")
             let it = fields

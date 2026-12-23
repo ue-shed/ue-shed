@@ -1,0 +1,61 @@
+namespace uasset
+
+/// The same value or array as a document of ordinary nodes.
+fn spread(r: Read, value: Value) -> Doc {
+    let d = Doc.new()
+    match value {
+        .Fixed(v) => spread_value(mut d, r, v),
+        .FixedItems(items) => {
+            let open = d.open_array(items.count)
+            for i in 0..items.count { spread_value(mut d, r, items.get(i)) }
+            d.close(open)
+        }
+        _ => assert false,
+    }
+    d
+}
+
+priv fn spread_value(mut d: Doc, r: Read, value: Fixed) {
+    match value.value(r) {
+        .One(.Int(v)) => d.int(v),
+        .One(.UInt(v)) => d.uint(v),
+        .One(.Float(bits)) => d.float(bits),
+        .One(.Double(bits)) => d.double(bits),
+        .One(.Guid(_)) => d.guid(value.at),
+        .One(.Color(_)) => d.color(std.bytes.load_u32_le(r.input, value.at.to_u64())),
+        .One(.Vector(_)) => d.vector(value.at, true),
+        .One(_) => assert false,
+        .Fields(fields) => {
+            let open = d.open_fields()
+            let it = fields
+            while it.next() is .Some(field) {
+                d.field(field.name)
+                spread_value(mut d, r, field.value)
+            }
+            d.close(open)
+        }
+    }
+}
+
+test "a struct that stays in the input takes one node, and so does an array of them" {
+    let layout = curve_key()?
+    let size = layout.min_size().to_u32()
+    let input = std.bytes.Bytes.new()
+    for i in 0..size * 3 { input.push_byte(i.to_u8()) }
+    let d = Doc.new()
+    d.fixed(layout, false, input.view_of(), size)
+    d.fixed_items(layout, false, 0, 3)
+    assert d.len() == 2 && d.next(0) == 1 && d.next(1) == 2
+    let r = d.read(input.view_of(), Names.new(), Types.new(test_key()))
+    let (.Fixed(one), .FixedItems(all)) = (r.value(0), r.value(1)) else { assert false; return }
+    assert all.count == 3 && all.get(1) == one && all.get(2).at == size * 2
+    assert r.value(1).count() == .Some(3) && r.value(0).count() is .None
+    let .Fields(fields) = one.value(r) else { assert false; return }
+    let (count, end) = (0u64, size)
+    while fields.next() is .Some(field) {
+        assert field.value.at >= end
+        end = field.value.at
+        count += 1
+    }
+    assert count == layout.value_count() && end < size * 2
+}

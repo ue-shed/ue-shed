@@ -43,8 +43,8 @@ priv fn Decoder.reference_pose(mut w: Decoder, mut c: cursor.Cur, bones: Rows) -
 priv fn check_pose(r: Read, node: u32, bones: [Bone], mut seen: Vec<bool>) -> Option<Fault> {
     let .Fields(fields) = r.value(node) else { return .None }
     let (.Some(first), .Some(second)) = (fields.next(r), fields.next(r)) else { return .None }
-    let (.Array(poses), .Map(lookup)) = (r.value(first.value), r.value(second.value)) else { return .None }
-    if poses.count != bones.len || lookup.count != bones.len { return .Some(.PoseCounts) }
+    let (.Some(poses), .Map(lookup)) = (r.value(first.value).count(), r.value(second.value)) else { return .None }
+    if poses != bones.len || lookup.count != bones.len { return .Some(.PoseCounts) }
     seen.clear()
     for _ in 0..bones.len { seen.push(false) }
     while lookup.next(r) is .Some(entry) {

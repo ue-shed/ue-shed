@@ -34,6 +34,8 @@ pub enum NodeKind {
     Set
     Map
     Packed
+    Fixed
+    FixedItems
     Fields
     Field
     Instance
@@ -239,7 +241,7 @@ pub fn Doc.rewind(mut d: Doc, m: Mark) {
 }
 
 @inline
-priv fn Doc.put(mut d: Doc, node: Node) -> u32 {
+fn Doc.put(mut d: Doc, node: Node) -> u32 {
     let at = d.nodes.len()
     if at < d.limit { d.nodes.push(node) } else { d.limit = 0 }
     at.to_u32()

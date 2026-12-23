@@ -179,6 +179,7 @@ fn show_value(mut s: str, r: Read, at: u32) {
             }
             s.push("]")
         }
+        .Fixed(_) | .FixedItems(_) => show_value(mut s, spread(r, r.value(at)).read(r.input, r.names, r.types), 0),
         .Fields(fields) => {
             let first = true
             s.push("{")

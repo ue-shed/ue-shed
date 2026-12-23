@@ -247,7 +247,11 @@ fn known_text(from: u32, len: u32) -> [u8] { name_bytes(from | (len << 24)) }
 
 /// Tells layouts apart, from 0 up.
 @inline
-fn Layout.position(l: Layout) -> u64 { l.node.to_u64() }
+fn Layout.position(l: Layout) -> u16 { l.node }
+
+/// The layout with that [[Layout.position]].
+@inline
+fn Layout.at_position(node: u16) -> Layout { Layout { node } }
 
 /// The fewest bytes a value can take. It bounds how many elements the remaining bytes can hold:
 /// for an array take the child's, for a map the sum of both children's. For a sized array the

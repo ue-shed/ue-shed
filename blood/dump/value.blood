@@ -79,12 +79,7 @@ pub fn write_value(mut k: Canon, s: Source, at: u32) {
         }
         .Color(c) => {
             k.open_tag("color")
-            k.open()
-            k.u32(c.r.to_u32())
-            k.u32(c.g.to_u32())
-            k.u32(c.b.to_u32())
-            k.u32(c.a.to_u32())
-            k.close()
+            write_color(mut k, c)
         }
         .LinearColor(c) => {
             k.open_tag("linear_color")
@@ -148,6 +143,16 @@ pub fn write_value(mut k: Canon, s: Source, at: u32) {
             k.open_tag("array")
             write_packed(mut k, s.read, packed)
         }
+        .Fixed(value) => {
+            write_fixed(mut k, s.read, value)
+            return
+        }
+        .FixedItems(items) => {
+            k.open_tag("array")
+            k.open()
+            for i in 0..items.count { write_fixed(mut k, s.read, items.get(i)) }
+            k.close()
+        }
         .Stream(stream) => {
             k.open_tag("struct")
             write_stream(mut k, s, stream)
@@ -194,35 +199,77 @@ priv fn write_items(mut k: Canon, s: Source, items: uasset.Items) {
 priv fn write_packed(mut k: Canon, r: uasset.Read, p: uasset.Packed) {
     k.open()
     for i in 0..p.count {
-        match p.get(r, i) {
-            .Some(.Int(v)) => {
-                k.open_tag("int")
-                k.i64(v)
-            }
-            .Some(.UInt(v)) => {
-                k.open_tag("uint")
-                k.u64(v)
-            }
-            .Some(.Float(bits)) => {
-                k.open_tag("float")
-                k.f32_bits(bits)
-            }
-            .Some(.Double(bits)) => {
-                k.open_tag("double")
-                k.f64_bits(bits)
-            }
-            .Some(.Object(index)) => {
-                k.open_tag("object_ref")
-                write_index(mut k, uasset.PackageIndex { raw: index })
-            }
-            .Some(.Guid(guid)) => {
-                k.open_tag("guid")
-                write_guid(mut k, guid)
-            }
-            _ => k.open(),
-        }
-        k.close()
+        if p.get(r, i) is .Some(v) { write_single(mut k, v) }
     }
+    k.close()
+}
+
+priv fn write_fixed(mut k: Canon, r: uasset.Read, value: uasset.Fixed) {
+    match value.value(r) {
+        .One(v) => write_single(mut k, v),
+        .Fields(fields) => {
+            k.open_tag("native_struct")
+            k.open()
+            let it = fields
+            while it.next() is .Some(field) {
+                k.open()
+                k.string(r.text(field.name))
+                write_fixed(mut k, r, field.value)
+                k.close()
+            }
+            k.close()
+            k.close()
+        }
+    }
+}
+
+/// A value that arrays and structs may leave in the input.
+@inline(always)
+priv fn write_single(mut k: Canon, value: uasset.Value) {
+    match value {
+        .Int(v) => {
+            k.open_tag("int")
+            k.i64(v)
+        }
+        .UInt(v) => {
+            k.open_tag("uint")
+            k.u64(v)
+        }
+        .Float(bits) => {
+            k.open_tag("float")
+            k.f32_bits(bits)
+        }
+        .Double(bits) => {
+            k.open_tag("double")
+            k.f64_bits(bits)
+        }
+        .Object(index) => {
+            k.open_tag("object_ref")
+            write_index(mut k, uasset.PackageIndex { raw: index })
+        }
+        .Guid(guid) => {
+            k.open_tag("guid")
+            write_guid(mut k, guid)
+        }
+        .Color(c) => {
+            k.open_tag("color")
+            write_color(mut k, c)
+        }
+        .Vector(v) => {
+            k.open_tag("vector")
+            write_triple(mut k, v)
+        }
+        _ => k.open(),
+    }
+    k.close()
+}
+
+priv fn write_color(mut k: Canon, c: uasset.Color) {
+    k.open()
+    k.u32(c.r.to_u32())
+    k.u32(c.g.to_u32())
+    k.u32(c.b.to_u32())
+    k.u32(c.a.to_u32())
     k.close()
 }
 

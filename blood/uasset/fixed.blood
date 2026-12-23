@@ -1,0 +1,111 @@
+/// Values of a fixed layout, which stay in the input.
+///
+/// A [[schema.Layout]] of nothing but numbers accepts any bytes. So once there are enough of them nothing in a
+/// value can be wrong, and a document only says where it is. It is taken apart when it is read. Native structs
+/// such as the keys of a curve would take ten times their size as nodes.
+namespace uasset
+
+/// A number, or a struct of such values.
+@derive(Copy, Eq, Show)
+pub struct Fixed {
+    pub at: u32
+    priv layout: schema.Layout
+    /// Whether a struct that has a [[schema.RecordShape]] is a single value.
+    priv shaped: bool
+}
+
+/// The elements of an array, one after another.
+@derive(Copy, Eq, Show)
+pub struct FixedItems { pub count: u32, priv first: Fixed }
+
+@derive(Copy, Eq, Show)
+pub enum FixedValue {
+    /// A number, or a `Guid`, `Color` or `Vector`.
+    One(Value)
+    Fields(FixedFields)
+}
+
+/// The fields of a struct, for `while fields.next() is .Some(field)`.
+@derive(Copy, Eq, Show)
+pub struct FixedFields { priv next: Fixed, priv left: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct NamedFixed { pub name: Text, pub value: Fixed }
+
+/// Element `i`, which must be less than the count.
+@inline
+pub fn FixedItems.get(items: FixedItems, i: u32) -> Fixed {
+    assert i < items.count
+    Fixed { at: items.first.at + i * items.first.layout.min_size().to_u32(), ..items.first }
+}
+
+@inline(always)
+pub fn Fixed.value(v: Fixed, r: Read) -> FixedValue {
+    let at = v.at.to_u64()
+    match v.layout.kind() {
+        .UInt8 => .One(.UInt(r.input[at].to_u64())),
+        .Int32 => .One(.Int(std.bytes.load_i32_le(r.input, at).to_i64())),
+        .Int64 => .One(.Int(std.bytes.load_u64_le(r.input, at).to_i64())),
+        .Float => .One(.Float(std.bytes.load_u32_le(r.input, at))),
+        .Double => .One(.Double(std.bytes.load_u64_le(r.input, at))),
+        .Record => match v.shape() {
+            .Guid => .One(.Guid(Guid.load(r.input, v.at))),
+            .Color => .One(.Color(Color.of_bits(std.bytes.load_u32_le(r.input, at)))),
+            .Vector => .One(.Vector(Triple {
+                x: std.bytes.load_u64_le(r.input, at), y: std.bytes.load_u64_le(r.input, at + 8), z: std.bytes.load_u64_le(r.input, at + 16),
+            })),
+            .Fields => .Fields(FixedFields { next: Fixed { layout: v.layout.child(), ..v }, left: v.layout.child_count() }),
+        }
+        .String | .Name | .Bool | .Padding | .Array | .SizedArray | .Map => {
+            // Not of a fixed layout, or no value.
+            assert false
+            .One(.Bool(false))
+        }
+    }
+}
+
+@inline
+priv fn Fixed.shape(v: Fixed) -> schema.RecordShape { if v.shaped { v.layout.shape() } else { .Fields } }
+
+@inline
+pub fn FixedFields.next(mut f: FixedFields) -> Option<NamedFixed> {
+    while f.left > 0 {
+        let field = f.next
+        f.left -= 1
+        f.next.at += field.layout.min_size().to_u32()
+        f.next.layout = field.layout.next()
+        if field.layout.kind() != .Padding { return .Some(NamedFixed { name: field.layout.label(), value: field }) }
+    }
+    .None
+}
+
+/// Appends the value of `layout` at `at`, whose bytes were checked to be there. What is a single value becomes
+/// an ordinary node.
+fn Doc.fixed(mut d: Doc, layout: schema.Layout, shaped: bool, input: [u8], at: u32) {
+    let from = at.to_u64()
+    match layout.kind() {
+        .UInt8 => d.single(.UInt, 0, input[from].to_u64()),
+        .Int32 => d.single(.Int, 0, std.bytes.load_i32_le(input, from).to_i64().to_u64()),
+        .Int64 => d.single(.Int, 0, std.bytes.load_u64_le(input, from)),
+        .Float => d.single(.Float, 0, std.bytes.load_u32_le(input, from).to_u64()),
+        .Double => d.single(.Double, 0, std.bytes.load_u64_le(input, from)),
+        _ => match (Fixed { at, layout, shaped }).shape() {
+            .Guid => d.guid(at),
+            .Color => d.color(std.bytes.load_u32_le(input, from)),
+            .Vector => d.vector(at, true),
+            .Fields => { let _ = d.put(Node { kind: .Fixed, flag: if shaped { 1 } else { 0 }, half: layout.position(), a: at }) }
+        }
+    }
+}
+
+/// Appends an array of `count` structs of `layout` from `at` on, whose bytes were checked to be there.
+fn Doc.fixed_items(mut d: Doc, layout: schema.Layout, shaped: bool, at: u32, count: u32) {
+    let _ = d.put(Node { kind: .FixedItems, flag: if shaped { 1 } else { 0 }, half: layout.position(), a: at, b: count })
+}
+
+/// What a node of one of these two kinds says.
+@inline
+fn Node.fixed(n: Node) -> Fixed { Fixed { at: n.a, layout: schema.Layout.at_position(n.half), shaped: n.flag != 0 } }
+
+@inline
+fn Node.fixed_items(n: Node) -> FixedItems { FixedItems { count: n.b, first: n.fixed() } }

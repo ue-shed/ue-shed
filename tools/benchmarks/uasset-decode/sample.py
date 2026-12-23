@@ -92,8 +92,8 @@ def libraries():
 
 
 def short_name(name):
-    """A symbol's name as it is in the source: Blood adds its package and a hash, Rust a hash."""
-    name = re.sub(r"[$_][0-9a-f]{32,}$", "", name)
+    """A symbol's name as it is in the source: Rust adds a hash, Blood its package and one or two."""
+    name = re.sub(r"(?:_[0-9a-f]{16,})?[$_][0-9a-f]{32,}$", "", name)
     name = re.sub(r"^blood\$(?:\w+?_(?=[a-z]\w*\.))?", "", name)
     return re.sub(r"::h[0-9a-f]{16}$", "", name)
 

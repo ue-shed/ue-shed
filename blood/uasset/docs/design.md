@@ -33,9 +33,13 @@ Measured on a synthetic 900 KB tagged stream (busy machine, ratios stable over t
 | Tape                        |     878 MB/s |           3 |            102 us |
 | Tape, numeric arrays packed |   1,649 MB/s |           2 |             88 us |
 
-- Decoding a tagged stream takes two steps, because the order decides which error a damaged file reports:
-    1. **Frame:** read and validate every tag through the terminator into a reusable scratch list. No value is touched.
-    2. **Materialize:** for each framed tag, append its record and decode its value.
+- All tags of a tagged stream count as read before its first value, because the order decides which error a
+  damaged file reports. There are two ways to get there:
+    1. **In one go**, for packages with complete type names (5.4 and later): each value right after its tag. Only when
+       a value fails are the tags after it read, and an error in one of them is the one to report
+       (`Decoder.first_fault`).
+    2. **In two steps**, for older packages, where a record that fails is ordinary: **frame** every tag through the
+       terminator into a reusable scratch list, then **materialize** a record for each.
 
     Framing is a public step of its own. Curve tables and other readers frame a stream and then decode only the
     records they want.
@@ -77,7 +81,8 @@ filled it (which owns the type table), so readers are obtained from `decoder.rea
 
 ### 2. The input is the string storage
 
-`Text` is an 8-byte `Copy` handle: offset and length, with the top bit choosing the input or a side pool.
+`Text` is an 8-byte `Copy` handle: offset and length, with the top bit choosing the input or a side pool. The last
+64 KiB of offsets mean a name of the engine model, so that the field names of native structs need no pool.
 ASCII text (nearly all of it) points into the input. Latin-1 with high bytes and UTF-16 are transcoded once into
 the `Doc`'s or `Package`'s pool. Validation always happens at decode time.
 
@@ -94,7 +99,7 @@ budget for formatted text and as a `ResourceLimit` failure for anything else.
 - **Types.** A property's complete type name is interned into the decoder's type table on first sight and is a
   `TypeId` from then on. The key is the complete `(index, number)` sequence plus one bit: "carries a nonzero struct
   GUID", which makes a legacy struct user-defined. The table stores children, symbol, element width and the
-  **candidate** decoders.
+  **candidate** decoders. A type without parameters is found by its name's index, any other by one keyed hash and a chain.
 
     A type is not a decision. The final choice also depends on the record's flags, payload length, owner class, name and
     filter, so one function, `choose(type, record, scope)`, makes it. Version, custom-version and package-flag gates
@@ -106,9 +111,27 @@ and type: what these led to, and what the filter said. A known tag that fits and
 both. Any other tag goes to the ordinary reader from its first byte, so every failure is that reader's own. This also
 works when rows leave out different defaults, where no layout repeats.
 
+A remembered tag also knows the **quick reading** of its type: how many bytes a value takes and which node it becomes.
+If the length and the flags fit, tag and value are written as one block of nodes. Strings, arrays of numbers or names and
+paths from the package's table have a quick reading too, though their length differs. What is wrong or unusual goes to the
+ordinary reader, which finds the error. Of the rare parts, the two that older tags nearly always have, a struct GUID of
+zeros and an empty extension, are bits in the tag and not a row in a side table.
+
+**Rows that a filter declines whole.** Rust replays layouts, and this is where it pays: when nothing in a row is wanted,
+only the tags have to be compared. `Leap` keeps where the tags of the last such row are. A row of the same length whose
+tags have the same bytes is passed over in one comparison per stretch. It only learns from streams that the filter left empty
+and gives up after four tries that found no other row.
+
+**Decisions are made once.** What a type, a class or a package always answers is worked out on first use and stored:
+`struct_kind` and `quick_of` per type, `class_facts` per class, `Member` per container (which tells, for example, that its
+structs can only be tagged streams), `has_blueprint` per package.
+
 It is why a filter's answer may depend only on a tag's name, type, flags and rare parts, and not on where the value is or
 how long. What is remembered holds for one table of names, one of types and one filter, so `Decoder.begin` clears all of
 it together, and a new filter waits for that.
+
+**Native layouts in blocks.** A native struct whose layout accepts any bytes always has the same nodes. A `Stamp` holds them;
+reading a run of such structs copies the stamp for each and then fills in one field at a time for up to 32 of them.
 
 **Listed nodes.** An export can be a graph node only because the graph around it lists it. Rust keeps a set of paths for
 every graph. Here a graph is read once and marks the exports in it, so what is kept is one small record for each export,
@@ -155,12 +178,18 @@ WebAssembly are separate packages on top.
 | `version`, `summary`, `tables`, `paths`, `pack` | version gates, package summary, imports and exports, object paths, `Package`           |
 | `index`, `depends`, `metadata`, `gather`        | the reduced header reader and header sections                                          |
 | `tape`, `read`                                  | `Node`, `Doc` and its builder; reading one back                                        |
-| `tag`, `value`, `container`, `legacy`           | framing, property values, arrays, sets and maps, containers of older packages          |
+| `tag`, `stream`, `leap`                         | tags and what is remembered of them; streams read in one go; rows passed over whole    |
+| `value`, `container`, `legacy`                  | property values, arrays, sets and maps, containers of older packages                   |
 | `compound*`, `ftext*`                           | serializers that hold other values; localized text                                     |
 | `schema`, `schema_table` (generated), `native*` | engine model, structs without tags                                                     |
+| `stamp`                                         | native values of a fixed layout, written in blocks                                     |
 | `decoder`                                       | the state all decoders share, the filter, probes                                       |
 | `export*`, `object`, `asset*`                   | exports, their classes, native records, one file per kind of asset                     |
 | `graph*`                                        | graph nodes, pins, functions and their scripts                                         |
+
+Beside it, `blood/index` makes the record a project index keeps of a package (`sort` puts its names in order), and
+`blood/scan` does that for every package below a folder. Its threads take folders to list and files to read from one `queue`,
+so reading starts before the last folder is listed.
 
 Generated tables come from `blood/tools/*.py`, read the same JSON as Rust's `build.rs`, and are checked in. A test
 regenerates them and compares.
@@ -178,6 +207,21 @@ regenerates them and compares.
 - `@overflow(wrap)` only where the surrounding guards already bound the arithmetic; say so in a comment.
 - Maps keyed by anything from the file are `std.SecureMap`. Creating one with a random key needs a capability this
   package does not have, so `Decoder.new` takes a `SipKey` from its host. Tests pass a fixed one.
+
+## What made it faster (Zen 3)
+
+Found with `sample.py`, which shows functions, and with samples of single instructions.
+
+- **A processor waits when it reads as one word what was just written as two.** Small structs do that when they are
+  built field by field and copied whole. It was the largest cost by far. Build such a value from one load (`NameRef.of`),
+  keep it in registers with `@inline(always)`, or write it straight to where it stays. A result over 16 bytes comes back
+  through memory and has the same problem.
+- Fewer, larger appends: one block for a record and its value costs one length check instead of three.
+- A fieldless enum and two plain words beat an enum whose variants hold data, in stacks that are written and read at once.
+- A general function that is called for one thing in nine cases out of ten needs that case in front, inlined, and the
+  rest behind `@inline(never)`.
+- Left out: copying the nodes of a whole earlier row when decoding. In the fixtures 27% of the nodes are in streams with the
+  layout of an earlier one, but in newer engine packages only 2%.
 
 ## Verification
 
@@ -199,6 +243,7 @@ regenerates them and compares.
 | Inputs of 2 GiB and larger are refused                                                       | 31-bit offsets into supplied bytes                                                                                                                                     |
 | More than 2 GiB of transcoded or rendered text in one `Doc` is refused                       | same handle; Rust would allocate it                                                                                                                                    |
 | Limits are constants, not caller settings                                                    | the experiment only needs the defaults                                                                                                                                 |
+| An index record of a package with over 2 GiB of class paths is refused                       | `Text` cannot point that far; Rust would allocate it                                                                                                                   |
 | No `TaggedStreamReplay` or session caches in the API                                         | an acceleration detail of the Rust design                                                                                                                              |
 | A filter is not told where a value is or how long                                            | its answer is remembered for the next tag of the same kind                                                                                                             |
 | Pin and script texts that insert their arguments may write 256 MiB in all                    | Rust has no limit there, and 35 arguments in 2 KB exhaust its memory                                                                                                   |

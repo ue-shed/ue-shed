@@ -111,7 +111,7 @@ pub fn Decoder.materialize(mut w: Decoder, c: cursor.Cur, framed: Framed, owner:
         let tag = w.frames.tag(i)
         let wanted = all || w.wants(c.input(), tag, w.frames.extra(tag), scope)
         if !wanted && w.filter.omit { continue }
-        let record = if tag.extra == 0 { w.doc.open_plain(tag, 0) } else { w.doc.open_record(tag, w.frames.extra(tag)) }
+        let record = if tag.extra == 0 || tag.extra >= USUAL { w.doc.open_plain(tag, tag.extra) } else { w.doc.open_record(tag, w.frames.extra(tag)) }
         if wanted { w.record(c.input(), tag, owner, scope)? } else { w.doc.raw(.NotRequested) }
         w.doc.close(record)
     }

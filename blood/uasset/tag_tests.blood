@@ -393,3 +393,19 @@ test "tags that repeat are asked about once" {
     // The ordinary reader asks about the first, and the second is the first one that is remembered.
     assert framed.last - framed.first == 50 && glances == 1 && asked == 2
 }
+
+test "the usual rare parts take no row and come back the same" {
+    let zero = Guid { a: 0, b: 0, c: 0, d: 0 }
+    let none = TagExtensions { flags: 0 }
+    assert Extra {}.usual() == 0
+    for e in [Extra { struct_guid: .Some(zero) }, Extra { extensions: .Some(none) }, Extra { struct_guid: .Some(zero), extensions: .Some(none) }] {
+        let row = e.usual()
+        assert row >= USUAL && row != NEEDS_ROW
+        assert Extra.of_usual(row) == e
+    }
+    for e in [
+        Extra { array_index: 1 }, Extra { array_index: -1, struct_guid: .Some(zero) }, Extra { property_guid: .Some(zero) },
+        Extra { struct_guid: .Some(Guid { a: 0, b: 0, c: 0, d: 1 }) }, Extra { extensions: .Some(TagExtensions { flags: 1 }) },
+        Extra { struct_guid: .Some(zero), extensions: .Some(TagExtensions { flags: 2, operation: .Some(0), logic: .Some(false) }) },
+    ] { assert e.usual() == NEEDS_ROW }
+}

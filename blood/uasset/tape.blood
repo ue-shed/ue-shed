@@ -312,15 +312,18 @@ fn Doc.whole_record(mut d: Doc, name: NameRef, flags: u8, type_id: TypeId, at: u
 /// Opens a record. Follow it with exactly one value, then [[Doc.close]]. `extra` is what
 /// [[Frames.extra]] gives for the tag.
 pub fn Doc.open_record(mut d: Doc, tag: Tag, extra: Extra) -> u32 {
-    let row: u32 = 0
-    if !extra.is_empty() && d.limit != 0 {
-        d.extras.push(extra)
-        row = d.extras.len().to_u32()
+    let row = extra.usual()
+    if row == NEEDS_ROW {
+        row = 0
+        if d.limit != 0 {
+            d.extras.push(extra)
+            row = d.extras.len().to_u32()
+        }
     }
     d.open_plain(tag, row)
 }
 
-/// Opens a record whose rare parts are in row `row` of `extras`, counted from 1, or which has none.
+/// Opens a record with this [[Tag.extra]] of the document's own.
 @inline
 fn Doc.open_plain(mut d: Doc, tag: Tag, row: u32) -> u32 {
     d.put_pair(

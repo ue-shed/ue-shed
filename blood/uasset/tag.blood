@@ -21,7 +21,7 @@ pub struct Tag {
     /// The payload: `len` bytes at `at` in the input.
     pub at: u32
     pub len: u32
-    /// An index for [[Frames.extra]], or 0 when the tag has nothing rare.
+    /// For [[Frames.extra]], or 0 when the tag has nothing rare.
     pub extra: u32
     pub flags: u8
 }
@@ -50,6 +50,38 @@ pub struct Extra {
 @inline
 fn Extra.is_empty(e: Extra) -> bool {
     e.array_index == 0 && e.property_guid is .None && e.struct_guid is .None && e.extensions is .None
+}
+
+/// From here on [[Tag.extra]] is no row, but tells what an older tag has although it says nothing: that a
+/// struct has no identity, and that no extension follows. Nearly all of those tags have one or both.
+const USUAL: u32 = 0x8000_0000
+priv const ZERO_GUID: u32 = 1
+priv const NO_EXTENSION: u32 = 2
+
+/// The [[Tag.extra]] of parts that take no row, or [[NEEDS_ROW]].
+@inline
+fn Extra.usual(e: Extra) -> u32 {
+    if e.array_index != 0 || e.property_guid is .Some(_) { return NEEDS_ROW }
+    let bits: u32 = 0
+    if e.struct_guid is .Some(id) {
+        if !id.is_zero() { return NEEDS_ROW }
+        bits |= ZERO_GUID
+    }
+    if e.extensions is .Some(x) {
+        if x != (TagExtensions { flags: 0 }) { return NEEDS_ROW }
+        bits |= NO_EXTENSION
+    }
+    if bits == 0 { 0 } else { USUAL | bits }
+}
+
+const NEEDS_ROW: u32 = 0xFFFF_FFFF
+
+/// The parts that [[Extra.usual]] gave `row` for.
+fn Extra.of_usual(row: u32) -> Extra {
+    Extra {
+        struct_guid: if (row & ZERO_GUID) != 0 { .Some(Guid { a: 0, b: 0, c: 0, d: 0 }) } else { .None }
+        extensions: if (row & NO_EXTENSION) != 0 { .Some(TagExtensions { flags: 0 }) } else { .None }
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -143,7 +175,8 @@ struct SeenTag {
     is_learned: bool = false
     /// What an older tag has after its type.
     is_bool: bool = false
-    has_guid: bool = false
+    /// Its [[Extra.usual]] without extensions.
+    usual: u32 = 0
     /// The flags that the filter was last asked about, or [[NOT_ASKED]], and its answer.
     asked: u16 = NOT_ASKED
     keep: bool = false
@@ -235,6 +268,7 @@ pub fn Frames.tag(f: Frames, i: u32) -> Tag { f.tags[i] }
 /// The rare parts of a tag; all defaults when it has none.
 pub fn Frames.extra(f: Frames, tag: Tag) -> Extra {
     if tag.extra == 0 { return Extra {} }
+    if tag.extra >= USUAL { return Extra.of_usual(tag.extra) }
     f.extras[tag.extra.to_u64() - 1]
 }
 
@@ -246,7 +280,7 @@ pub fn Frames.len(f: Frames) -> u32 { f.tags.len().to_u32() }
 pub fn Frames.rewind(mut f: Frames, len: u32) {
     // The rare parts lie in tag order, so the first tag that goes and has any says where they end.
     for i in len.to_u64()..f.tags.len() {
-        if f.tags[i].extra != 0 {
+        if f.tags[i].extra != 0 && f.tags[i].extra < USUAL {
             f.extras.truncate(f.tags[i].extra.to_u64() - 1)
             break
         }
@@ -393,15 +427,19 @@ priv fn Frames.read_legacy_tags(mut f: Frames, mut c: cursor.Cur, v: Versions, n
                 let is_plain = index == 0 && input[at - 1] == 0 && (!has_extensions || input[at - 2] == 0)
                 if is_plain && at + size.to_u64() <= input.len {
                     let flags: u8 = if s.is_bool && input[from] != 0 { tag_flag.BOOL_TRUE } else { 0 }
-                    if s.type_id != NO_TYPE {
-                        let extra = Extra {}
-                        if s.has_guid { extra.struct_guid = .Some(Guid.load(input, (from - 16).to_u32())) }
-                        if has_extensions { extra.extensions = .Some(TagExtensions { flags: 0 }) }
-                        if !judge || f.is_kept(slot, flags, extra, types, keep) {
-                            f.push(Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags }, extra)
-                        }
-                    }
                     start = (at + size.to_u64()).to_u32()
+                    if s.type_id == NO_TYPE { continue }
+                    let tag = Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags }
+                    if s.usual != NEEDS_ROW && (!judge || s.asked == flags.to_u16()) {
+                        if judge && !s.keep { continue }
+                        tag.extra = if has_extensions { s.usual | USUAL | NO_EXTENSION } else { s.usual }
+                        f.tags.push(tag)
+                        continue
+                    }
+                    let extra = Extra {}
+                    if s.usual != 0 { extra.struct_guid = .Some(Guid.load(input, (from - 16).to_u32())) }
+                    if has_extensions { extra.extensions = .Some(TagExtensions { flags: 0 }) }
+                    if !judge || f.is_kept(slot, flags, extra, types, keep) { f.push(tag, extra) }
                     continue
                 }
             }
@@ -458,7 +496,8 @@ priv fn Frames.remember_legacy(mut f: Frames, input: [u8], from: u32, len: u32, 
     let (name, type_name) = (std.bytes.load_u64_le(input, at), std.bytes.load_u64_le(input, at + 8))
     let slot = side + slot_of_head(name, type_name)
     if f.seen[slot].params == 0 { f.used.push(slot) }
-    f.seen[slot] = SeenTag { name, type_name, params: LEGACY, len, rest, type_id, is_bool: sym == .BoolProperty, has_guid: sym == .StructProperty }
+    f.seen[slot] = SeenTag { name, type_name, params: LEGACY, len, rest, type_id, is_bool: sym == .BoolProperty }
+    if sym == .StructProperty { f.seen[slot].usual = if Guid.load(input, (parts + len.to_u64() - 16).to_u32()).is_zero() { USUAL | ZERO_GUID } else { NEEDS_ROW } }
 }
 
 @inline
@@ -534,8 +573,9 @@ priv fn read_rest(mut c: cursor.Cur, v: Versions, name: NameRef, type_id: TypeId
 
 /// Pushes a tag that may have rare parts.
 priv fn Frames.push(mut f: Frames, tag: Tag, extra: Extra) {
-    if extra.is_empty() {
-        f.tags.push(tag)
+    let usual = extra.usual()
+    if usual != NEEDS_ROW {
+        f.tags.push(Tag { extra: usual, ..tag })
         return
     }
     f.extras.push(extra)

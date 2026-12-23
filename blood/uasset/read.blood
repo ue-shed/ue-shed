@@ -281,6 +281,7 @@ priv fn Read.record(r: Read, at: u32) -> Record {
 /// The rare parts of a record's tag; all defaults when it has none.
 pub fn Read.extra(r: Read, record: Record) -> Extra {
     if record.tag.extra == 0 { return Extra {} }
+    if record.tag.extra >= USUAL { return Extra.of_usual(record.tag.extra) }
     r.doc.extras[record.tag.extra.to_u64() - 1]
 }
 

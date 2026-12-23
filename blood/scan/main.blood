@@ -72,6 +72,8 @@ priv fn stem(path: view str) -> view str {
 priv struct Part {
     reader: index.Reader
     input: Vec<u8>
+    /// Where the open file is read from next.
+    position: u64
     mounted: std.bytes.Bytes
     out: std.bytes.Bytes
     /// Each file, and where it starts in `out`.
@@ -89,7 +91,7 @@ priv struct Row { file: u64, from: u64 }
 priv fn work(root: view str, files: [str], next: std.sync.Atomic<u64>, parent: Option<std.log.SpanContext>) -> Part needs { std.sys.Fs, std.os.Libc, std.Log } {
     let span = std.Log.span_at(.Debug, "", parent, "thread")
     let p = Part {
-        reader: index.Reader.new(), input: [], mounted: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), rows: [], bytes_read: 0, files_ns: 0, parse_ns: 0
+        reader: index.Reader.new(), input: [], position: 0, mounted: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), rows: [], bytes_read: 0, files_ns: 0, parse_ns: 0
     }
     loop {
         let from = next.fetch_add(CLAIM, .Relaxed)
@@ -137,6 +139,7 @@ priv fn Part.read(mut p: Part, root: view str, path: view str) needs { std.sys.F
     let started = std.perf.now_ns()
     let fd = std.sys.Fs.open("$root/$path", .Read) catch { _ => fail Reason.Unreadable }
     let size = std.sys.Fs.size(fd) catch { _ => 0 }
+    p.position = 0
     p.files_ns += std.perf.now_ns() - started
     let made = try p.read_open(fd, size)
     let ending = std.perf.now_ns()
@@ -191,11 +194,12 @@ priv fn Part.load(mut p: Part, fd: std.os.Fd, from: u64, to: u64) needs { std.os
     if p.input.len() < to { p.input.resize_u8(to, 0) }
     let started = std.perf.now_ns()
     defer { p.files_ns += std.perf.now_ns() - started }
-    let at = from
-    while at < to {
-        let got = fd.pread(mut p.input[at..to], at) catch { _ => fail Reason.Unreadable }
+    // Not `pread`: on Windows that opens the file once more.
+    if from < to && from != p.position { p.position = fd.lseek(from.to_i64(), 0) catch { _ => fail Reason.Unreadable } }
+    while p.position < to {
+        let got = fd.read(mut p.input[p.position..to]) catch { _ => fail Reason.Unreadable }
         if got == 0 { fail Reason.Unreadable }
-        at += got
+        p.position += got
     }
     if to > from { p.bytes_read += to - from }
 }

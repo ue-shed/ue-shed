@@ -1,0 +1,75 @@
+namespace uasset
+
+priv fn is_no_bool(g: Glance) -> bool { g.word(g.type_name) is .None }
+
+/// Asks for the flags, which only a tag of a known type shows.
+priv fn is_flagged(q: Question) -> bool { q.tag.flags >= 0x10 }
+
+priv fn Trial.row(mut s: Trial, n: i32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let number = std.bytes.Bytes.new()
+    put_i32(mut number, n)
+    s.tag(mut out, "Id", "IntProperty", 0, number.view_of())
+    s.tag(mut out, "On", "BoolProperty", if n % 2 == 0 { 0x10 } else { 0 }, [])
+    s.tag(mut out, "At", "StructProperty<Color</Script/CoreUObject>>", 0x08, number.view_of())
+    s.end(mut out)
+    out
+}
+
+/// Where the stream at `from` ends and what it holds, or its error.
+priv fn Trial.outcome(mut s: Trial, input: [u8], from: u64) -> str {
+    s.w.clear()
+    s.w.doc.trail.push(.Object)
+    let scope = s.w.root_scope()
+    let read = try {
+        let c = cursor.Cur.over(input)?
+        c.seek(from, .Whole)?
+        let _ = s.w.stream(mut c, .Other, scope)?
+        c.at()
+    }
+    match read {
+        .Ok(end) => {
+            let out = "$end "
+            sample_value(mut out, s.w.doc.read(input, s.w.pack.names, s.w.types), s.w.pack, 0)
+            out
+        }
+        .Err(f) => Scene { input, names: s.w.pack.names, pool: s.w.doc.pool, object: "Obj" }.error(f, s.w.doc.trail.active()),
+    }
+}
+
+test "a stream that is passed over whole comes out as if it was walked" {
+    let s = Trial.new(1018)
+    let rows = std.bytes.Bytes.new()
+    for n in 0i32..4 { rows.push_bytes(s.row(n).view_of()) }
+    let size = rows.len() / 4
+    s.w.use_filter(Filter { words: ["BoolProperty"], keep: .Some(is_flagged), may_keep: .Some(is_no_bool), omit: true })
+    let (passed, walked): (u64, u64) = (0, 0)
+    for at in 0..size {
+        for change in [0x01u8, 0x10, 0x81] {
+            let input = rows.view_of().to_vec()
+            input[size * 3 + at] = input[size * 3 + at] ^ change
+            s.begin()
+            for i in 0u64..3 { assert s.outcome(input.view_of(), size * i) == "${size * (i + 1)} <>" }
+            let whole = s.w.frames.leap.length(input.view_of(), (size * 3).to_u32(), input.len().to_u32())
+            if whole > 0 { passed += 1 } else { walked += 1 }
+            let got = s.outcome(input.view_of(), size * 3)
+            s.begin()
+            expect_text(got, s.outcome(input.view_of(), size * 3))
+            if whole > 0 { assert got == "${size * 4} <>" }
+        }
+    }
+    // Eight bytes are values, all of the bool's flags but the rare ones are too, and 0x10 is not rare.
+    assert (passed, walked) == (8 * 3 + 1, size * 3 - (8 * 3 + 1))
+}
+
+test "a stream that would end too late is not passed over" {
+    let s = Trial.new(1018)
+    let rows = std.bytes.Bytes.new()
+    for n in 0i32..4 { rows.push_bytes(s.row(n).view_of()) }
+    let size = rows.len() / 4
+    s.w.use_filter(Filter { words: ["BoolProperty"], keep: .Some(is_flagged), may_keep: .Some(is_no_bool), omit: true })
+    s.begin()
+    for i in 0u64..3 { let _ = s.outcome(rows.view_of(), size * i) }
+    for cut in 1..size { assert !s.outcome(rows.view_of()[..size * 4 - cut], size * 3).ends_with("<>") }
+    assert s.outcome(rows.view_of(), size * 3) == "${size * 4} <>"
+}

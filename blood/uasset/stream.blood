@@ -132,6 +132,16 @@ fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Own
     let whole = c.input()
     let input = whole[..c.end().to_u64()]
     let start = c.at()
+    let from = start
+    let empty = w.doc.len()
+    if judge {
+        let len = w.frames.leap.length(whole, start, c.end())
+        if len > 0 {
+            w.doc.end_stream(stream, start + len - NAME_LEN)
+            c.follow(start + len)
+            return
+        }
+    }
     let last = NOT_SEEN
     let guess = NOT_SEEN
     while true {
@@ -175,6 +185,7 @@ fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Own
         }
         start = after
     }
+    if judge && w.doc.len() == empty { w.frames.learn_leap(whole, from, start + NAME_LEN) }
     w.doc.end_stream(stream, start)
     c.follow(start + 8)
 }

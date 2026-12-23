@@ -125,10 +125,11 @@ pub struct Frames {
     priv spelled: std.bytes.Bytes
     /// The eight bytes that last ended a stream.
     priv none: Option<u64>
+    leap: Leap
 }
 
 pub fn Frames.new() -> Frames {
-    Frames { tags: [], extras: [], seen: std.Vec.filled(NOT_SEEN.to_u64() + 1, SeenTag {}), used: [], spelled: std.bytes.Bytes.new(), none: .None }
+    Frames { tags: [], extras: [], seen: std.Vec.filled(NOT_SEEN.to_u64() + 1, SeenTag {}), used: [], spelled: std.bytes.Bytes.new(), none: .None, leap: Leap.new() }
 }
 
 /// Forgets the tags seen.
@@ -141,6 +142,7 @@ priv fn Frames.forget(mut f: Frames) {
     f.used.clear()
     f.spelled.clear()
     f.none = .None
+    f.leap.clear()
 }
 
 const SEEN_TAGS: u32 = 256
@@ -222,9 +224,9 @@ fn Frames.recall(f: Frames, input: [u8], at: u32, guess: u32, side: u32) -> u32 
     slot
 }
 
-/// Whether two spellings of type parameters are the same. They are equally long, and at least 12 bytes.
+/// Whether two pieces of a stream are the same. They are equally long, and at least 8 bytes.
 @inline(always)
-priv fn is_same(a: [u8], b: [u8]) -> bool {
+fn is_same(a: [u8], b: [u8]) -> bool {
     if a.len != b.len || a.len < 8 { return false }
     let last = a.len - 8
     let differs = std.bytes.load_u64_le(a, last) ^ std.bytes.load_u64_le(b, last)

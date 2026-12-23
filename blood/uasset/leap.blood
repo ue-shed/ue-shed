@@ -1,0 +1,89 @@
+/// Passing over whole streams that a filter declines.
+///
+/// The rows of a table often have the same tags with values of the same sizes. Then their tags are equally
+/// far from the start, and only have to be compared: the processor does that for many at once, while in an
+/// ordinary walk each tag has to say first where the next one is.
+namespace uasset
+
+/// A tag of a stream, counted from the stream's start.
+@derive(Copy)
+priv struct Stretch {
+    from: u32
+    /// Where its flags are, the last byte.
+    flags_at: u32
+    /// The flags that have to be the same.
+    mask: u8
+}
+
+/// A stream of which the filter kept nothing.
+struct Leap {
+    /// Where it is in the input.
+    priv at: u32
+    /// How long it is with its end, or 0 when there is none.
+    priv len: u32
+    /// Its tags. Empty until a second stream was as long.
+    priv tags: Vec<Stretch>
+    /// How many more times the tags may be found before they fit another stream.
+    priv tries: u32
+}
+
+priv const TRIES: u32 = 4
+const NAME_LEN: u32 = 8
+
+fn Leap.new() -> Leap { Leap { at: 0, len: 0, tags: [], tries: TRIES } }
+
+@inline
+fn Leap.clear(mut l: Leap) {
+    l.len = 0
+    l.tags.clear()
+    l.tries = TRIES
+}
+
+/// How long the stream at `start` is if it equals the remembered one in all but its values, or else 0. The
+/// filter would decline it too, because values are the one thing that it is not told. It must end before `end`,
+/// and it is a later one: a stream that is read again may have other bytes by now.
+@inline
+fn Leap.length(mut l: Leap, input: [u8], start: u32, end: u32) -> u32 {
+    if l.tags.is_empty() || start <= l.at || start.to_u64() + l.len.to_u64() > end.to_u64() { return 0 }
+    let known = input[l.at.to_u64()..l.at.to_u64() + l.len.to_u64()]
+    let stream = input[start.to_u64()..start.to_u64() + l.len.to_u64()]
+    for tag in l.tags {
+        let (from, to) = (tag.from.to_u64(), tag.flags_at.to_u64())
+        if !is_same(known[from..to], stream[from..to]) || ((known[to] ^ stream[to]) & tag.mask) != 0 { return 0 }
+    }
+    let last = (l.len - NAME_LEN).to_u64()
+    if std.bytes.load_u64_le(known, last) != std.bytes.load_u64_le(stream, last) { return 0 }
+    l.tries = TRIES
+    l.len
+}
+
+/// Remembers the stream from `start` to `end`, of which the filter kept nothing.
+@inline
+fn Frames.learn_leap(mut f: Frames, input: [u8], start: u32, end: u32) {
+    if f.leap.tries == 0 { return }
+    let is_second = f.leap.len == end - start
+    f.leap.tags.clear()
+    f.leap.at = start
+    f.leap.len = end - start
+    if !is_second { return }
+    f.leap.tries -= 1
+    // The last try found no use for what the ones before it found.
+    if f.leap.tries > 0 { f.find_stretches(input, start, end - NAME_LEN) }
+}
+
+@inline(never)
+priv fn Frames.find_stretches(mut f: Frames, input: [u8], start: u32, last: u32) {
+    let at = start
+    while at < last {
+        let slot = f.recall(input, at, NOT_SEEN, side_of(true))
+        if slot == NOT_SEEN { break }
+        let flags_at = at + f.seen[slot].len + REST_LEN - 1
+        if flags_at >= last || (input[flags_at.to_u64()] & RARE) != 0 { break }
+        // The filter did not see the flags of a tag that it declined for its type. But rare parts take room.
+        let mask: u8 = if f.seen[slot].type_id == NO_TYPE { RARE } else { 0xFF }
+        f.leap.tags.push(Stretch { from: at - start, flags_at: flags_at - start, mask })
+        at = flags_at + 1 + std.bytes.load_u32_le(input, (flags_at - 4).to_u64())
+    }
+    // Something in it is not that simple.
+    if at != last { f.leap.tags.clear() }
+}

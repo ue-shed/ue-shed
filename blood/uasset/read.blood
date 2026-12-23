@@ -356,7 +356,7 @@ pub fn Args.next(mut it: Args, r: Read) -> Option<Arg> {
 }
 
 /// Element `i` of any kind, as the value it would have as a node of its own.
-@inline
+@inline(always)
 pub fn Packed.get(p: Packed, r: Read, i: u32) -> Option<Value> {
     if i >= p.count { return .None }
     let at = p.at.to_u64() + i.to_u64() * p.elem.width().to_u64()

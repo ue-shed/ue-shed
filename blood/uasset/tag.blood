@@ -101,7 +101,11 @@ pub fn Frames.new() -> Frames {
 
 /// Forgets the tags seen.
 priv fn Frames.forget(mut f: Frames) {
-    for slot in f.used { f.seen[slot] = SeenTag {} }
+    // Without these two a slot is empty, and [[Frames.remember]] writes all of it.
+    for slot in f.used {
+        f.seen[slot].params = 0
+        f.seen[slot].len = 0
+    }
     f.used.clear()
     f.spelled.clear()
     f.none = .None
@@ -568,8 +572,7 @@ priv fn read_extensions(mut c: cursor.Cur, whole: Field, operation: Field, logic
     TagExtensions { flags, operation: .Some(saved), logic: .Some(raw == 1) }
 }
 
-@inline(always)
-priv fn read_class_extensions(mut c: cursor.Cur) -> ClassExtensions fails { Failure } {
+fn read_class_extensions(mut c: cursor.Cur) -> ClassExtensions fails { Failure } {
     let at = c.at()
     let flags = c.u8(.ClassExtensions)?
     if (flags & 0x01) != 0 { fail c.fault_at(at.to_u64(), .ReservedClassExtension, .ClassExtensions) }

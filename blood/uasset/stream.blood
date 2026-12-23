@@ -125,11 +125,10 @@ priv fn Decoder.quick_struct(w: Decoder, of: StructKind) -> Quick {
 /// Reads a stream and its values. Leaves out what the filter declines, if one applies here.
 fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Owner, scope: Scope) fails { Failure } {
     let v = w.pack.summary.versions
-    let class: Option<ClassExtensions> = .None
-    if is_object { class = read_class(mut c, v)? } else { check_version(c, v)? }
+    check_version(c, v)?
+    let stream = if is_object && v.is_ue5(ue5.TAG_EXTENSIONS) { w.open_class_stream(mut c)? } else { w.doc.open_stream(.None) }
     let judge = scope.filtered
     let side = side_of(judge)
-    let stream = w.doc.open_stream(class)
     let whole = c.input()
     let input = whole[..c.end().to_u64()]
     let start = c.at()
@@ -178,6 +177,21 @@ fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Own
     }
     w.doc.end_stream(stream, start)
     c.follow(start + 8)
+}
+
+/// Opens the stream of an object, which starts with a byte of extensions.
+@inline(always)
+priv fn Decoder.open_class_stream(mut w: Decoder, mut c: cursor.Cur) -> u32 fails { Failure } {
+    let at = c.at()
+    if c.left() > 0 {
+        let flags = c.input()[at.to_u64()]
+        if (flags & 3) == 0 {
+            c.follow(at + 1)
+            return w.doc.open_plain_stream(flags)
+        }
+    }
+    let class = read_class_extensions(mut c)?
+    w.doc.open_stream(.Some(class))
 }
 
 @inline

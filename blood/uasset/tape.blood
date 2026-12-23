@@ -279,6 +279,10 @@ pub fn Doc.open_stream(mut d: Doc, class: Option<ClassExtensions>) -> u32 {
     d.put(node)
 }
 
+/// The same for a class with these flags and no operation.
+@inline
+fn Doc.open_plain_stream(mut d: Doc, flags: u8) -> u32 { d.put(Node { kind: .Stream, flag: flags, half: 1 }) }
+
 /// Closes the stream opened at `at`. `terminator` is where the eight bytes of its final `None` are.
 pub fn Doc.end_stream(mut d: Doc, at: u32, terminator: u32) {
     if at >= d.nodes.len() { return }

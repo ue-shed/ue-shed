@@ -31,7 +31,9 @@ priv fn Decoder.asset(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fail
     if facts.is_node || w.is_listed_node(input, i) { return .Some(.GraphNode(w.graph_node(input, i, facts)?)) }
     if facts.plan == .Ignored { return .None }
     w.doc.trail.push(.Object)
-    let c = w.pack.exports.open(input, i)?
+    let serial = w.pack.exports.serial(input, i)
+    cursor.check_within(input, serial.offset, serial.len, .Whole)?
+    let c = cursor.Cur.part(input, serial.offset.to_u32(), serial.len.to_u32())
     .Some(match facts.plan {
         .DataTable => .DataTable(w.data_table(mut c, i, false)?),
         .CompositeTable => .DataTable(w.data_table(mut c, i, true)?),

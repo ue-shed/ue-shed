@@ -293,8 +293,14 @@ pub fn Cur.part(input: [u8], at: u32, len: u32) -> Cur
 /// A cursor over the absolute span of `input` alone, whose failures are those of [[Cur.child]].
 @inline(always)
 pub fn Cur.within(input: [u8], offset: u64, len: u64, field: uasset.Field) -> Cur fails { uasset.Failure } {
-    if input.len > uasset.MAX_BYTES || offset > input.len || len > input.len - offset { fail not_within(input, offset, len, field) }
+    check_within(input, offset, len, field)?
     Cur.part(input, offset.to_u32(), len.to_u32())
+}
+
+/// Fails where [[Cur.within]] would.
+@inline(always)
+pub fn check_within(input: [u8], offset: u64, len: u64, field: uasset.Field) fails { uasset.Failure } {
+    if input.len > uasset.MAX_BYTES || offset > input.len || len > input.len - offset { fail not_within(input, offset, len, field) }
 }
 
 @cold

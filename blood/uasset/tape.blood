@@ -85,6 +85,13 @@ priv const LABELS: u64 = 64
 @inline
 priv fn code<T: std.arena.Ordinal>(v: T) -> u8 { std.arena.Ordinal.index(v).to_u8() }
 
+/// The type as the flag of a [[Quick]].
+@inline
+fn Elem.to_flag(e: Elem) -> u8 { std.arena.Ordinal.index(e).to_u8() }
+
+@inline
+fn Elem.of_flag(flag: u8) -> Elem { std.arena.Ordinal.of(flag.to_u64()) }
+
 /// Bytes per element.
 pub fn Elem.width(e: Elem) -> u32 {
     match e {

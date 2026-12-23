@@ -122,32 +122,7 @@ pub fn Decoder.materialize(mut w: Decoder, c: cursor.Cur, framed: Framed, owner:
 
 /// Writes the one value of a record.
 priv fn Decoder.record(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
-    if (tag.flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == 0 {
-        let at = tag.at.to_u64()
-        match w.types.sym(tag.type_id) {
-            .BoolProperty if tag.len == 0 => {
-                w.doc.bool(tag.has(tag_flag.BOOL_TRUE))
-                return
-            }
-            .IntProperty | .Int32Property if tag.len == 4 => {
-                w.doc.int(std.bytes.load_i32_le(input, at).to_i64())
-                return
-            }
-            .FloatProperty if tag.len == 4 => {
-                w.doc.float(std.bytes.load_u32_le(input, at))
-                return
-            }
-            .DoubleProperty if tag.len == 8 => {
-                w.doc.double(std.bytes.load_u64_le(input, at))
-                return
-            }
-            .ObjectProperty | .ClassProperty | .WeakObjectProperty | .InterfaceProperty if tag.len == 4 => {
-                w.doc.object(std.bytes.load_i32_le(input, at))
-                return
-            }
-            _ => {}
-        }
-    }
+    if w.quick_record(input, tag) { return }
     w.record_in_place(input, tag, owner, scope)?
 }
 

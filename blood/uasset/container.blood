@@ -44,7 +44,7 @@ priv struct Run {
 priv fn Decoder.judge_member(mut w: Decoder, input: [u8], t: TypeId, role: Slot, written: Written) -> Member {
     let kind = w.struct_kind(input, t)
     let is_speculative = written == .Native && w.is_speculative(t)
-    let quick = w.quick(t, kind)
+    let quick = w.quick_of(input, t)
     // A boolean has a byte of its own here, and a date is a stream.
     if is_speculative || quick.from == .Flag || quick.kind == .DateTime { quick = Quick {} }
     Member { role, t, kind, written, is_speculative, is_container: is_container(w.types.sym(t)), quick }
@@ -149,7 +149,7 @@ priv fn Decoder.elements(mut w: Decoder, mut c: cursor.Cur, inner: Member, count
 }
 
 /// The numbers and references whose bytes can stay in the input.
-priv fn packed_as(sym: Sym, width: u32) -> Option<Elem> {
+fn packed_as(sym: Sym, width: u32) -> Option<Elem> {
     match sym {
         .Int8Property => .Some(.Int8),
         .Int16Property => .Some(.Int16),

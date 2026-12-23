@@ -123,3 +123,97 @@ test "a filter leaves the same out in either order" {
         }
     }
 }
+
+/// Types whose values have a length of their own, each with payloads that are right or nearly so.
+priv const SIZED: [(str, str); 26] = [
+    ("StrProperty", "00000000")
+    ("StrProperty", "0500000052656421")
+    ("StrProperty", "050000005265642100")
+    ("StrProperty", "0400000052656421")
+    ("StrProperty", "0100000000")
+    ("StrProperty", "040000005265e400")
+    ("StrProperty", "feffffff41000000")
+    ("StrProperty", "ffffffff")
+    ("ArrayProperty<IntProperty>", "00000000")
+    ("ArrayProperty<IntProperty>", "020000000100000002000000")
+    ("ArrayProperty<IntProperty>", "0300000001000000feffffff")
+    ("ArrayProperty<IntProperty>", "ffffffff")
+    ("ArrayProperty<DoubleProperty>", "01000000000000000000f0bf")
+    ("ArrayProperty<ByteProperty>", "080000000000000001000000")
+    ("ArrayProperty<ByteProperty>", "010000000000000001000000")
+    ("ArrayProperty<LazyObjectProperty>", "0100000000112233445566778899aabbccddeeff")
+    ("ArrayProperty<NameProperty>", "00000000")
+    ("ArrayProperty<NameProperty>", "0200000000000000020000000100000000000000")
+    ("ArrayProperty<NameProperty>", "0200000000000000020000000100000000000080")
+    ("ArrayProperty<NameProperty>", "0200000000000000020000000100008000000000")
+    ("ArrayProperty<NameProperty>", "030000000000000002000000")
+    ("ArrayProperty<EnumProperty<Kind</Script/Engine>,ByteProperty>>", "010000000100000000000000")
+    ("ArrayProperty<ByteProperty<Kind</Script/Engine>>>", "010000000100000000000000")
+    ("SoftObjectProperty", "01000000")
+    ("SoftObjectProperty", "02000000")
+    ("SoftClassProperty", "ffffffff")
+]
+
+/// The value of the first record of `input` as the quick way reads it, if there is one, and as the ordinary
+/// way does.
+priv fn Trial.ways(mut s: Trial, input: [u8]) -> (Option<str>, str) fails { Failure } {
+    s.w.clear()
+    let scope = s.w.root_scope()
+    let c = cursor.Cur.over(input)?
+    let framed = s.w.frame(mut c, false, scope)?
+    let tag = s.w.frames.tag(framed.first)
+    let quick: Option<str> = .None
+    if s.w.quick_record(input, tag) {
+        let text = ""
+        sample_value(mut text, s.w.doc.read(input, s.w.pack.names, s.w.types), s.w.pack, 0)
+        quick = .Some(text)
+        assert s.w.doc.next(0) == s.w.doc.len()
+    } else { assert s.w.doc.len() == 0 }
+    s.w.doc.clear()
+    let read = try s.w.record_in_place(input, tag, .Other, scope)
+    let ordinary = "failed"
+    if read is .Ok(_) {
+        ordinary = ""
+        sample_value(mut ordinary, s.w.doc.read(input, s.w.pack.names, s.w.types), s.w.pack, 0)
+    }
+    (quick, ordinary)
+}
+
+test "what the quick way reads is what the ordinary way reads" {
+    let counts = ""
+    for version in [1003i32, 1012, 1018] {
+        for has_paths in [false, true] {
+            let s = Trial.new(version)
+            s.names.push("Rock")
+            if has_paths { for _ in 0..2 { s.w.pack.soft_paths.push(SoftPath { package: NameRef { index: 0, number: 0 }, asset: NameRef { index: 0, number: 0 }, sub_path: Text.empty() }) } }
+            let quick: u64 = 0
+            let all: Vec<(str, u8, str)> = []
+            for (kind, flags, payload) in SIMPLE { all.push((kind.clone(), flags, payload.clone())) }
+            for (kind, payload) in SIZED { all.push((kind.clone(), 0u8, payload.clone())) }
+            for (kind, flags, payload) in all {
+                for other in [0u8, tag_flag.BINARY_OR_NATIVE, tag_flag.SKIPPED] {
+                    let input = std.bytes.Bytes.new()
+                    if version == 1003 {
+                        let open = std.bytes.find_byte(kind, 0, kind.len, '<')
+                        if kind.contains("</") || other != 0 { continue }
+                        if open < kind.len {
+                            let inner = kind[open + 1..kind.len - 1]
+                            s.old_tag(mut input, "Value", kind[..open], ["$inner"], 0, unhex(payload).view_of())
+                        } else if kind == "ByteProperty" { s.old_tag(mut input, "Value", kind, ["None"], 0, unhex(payload).view_of()) }
+                        else { s.old_tag(mut input, "Value", kind, [], 0, unhex(payload).view_of()) }
+                    } else { s.tag(mut input, "Value", kind, flags ^ other, unhex(payload).view_of()) }
+                    s.end(mut input)
+                    s.begin()
+                    let (got, want) = s.ways(input.view_of())?
+                    if got is .Some(text) {
+                        expect_text(text, want)
+                        quick += 1
+                    }
+                }
+            }
+            counts.push("$quick ")
+        }
+    }
+    // The others are damaged, or look like a name that is none.
+    expect_text(counts, "21 21 33 34 33 34 ")
+}

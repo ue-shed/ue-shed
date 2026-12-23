@@ -8,14 +8,14 @@
 /// fails is ordinary there.
 namespace uasset
 
-/// A value that is a single node and that hardly any bytes of its length are wrong for.
+/// A value that hardly any bytes of its length are wrong for. Most are a single node.
 @derive(Copy, Eq)
 struct Quick {
-    /// How many bytes it takes, or [[NO_SIZE]] when values of the type are not that simple.
+    /// How many bytes it takes, or [[NO_SIZE]] when that differs or values of the type are not that simple.
     len: u32 = NO_SIZE
     kind: NodeKind = .Raw
     flag: u8 = 0
-    from: Bits = .Place
+    from: Bits = .Nothing
     /// Whether the tag says binary or native.
     is_native: bool = false
 }
@@ -36,11 +36,38 @@ enum Bits {
     Byte
     /// The value is in the flags of the tag.
     Flag
+    /// None, because there is no quick way.
+    Nothing
+    /// From here on the length differs. See [[Decoder.sized_value]].
+    Text
+    /// An array of numbers, which stays in the input. The flag tells which.
+    Numbers
+    /// An array of names. The kind is that of its elements.
+    Names
+    /// The index of a path in the package's table.
+    Listed
+}
+
+/// [[Decoder.quick]], worked out once per type and package.
+@inline
+fn Decoder.quick_of(mut w: Decoder, input: [u8], t: TypeId) -> Quick {
+    if t.index.to_u64() >= w.quicks.len() { w.learn_quicks(input, t) }
+    w.quicks[t.index]
+}
+
+@inline(never)
+priv fn Decoder.learn_quicks(mut w: Decoder, input: [u8], t: TypeId) {
+    while w.quicks.len() <= t.index.to_u64() {
+        let next = TypeId { index: w.quicks.len().to_u32() }
+        let kind = w.struct_kind(input, next)
+        let quick = w.quick(next, kind)
+        w.quicks.push(quick)
+    }
 }
 
 /// The quick reading of values of type `t`. In a tag, that of a struct is only for one that says native,
 /// and that of another value only for one that does not.
-fn Decoder.quick(w: Decoder, t: TypeId, kind: StructKind) -> Quick {
+priv fn Decoder.quick(w: Decoder, t: TypeId, kind: StructKind) -> Quick {
     let (node, from, len): (NodeKind, Bits, u32) = match w.types.sym(t) {
         .StructProperty => { return if w.types.is_user_struct(t) { Quick {} } else { w.quick_struct(kind) } }
         .BoolProperty => (.Bool, .Flag, 0),
@@ -56,9 +83,25 @@ fn Decoder.quick(w: Decoder, t: TypeId, kind: StructKind) -> Quick {
         .ByteProperty => if w.types.width(t) == 1 { (.UInt, .Byte, 1) } else { (.Enum, .Name, 8) },
         .UInt8Property => (.UInt, .Byte, 1),
         .LazyObjectProperty => (.Guid, .Place, 16),
+        .StrProperty => (.Str, .Text, NO_SIZE),
+        .SoftObjectProperty | .SoftClassProperty => (.ListedPath, if w.has_soft_path_table() { .Listed } else { .Nothing }, NO_SIZE),
+        .ArrayProperty => { return w.quick_array(t) }
         _ => { return Quick {} }
     }
     Quick { len, kind: node, from }
+}
+
+priv fn Decoder.quick_array(w: Decoder, t: TypeId) -> Quick {
+    let .Some(of) = w.types.param(t, 0) else { return Quick {} }
+    let sym = w.types.sym(of)
+    // In an older package the elements may be names, which only their bytes tell.
+    if sym == .ByteProperty && w.pack.summary.versions.has_legacy_tags() { return Quick {} }
+    if packed_as(sym, w.types.width(of)) is .Some(elem) { return Quick { kind: .Packed, flag: elem.to_flag(), from: .Numbers } }
+    match sym {
+        .NameProperty => Quick { kind: .Name, from: .Names },
+        .EnumProperty | .ByteProperty => Quick { kind: .Enum, from: .Names },
+        _ => Quick {},
+    }
 }
 
 /// The structs that [[Decoder.math_struct]] and [[Decoder.core_struct]] read as one node.
@@ -67,8 +110,8 @@ priv fn Decoder.quick_struct(w: Decoder, of: StructKind) -> Quick {
     let is_wide = w.pack.summary.versions.is_ue5(ue5.LARGE_WORLD_COORDINATES)
     let (width, flag): (u32, u8) = if is_wide { (24, 8) } else { (12, 4) }
     let (kind, from, len): (NodeKind, Bits, u32) = match of.math {
-        .Vector => { return Quick { len: width, kind: .Vector, flag, is_native: true } }
-        .Rotator => { return Quick { len: width, kind: .Rotator, flag, is_native: true } }
+        .Vector => { return Quick { len: width, kind: .Vector, flag, from: .Place, is_native: true } }
+        .Rotator => { return Quick { len: width, kind: .Rotator, flag, from: .Place, is_native: true } }
         .Guid => (.Guid, .Place, 16),
         .LinearColor => (.LinearColor, .Place, 16),
         .Color => (.Color, .Word, 4),
@@ -167,11 +210,72 @@ priv fn Decoder.next_tag(mut w: Decoder, at: cursor.Cur, slot: u32, judged: bool
 priv fn Decoder.known_record(mut w: Decoder, input: [u8], slot: u32, flags: u8, at: u32, len: u32, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let (name, type_id) = (w.frames.seen[slot].name_ref(), w.frames.seen[slot].type_id)
     if !w.frames.seen[slot].is_learned {
-        let kind = w.struct_kind(input, type_id)
-        w.frames.seen[slot].quick = w.quick(type_id, kind)
+        w.frames.seen[slot].quick = w.quick_of(input, type_id)
         w.frames.seen[slot].is_learned = true
     }
-    w.tagged_record(input, Tag { name, type_id, at, len, extra: 0, flags }, .None, next, c, owner, scope)?
+    let quick = w.frames.seen[slot].quick
+    let tag = Tag { name, type_id, at, len, extra: 0, flags }
+    let record = w.doc.open_plain(tag, 0)
+    let is_read = (flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == 0 && w.sized_value(input, quick, at, len)
+    if !is_read { w.value_in(input, tag, next, c, owner, scope)? }
+    w.doc.close(record)
+}
+
+/// Reads a value whose length differs and that uses up its `len` bytes at `at`. `false` if it takes the
+/// ordinary way, which then finds what is wrong. Nothing is written then.
+@inline
+fn Decoder.sized_value(mut w: Decoder, input: [u8], quick: Quick, at: u32, len: u32) -> bool {
+    if len < 4 { return false }
+    let count = std.bytes.load_u32_le(input, at.to_u64())
+    let from = at.to_u64() + 4
+    let size = len.to_u64() - 4
+    match quick.from {
+        .Text => {
+            // A length that is negative is more than any text has.
+            if count != size || count > MAX_TEXT_UNITS { return false }
+            let text = Text.empty()
+            if count > 0 {
+                if input[from + size - 1] != 0 || !std.bytes.is_ascii(input[from..from + size - 1]) { return false }
+                text = Text { start: from.to_u32(), len: count - 1 }
+            }
+            w.doc.string(text)
+        }
+        .Numbers => {
+            let elem = Elem.of_flag(quick.flag)
+            if count > MAX_ELEMENTS || count.to_u64() * elem.width().to_u64() != size { return false }
+            w.doc.packed(elem, from.to_u32(), count)
+        }
+        .Names => {
+            if count > MAX_ELEMENTS || count.to_u64() * 8 != size { return false }
+            let each = Quick { len: 8, kind: quick.kind, from: .Name }
+            for i in 0..count.to_u64() {
+                if each.bits(input, (from + i * 8).to_u32()) == BAD_NAME { return false }
+            }
+            let node = w.doc.open_array(count)
+            for i in 0..count.to_u64() { w.doc.single(quick.kind, 0, std.bytes.load_u64_le(input, from + i * 8)) }
+            w.doc.close(node)
+        }
+        .Listed => {
+            if size != 0 || count >= w.pack.soft_paths.len() { return false }
+            w.doc.listed_path(count)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+/// Reads the value of an older record, or of one framed before, when there is a quick way. `false` if not.
+@inline
+fn Decoder.quick_record(mut w: Decoder, input: [u8], tag: Tag) -> bool {
+    let quick = w.quick_of(input, tag.type_id)
+    let said = tag.flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)
+    // An older tag does not say that a struct is native, which these always are.
+    if said != quick.flags() && !(said == 0 && w.pack.summary.versions.has_legacy_tags()) { return false }
+    if tag.len != quick.len { return said == 0 && w.sized_value(input, quick, tag.at, tag.len) }
+    let bits = if quick.from == .Flag { if tag.has(tag_flag.BOOL_TRUE) { 1u64 } else { 0u64 } } else { quick.bits(input, tag.at) }
+    if bits == BAD_NAME { return false }
+    w.doc.single(quick.kind, quick.flag, bits)
+    true
 }
 
 /// Reads a value at the cursor. `false` if it takes the ordinary way, which then finds what is wrong.
@@ -206,17 +310,23 @@ priv fn Quick.bits(q: Quick, input: [u8], at: u32) -> u64 {
             let name = std.bytes.load_u64_le(input, from)
             if (name & 0x8000_0000_8000_0000) != 0 { BAD_NAME } else { name }
         }
-        .Byte | .Flag => input[from].to_u64(),
+        .Byte => input[from].to_u64(),
+        _ => 0,
     }
 }
 
 /// Writes a record whatever its value is. `next` is where the stream `c` goes on after it.
 priv fn Decoder.tagged_record(mut w: Decoder, input: [u8], tag: Tag, extra: Option<Extra>, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let record = if extra is .Some(rare) { w.doc.open_record(tag, rare) } else { w.doc.open_plain(tag, 0) }
+    w.value_in(input, tag, next, c, owner, scope)?
+    w.doc.close(record)
+}
+
+@inline
+priv fn Decoder.value_in(mut w: Decoder, input: [u8], tag: Tag, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let trail = w.doc.trail.len()
     let read = try w.record_in_place(input, tag, owner, scope)
     if read is .Err(failure) { fail w.first_fault(c, next, trail, failure) }
-    w.doc.close(record)
 }
 
 /// The failure to report when a value failed with `failure`: that of a later tag of the stream, if one is

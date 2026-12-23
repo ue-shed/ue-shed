@@ -52,6 +52,8 @@ pub struct Decoder {
     priv graphs: Graphs
     /// By type index: what the types of structs decide.
     priv struct_kinds: Vec<StructKind>
+    /// By type: the quick reading of its values.
+    priv quicks: Vec<Quick>
     /// By import, then by export: what the types of instanced structs decide.
     priv instance_types: Vec<Option<InstanceType>>
     /// Containers whose members are containers, the outermost first.
@@ -73,7 +75,7 @@ pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
         pack: Package.new(), types: Types.new(key), frames: Frames.new(), doc: Doc.new(),
         details: Details.new(), stamps: Stamps.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], asked: [], raw_as: .Fails, text_budget: .None,
         graphs: Graphs.new(key),
-        struct_kinds: [], instance_types: [], runs: [],
+        struct_kinds: [], quicks: [], instance_types: [], runs: [],
         classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),
     }
 }
@@ -105,6 +107,7 @@ pub fn Decoder.begin(mut w: Decoder, input: [u8]) {
     w.classes.clear()
     w.clear()
     w.struct_kinds.clear()
+    w.quicks.clear()
     w.instance_types.clear()
     w.runs.clear()
     w.asked.clear()

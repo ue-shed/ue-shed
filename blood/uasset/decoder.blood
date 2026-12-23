@@ -41,6 +41,8 @@ pub struct Decoder {
     priv is_filter_new: bool
     /// The filter's names and words, sorted by key.
     priv known: Vec<FilterText>
+    /// A bit for each [[place_of]] a key of `known`. Nearly all names of a package have none.
+    priv places: Vec<u64>
     /// By name index, while there is a filter.
     priv asked: Vec<Asked>
     /// What the record around a failure keeps instead of failing.
@@ -73,7 +75,7 @@ pub struct Decoder {
 pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
     Decoder {
         pack: Package.new(), types: Types.new(key), frames: Frames.new(), doc: Doc.new(),
-        details: Details.new(), stamps: Stamps.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], asked: [], raw_as: .Fails, text_budget: .None,
+        details: Details.new(), stamps: Stamps.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], places: [], asked: [], raw_as: .Fails, text_budget: .None,
         graphs: Graphs.new(key),
         struct_kinds: [], quicks: [], instance_types: [], runs: [],
         classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),
@@ -94,6 +96,8 @@ priv fn Decoder.adopt(mut w: Decoder) {
     for i in 0..filter.names.len() { w.known.push(FilterText { key: name_key(filter.names[i]), listed: true, at: i.to_u32() }) }
     for i in 0..filter.words.len() { w.known.push(FilterText { key: name_key(filter.words[i]), listed: false, at: i.to_u32() }) }
     w.known.sort_by(|a: FilterText, b: FilterText| -> std.Ordering { std.Ord.cmp(a.key, b.key) })
+    w.places = Vec.filled(PLACES / 64, 0u64)
+    for text in w.known { w.places[place_of(text.key) / 64] |= 1u64 << (place_of(text.key) % 64) }
     w.filter = filter
 }
 
@@ -115,14 +119,23 @@ pub fn Decoder.begin(mut w: Decoder, input: [u8]) {
     for i in 0..w.pack.names.len() {
         let name = NameRef { index: i, number: 0 }
         let asked = Asked { listed: is_read_by_parser(w.pack.names.sym(name)), word: 0 }
-        if w.pack.names.base(input, name) is .Some(text) { w.recognize(text, mut asked) }
+        if w.pack.names.base(input, name) is .Some(text) {
+            let key = name_key(text)
+            let place = place_of(key)
+            if (w.places[place / 64] >> (place % 64)) & 1 != 0 { w.recognize(text, key, mut asked) }
+        }
         w.asked.push(asked)
     }
 }
 
-/// Looks `text` up among the filter's names and words.
-priv fn Decoder.recognize(w: Decoder, text: [u8], mut asked: Asked) {
-    let key = name_key(text)
+priv const PLACES: u64 = 4096
+
+@inline
+priv fn place_of(key: u64) -> u64 { key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52 }
+
+/// Looks a text with this key up among the filter's names and words.
+@inline(never)
+priv fn Decoder.recognize(w: Decoder, text: [u8], key: u64, mut asked: Asked) {
     let from: u64 = 0
     let to = w.known.len()
     while from < to {

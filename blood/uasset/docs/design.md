@@ -59,6 +59,7 @@ Measured on a synthetic 900 KB tagged stream (busy machine, ratios stable over t
 | `Guid`, colors, vectors, frame ranges                | small ones inline; wider ones as a validated offset into the input plus component width                                          |
 | `Array`, `Set`, `Map`                                | end, count; map entries are key then value                                                                                       |
 | `Packed`                                             | element kind (width, signedness, bool rule), count, offset                                                                       |
+| `Fixed`, `FixedItems`                                | a native struct of nothing but numbers, or an array of them: layout, offset, count                                               |
 | `Fields`, `Field`                                    | a native struct: end; each field's name as `Text`, then its value                                                                |
 | `Instance`                                           | end, type, payload span; followed by nothing, a raw value or a decoded value, which are three different things                   |
 | `FText`                                              | end, rendered source, history kind; then history parts, with formatted arguments as `Arg` nodes that keep name and argument kind |
@@ -130,8 +131,10 @@ It is why a filter's answer may depend only on a tag's name, type, flags and rar
 how long. What is remembered holds for one table of names, one of types and one filter, so `Decoder.begin` clears all of
 it together, and a new filter waits for that.
 
-**Native layouts in blocks.** A native struct whose layout accepts any bytes always has the same nodes. A `Stamp` holds them;
-reading a run of such structs copies the stamp for each and then fills in one field at a time for up to 32 of them.
+**Native structs of nothing but numbers stay in the input.** Any bytes are a valid value of such a layout, so once there are
+enough of them only the place is written down: one node for a struct, and one for a whole array of them. `Fixed` takes a
+value apart when it is read. As nodes, the keys of a curve took over ten times their size in the file, and nearly half of the time
+that animations needed went into writing them.
 
 **Listed nodes.** An export can be a graph node only because the graph around it lists it. Rust keeps a set of paths for
 every graph. Here a graph is read once and marks the exports in it, so what is kept is one small record for each export,
@@ -182,7 +185,7 @@ WebAssembly are separate packages on top.
 | `value`, `container`, `legacy`                  | property values, arrays, sets and maps, containers of older packages                   |
 | `compound*`, `ftext*`                           | serializers that hold other values; localized text                                     |
 | `schema`, `schema_table` (generated), `native*` | engine model, structs without tags                                                     |
-| `stamp`                                         | native values of a fixed layout, written in blocks                                     |
+| `fixed`                                         | native structs of nothing but numbers, which stay in the input                         |
 | `decoder`                                       | the state all decoders share, the filter, probes                                       |
 | `export*`, `object`, `asset*`                   | exports, their classes, native records, one file per kind of asset                     |
 | `graph*`                                        | graph nodes, pins, functions and their scripts                                         |
@@ -215,7 +218,9 @@ Found with `sample.py`, which shows functions, and with samples of single instru
 - **A processor waits when it reads as one word what was just written as two.** Small structs do that when they are
   built field by field and copied whole. It was the largest cost by far. Build such a value from one load (`NameRef.of`),
   keep it in registers with `@inline(always)`, or write it straight to where it stays. A result over 16 bytes comes back
-  through memory and has the same problem.
+  through memory and has the same problem. `Read.value` and `Packed.get` are inlined for that reason: most callers ask for
+  one kind of value.
+- What does not have to be written is faster than any way of writing it: see the native structs above.
 - Fewer, larger appends: one block for a record and its value costs one length check instead of three.
 - A fieldless enum and two plain words beat an enum whose variants hold data, in stacks that are written and read at once.
 - A general function that is called for one thing in nine cases out of ten needs that case in front, inlined, and the

@@ -136,6 +136,9 @@ pub fn Doc.next(d: Doc, at: u32) -> u32 {
 }
 
 /// The value at `at`, which must be the node of a value. Iterators and `close`d builders give those.
+///
+/// Inlined because most callers ask for one kind, of which only a comparison and a load are left then.
+@inline(always)
 pub fn Read.value(r: Read, at: u32) -> Value {
     let n = r.doc.nodes[at]
     match n.kind {

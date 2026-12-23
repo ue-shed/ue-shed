@@ -46,6 +46,8 @@ enum Bits {
     Names
     /// The index of a path in the package's table.
     Listed
+    /// A tagged stream, which is no quick reading but never anything else.
+    Stream
 }
 
 /// [[Decoder.quick]], worked out once per type and package.
@@ -106,6 +108,7 @@ priv fn Decoder.quick_array(w: Decoder, t: TypeId) -> Quick {
 
 /// The structs that [[Decoder.math_struct]] and [[Decoder.core_struct]] read as one node.
 priv fn Decoder.quick_struct(w: Decoder, of: StructKind) -> Quick {
+    if of.is_stream { return Quick { from: .Stream } }
     if of.recipe != .None { return Quick {} }
     let is_wide = w.pack.summary.versions.is_ue5(ue5.LARGE_WORLD_COORDINATES)
     let (width, flag): (u32, u8) = if is_wide { (24, 8) } else { (12, 4) }
@@ -242,8 +245,9 @@ priv fn Decoder.known_record(mut w: Decoder, input: [u8], slot: u32, flags: u8, 
     let quick = w.frames.seen[slot].quick
     let tag = Tag { name, type_id, at, len, extra: 0, flags }
     let record = w.doc.open_plain(tag, 0)
-    let is_read = (flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == 0 && w.sized_value(input, quick, at, len)
-    if !is_read { w.value_in(input, tag, next, c, owner, scope)? }
+    let is_plain = (flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == 0
+    let is_read = is_plain && w.sized_value(input, quick, at, len)
+    if !is_read { w.value_in(input, tag, is_plain && quick.from == .Stream, next, c, owner, scope)? }
     w.doc.close(record)
 }
 
@@ -344,14 +348,14 @@ priv fn Quick.bits(q: Quick, input: [u8], at: u32) -> u64 {
 /// Writes a record whatever its value is. `next` is where the stream `c` goes on after it.
 priv fn Decoder.tagged_record(mut w: Decoder, input: [u8], tag: Tag, extra: Option<Extra>, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let record = if extra is .Some(rare) { w.doc.open_record(tag, rare) } else { w.doc.open_plain(tag, 0) }
-    w.value_in(input, tag, next, c, owner, scope)?
+    w.value_in(input, tag, false, next, c, owner, scope)?
     w.doc.close(record)
 }
 
 @inline
-priv fn Decoder.value_in(mut w: Decoder, input: [u8], tag: Tag, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
+priv fn Decoder.value_in(mut w: Decoder, input: [u8], tag: Tag, is_stream: bool, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let trail = w.doc.trail.len()
-    let read = try w.record_in_place(input, tag, owner, scope)
+    let read = if is_stream { try w.stream_in_place(input, tag, owner, scope) } else { try w.record_in_place(input, tag, owner, scope) }
     if read is .Err(failure) { fail w.first_fault(c, next, trail, failure) }
 }
 

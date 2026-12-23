@@ -17,6 +17,8 @@ priv struct StructKind {
     /// Whether the engine flags the struct as native and still saves it with tags.
     is_tagged_native: bool = false
     has_layout: bool = false
+    /// Whether it can only be a tagged stream if its tag or container does not say native.
+    is_stream: bool = false
     recipe: Recipe = .None
 }
 
@@ -34,11 +36,13 @@ priv fn Decoder.judge_struct(w: Decoder, input: [u8], t: TypeId) -> StructKind {
     let (has_layout, recipe) = (w.has_layout(input, t), w.recipe(input, t))
     let .Some(identity) = w.types.param(t, 0) else { return StructKind { has_layout, recipe } }
     let name = w.types.sym(identity)
-    let .Some(module_type) = w.types.param(identity, 0) else { return StructKind { name, math: name, has_layout, recipe } }
+    // Every struct that is read in a way of its own has a name that the parser knows.
+    let is_stream = name == .Other && !has_layout && !w.types.is_user_struct(t)
+    let .Some(module_type) = w.types.param(identity, 0) else { return StructKind { name, math: name, has_layout, is_stream, recipe } }
     let module = w.types.sym(module_type)
     let path = w.pack.names.base(input, w.types.name(module_type)) ?? b""
     StructKind {
-        name, module, has_layout, recipe,
+        name, module, has_layout, is_stream, recipe,
         math: if module == .ScriptCoreUObject { name } else { .Other },
         is_content: std.bytes.starts_with(path, b"/") && !std.bytes.starts_with(path, b"/Script/"),
         is_tagged_native: is_tagged_native(module, name),
@@ -139,6 +143,23 @@ fn Decoder.record_in_place(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, 
     w.doc.trail.push(.Record(tag.name))
     let read = try w.payload(mut c, tag, scope)
     if read is .Ok(true) && c.left() == 0 {
+        w.doc.trail.pop()
+        return
+    }
+    w.record_otherwise(m, cursor.Cur.part(input, tag.at, tag.len), c, read, tag, owner, scope)?
+}
+
+/// [[Decoder.record_in_place]] in a newer package for a struct that can only be a tagged stream.
+fn Decoder.stream_in_place(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
+    let m = w.mark()
+    let c = cursor.Cur.part(input, tag.at, tag.len)
+    w.doc.trail.push(.Record(tag.name))
+    let read = try {
+        if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.ValueDepth, .Whole) }
+        w.tagged_struct(mut c, .Struct(tag.type_id), false, scope)?
+        true
+    }
+    if read is .Ok(_) && c.left() == 0 {
         w.doc.trail.pop()
         return
     }

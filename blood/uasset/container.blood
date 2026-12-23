@@ -49,11 +49,7 @@ priv fn Decoder.judge_member(mut w: Decoder, input: [u8], t: TypeId, role: Slot,
     let quick = w.quick_of(input, t)
     // A boolean has a byte of its own here, and a date is a stream.
     if is_speculative || quick.from == .Flag || quick.kind == .DateTime { quick = Quick {} }
-    let sym = w.types.sym(t)
-    // Every struct that is read in a way of its own has a name that the parser knows, or has none at all.
-    // The latter counts as having a layout.
-    let is_stream = sym == .StructProperty && written == .Tagged && kind.name == .Other && !kind.has_layout && !w.types.is_user_struct(t)
-    Member { role, t, kind, written, is_speculative, is_container: is_container(sym), is_stream, quick }
+    Member { role, t, kind, written, is_speculative, is_container: is_container(w.types.sym(t)), is_stream: kind.is_stream && written == .Tagged, quick }
 }
 
 /// The least a member takes in the file.

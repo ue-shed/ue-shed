@@ -512,3 +512,29 @@ test "locators read the engine's fragments and no plugin's" {
     let t = old.type_of("StructProperty", [identity])
     assert !old.w.has_locator(t)
 }
+
+test "a text before a damaged tag spends nothing" {
+    let b = Bench.new(1018, [])?
+    let module = b.type_of("/Script/UniversalObjectLocator", [])
+    let identity = b.type_of("UniversalObjectLocatorFragment", [module])
+    let t = b.type_of("StructProperty", [identity])
+    // Without the flag of the optional and the count of the array.
+    let text = formatted_payload().view_of()[8..].to_vec()
+    // Tags come before values, so only a value that fails is too late to save the budget.
+    for (is_tag_damaged, left) in [(true, 100u64), (false, 91)] {
+        let payload = std.bytes.Bytes.new()
+        b.put(mut payload, "subobj")
+        b.put_value(mut payload, "Value", "TextProperty", text.view_of())
+        if is_tag_damaged { put_name(mut payload, 0x7FFF_FFFF, 0) } else {
+            b.put_value(mut payload, "Count", "StrProperty", words([5]).view_of())
+            b.put(mut payload, "None")
+        }
+        b.load(payload.view_of())
+        b.w.clear()
+        b.w.text_budget = .Some(100)
+        let whole = cursor.Cur.over(b.file.view_of())?
+        let c = whole.child(b.from, payload.len(), .Whole)?
+        assert !b.w.locator(mut c, t, Scope {})
+        assert b.w.text_budget == .Some(left)
+    }
+}

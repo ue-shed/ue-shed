@@ -39,7 +39,8 @@ Measured on a synthetic 900 KB tagged stream (busy machine, ratios stable over t
        a value fails are the tags after it read, and an error in one of them is the one to report
        (`Decoder.first_fault`).
     2. **In two steps**, for older packages, where a record that fails is ordinary: **frame** every tag through the
-       terminator into a reusable scratch list, then **materialize** a record for each.
+       terminator into a reusable scratch list, then **materialize** a record for each. Newer ones do it too while formatted
+       texts have a budget, because a text before a damaged tag must not spend any of it.
 
     Framing is a public step of its own. Curve tables and other readers frame a stream and then decode only the
     records they want.
@@ -119,7 +120,7 @@ ordinary reader, which finds the error. Of the rare parts, the two that older ta
 zeros and an empty extension, are bits in the tag and not a row in a side table.
 
 **Rows that a filter declines whole.** Rust replays layouts, and this is where it pays: when nothing in a row is wanted,
-only the tags have to be compared. `Leap` keeps where the tags of the last such row are. A row of the same length whose
+only the tags have to be compared. `Leap` keeps a copy of the last such row and where its tags are. A row of the same length whose
 tags have the same bytes is passed over in one comparison per stretch. It only learns from streams that the filter left empty
 and gives up after four tries that found no other row.
 

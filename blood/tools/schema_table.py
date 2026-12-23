@@ -294,6 +294,9 @@ def generate(models: Path) -> str:
 		+ [omitted for _, omitted in REDUCED]
 		+ MATH_NAMES
 	)
+	# A `Text` of a document keeps only 16 bits of a name's place.
+	if len(names.data) > 1 << 16:
+		raise ValueError(f"the names take {len(names.data)} bytes, more than a document's text can point into")
 	def named(text: str) -> int:
 		return names.span(text) if text else 0
 

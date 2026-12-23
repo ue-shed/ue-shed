@@ -17,10 +17,10 @@ priv struct Stretch {
 
 /// A stream of which the filter kept nothing.
 struct Leap {
-    /// Where it is in the input.
-    priv at: u32
     /// How long it is with its end, or 0 when there is none.
     priv len: u32
+    /// Its bytes, once it has `tags`. A copy, because the next stream may be of another input.
+    priv bytes: std.bytes.Bytes
     /// Its tags. Empty until a second stream was as long.
     priv tags: Vec<Stretch>
     /// How many more times the tags may be found before they fit another stream.
@@ -28,9 +28,11 @@ struct Leap {
 }
 
 priv const TRIES: u32 = 4
+/// Longer streams are walked, so that the copy stays small.
+priv const MAX_LEAP: u32 = 1 << 20
 const NAME_LEN: u32 = 8
 
-fn Leap.new() -> Leap { Leap { at: 0, len: 0, tags: [], tries: TRIES } }
+fn Leap.new() -> Leap { Leap { len: 0, bytes: std.bytes.Bytes.new(), tags: [], tries: TRIES } }
 
 @inline
 fn Leap.clear(mut l: Leap) {
@@ -40,12 +42,11 @@ fn Leap.clear(mut l: Leap) {
 }
 
 /// How long the stream at `start` is if it equals the remembered one in all but its values, or else 0. The
-/// filter would decline it too, because values are the one thing that it is not told. It must end before `end`,
-/// and it is a later one: a stream that is read again may have other bytes by now.
+/// filter would decline it too, because values are the one thing that it is not told. It must end before `end`.
 @inline
 fn Leap.length(mut l: Leap, input: [u8], start: u32, end: u32) -> u32 {
-    if l.tags.is_empty() || start <= l.at || start.to_u64() + l.len.to_u64() > end.to_u64() { return 0 }
-    let known = input[l.at.to_u64()..l.at.to_u64() + l.len.to_u64()]
+    if l.tags.is_empty() || start.to_u64() + l.len.to_u64() > end.to_u64() { return 0 }
+    let known = l.bytes.view_of()
     let stream = input[start.to_u64()..start.to_u64() + l.len.to_u64()]
     for tag in l.tags {
         let (from, to) = (tag.from.to_u64(), tag.flags_at.to_u64())
@@ -60,10 +61,9 @@ fn Leap.length(mut l: Leap, input: [u8], start: u32, end: u32) -> u32 {
 /// Remembers the stream from `start` to `end`, of which the filter kept nothing.
 @inline
 fn Frames.learn_leap(mut f: Frames, input: [u8], start: u32, end: u32) {
-    if f.leap.tries == 0 { return }
+    if f.leap.tries == 0 || end - start > MAX_LEAP { return }
     let is_second = f.leap.len == end - start
     f.leap.tags.clear()
-    f.leap.at = start
     f.leap.len = end - start
     if !is_second { return }
     f.leap.tries -= 1
@@ -84,6 +84,11 @@ priv fn Frames.find_stretches(mut f: Frames, input: [u8], start: u32, last: u32)
         f.leap.tags.push(Stretch { from: at - start, flags_at: flags_at - start, mask })
         at = flags_at + 1 + std.bytes.load_u32_le(input, (flags_at - 4).to_u64())
     }
-    // Something in it is not that simple.
-    if at != last { f.leap.tags.clear() }
+    if at == last {
+        f.leap.bytes.clear()
+        f.leap.bytes.push_bytes(input[start.to_u64()..(last + NAME_LEN).to_u64()])
+    } else {
+        // Something in it is not that simple.
+        f.leap.tags.clear()
+    }
 }

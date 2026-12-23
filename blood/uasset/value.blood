@@ -83,7 +83,9 @@ pub fn Decoder.object_stream(mut w: Decoder, mut c: cursor.Cur, owner: Owner, sc
 
 @inline
 priv fn Decoder.read_stream(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Owner, scope: Scope) -> bool fails { Failure } {
-    if !w.pack.summary.versions.has_legacy_tags() && (!scope.filtered || w.filter.omit) {
+    // Under a budget all tags come first: a text before a damaged tag must not spend any of it.
+    let is_one_pass = !w.pack.summary.versions.has_legacy_tags() && w.text_budget is .None
+    if is_one_pass && (!scope.filtered || w.filter.omit) {
         w.tagged(mut c, is_object, owner, scope)?
         return true
     }

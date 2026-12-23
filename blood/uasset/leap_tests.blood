@@ -93,3 +93,29 @@ test "a stream whose values did not fit is not taken for an empty one" {
     s.w.doc.max_nodes = MAX_NODES
     expect_text(s.outcome(rows.view_of(), size * 3), whole)
 }
+
+test "a stream is compared with what was declined and not with what is there now" {
+    let s = Trial.new(1018)
+    let rows = std.bytes.Bytes.new()
+    for _ in 0..3 { rows.push_bytes(s.row(2).view_of()) }
+    let size = rows.len() / 3
+    s.w.use_filter(Filter { keep: .Some(is_flagged), omit: true })
+    // Without flags the bool is declined as well.
+    let declined = rows.view_of().to_vec()
+    let changed: u64 = 0
+    for at in 0..declined.len() {
+        if declined[at] == 0x10 {
+            declined[at] = 0
+            changed += 1
+        }
+    }
+    assert changed == 3
+    s.begin()
+    let whole = s.outcome(rows.view_of(), size * 2)
+    assert whole != "${size * 3} <>"
+    s.begin()
+    for i in 0u64..2 { assert s.outcome(declined.view_of(), size * i) == "${size * (i + 1)} <>" }
+    expect_text(s.outcome(rows.view_of(), size * 2), whole)
+    // An earlier place is as good as a later one.
+    assert s.w.frames.leap.length(declined.view_of(), 0, size.to_u32()) == size.to_u32()
+}

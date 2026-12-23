@@ -1,0 +1,18 @@
+[package]
+name = "project-scan"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+mimalloc = { version = "=0.1.52", default-features = false }
+rayon = "1.11"
+uasset-parser = { path = "../../../crates/uasset-parser" }
+
+# Mirrors the root release profile; must be kept in sync.
+[profile.release]
+lto = "fat"
+codegen-units = 1

@@ -1,0 +1,6 @@
+/// What a project index keeps of a package.
+Package {
+    name: "index"
+    deps: [Dep { name: "uasset", caps: [] }]
+    caps: []
+}

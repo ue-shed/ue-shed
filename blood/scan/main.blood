@@ -1,0 +1,242 @@
+/// `scan <folder> <out>`: reads the header of every package below a folder and writes what a project
+/// index keeps of each, or with `-` only makes it. `tools/benchmarks/project-scan` is the same
+/// program in Rust and writes the same bytes.
+///
+/// For every file in byte order of the paths: its path, 0 and its record (`index/record.blood`), or
+/// its path and why there is none.
+namespace scan
+
+const PROBE: u64 = 16 * 1024
+const MIN_SKIP: u64 = 16 * 1024
+const MAX_SUMMARY: u64 = 1024 * 1024
+const MAX_HEADER: u64 = 256 * 1024 * 1024
+const CLAIM: u64 = 16
+
+@derive(Show)
+pub struct Refused { reason: str }
+
+/// Why a file has no record.
+@derive(Copy)
+priv enum Reason {
+    Unreadable
+    TooLarge
+    Refused(uasset.Failure)
+}
+
+priv struct Listing { folders: Vec<str>, files: Vec<str>, failed: bool }
+
+/// The package files below `root` in byte order, relative to it with forward slashes.
+priv fn find(root: view str) -> Vec<str> needs { std.sys.Fs, std.tasks.Tasks } fails { Refused } {
+    let files: Vec<str> = []
+    let level: Vec<str> = [""]
+    while level.len() > 0 {
+        let found = std.tasks.par_map_dynamic(level.view_of(), 1) { folder => list(root, folder) }
+        level.clear()
+        for listing in found {
+            if listing.failed { fail Refused { reason: "a folder below $root cannot be listed" } }
+            for folder in listing.folders { level.push(folder.clone()) }
+            for file in listing.files { files.push(file.clone()) }
+        }
+    }
+    files.sort_unstable()
+    files
+}
+
+priv fn list(root: view str, folder: view str) -> Listing needs { std.sys.Fs } {
+    let listing = Listing { folders: [], files: [], failed: false }
+    let place = if folder.len == 0 { root.to_owned() } else { "$root/$folder" }
+    let entries: Vec<std.sys.DirEntry> = []
+    match (try std.sys.Fs.list(place)) {
+        .Ok(found) => entries = found,
+        .Err(_) => listing.failed = true,
+    }
+    for entry in entries {
+        let path = if folder.len == 0 { entry.name.clone() } else { "$folder/${entry.name}" }
+        if entry.kind is .Dir { listing.folders.push(path) }
+        else if stem(path).len < path.len { listing.files.push(path) }
+    }
+    listing
+}
+
+/// The path without a package's extension.
+priv fn stem(path: view str) -> view str {
+    for end in [".uasset", ".umap"] {
+        if path.ends_with(end) { return path[..path.len - end.len] }
+    }
+    path
+}
+
+/// What one thread read.
+priv struct Part {
+    reader: index.Reader
+    input: Vec<u8>
+    mounted: std.bytes.Bytes
+    out: std.bytes.Bytes
+    /// Each file, and where it starts in `out`.
+    rows: Vec<Row>
+    bytes_read: u64
+    /// Where the thread's time went, in nanoseconds: opening, reading and closing files, and the rest.
+    files_ns: u64
+    parse_ns: u64
+}
+
+@derive(Copy)
+priv struct Row { file: u64, from: u64 }
+
+priv fn work(root: view str, files: [str], next: std.sync.Atomic<u64>) -> Part needs { std.sys.Fs, std.os.Libc } {
+    let p = Part {
+        reader: index.Reader.new(), input: [], mounted: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), rows: [], bytes_read: 0, files_ns: 0, parse_ns: 0
+    }
+    loop {
+        let from = next.fetch_add(CLAIM, .Relaxed)
+        if from >= files.len { break }
+        for i in from..std.num.min(from + CLAIM, files.len) {
+            let path: view str = files[i]
+            p.rows.push(Row { file: i, from: p.out.len() })
+            p.out.push_u32_le(path.len.to_u32())
+            p.out.push_str(path)
+            p.mounted.clear()
+            p.mounted.push_str("/Game/")
+            p.mounted.push_str(stem(path))
+            let started = std.perf.now_ns()
+            let files_before = p.files_ns
+            match (try p.read(root, path)) {
+                .Ok(_) => {
+                    p.out.push_u32_le(0)
+                    p.out.push_bytes(p.reader.record.view_of())
+                },
+                .Err(reason) => p.out.push_u32_le(code(reason)),
+            }
+            p.parse_ns += std.perf.now_ns() - started - (p.files_ns - files_before)
+        }
+    }
+    p
+}
+
+priv fn code(reason: Reason) -> u32 {
+    match reason {
+        .Refused(f) => match f.fault.kind() {
+            .MalformedData => 1,
+            .ResourceLimit => 2,
+            .UnsupportedFormat => 3,
+            .UnsupportedVersion => 4,
+            .UnsupportedCapability => 5,
+        },
+        .TooLarge => 2,
+        .Unreadable => 6,
+    }
+}
+
+/// Makes the record of one package from as little of the file as possible.
+priv fn Part.read(mut p: Part, root: view str, path: view str) needs { std.sys.Fs, std.os.Libc } fails { Reason } {
+    let started = std.perf.now_ns()
+    let fd = std.sys.Fs.open("$root/$path", .Read) catch { _ => fail Reason.Unreadable }
+    let size = std.sys.Fs.size(fd) catch { _ => 0 }
+    p.files_ns += std.perf.now_ns() - started
+    let made = try p.read_open(fd, size)
+    let ending = std.perf.now_ns()
+    std.os.close_quiet(move fd)
+    p.files_ns += std.perf.now_ns() - ending
+    if made is .Err(reason) { fail reason }
+}
+
+priv fn Part.read_open(mut p: Part, fd: std.os.Fd, size: u64) needs { std.os.Libc } fails { Reason } {
+    let loaded = std.num.min(PROBE, size)
+    p.load(fd, 0, loaded)?
+    let extent = index.Extent { header: 0, unread_from: 0, unread_to: 0 }
+    loop {
+        match (try p.reader.read_summary(p.input.view_range(0, loaded), size)) {
+            .Ok(read) => {
+                extent = read
+                break
+            },
+            .Err(f) => {
+                let most = std.num.min(MAX_SUMMARY, size)
+                if !(f.fault.kind() is .MalformedData) || loaded >= most { fail Reason.Refused(f) }
+                let more = std.num.min(loaded * 2, most)
+                p.load(fd, loaded, more)?
+                loaded = more
+            },
+        }
+    }
+    let header = extent.header.to_u64()
+    if header > MAX_HEADER { fail Reason.TooLarge }
+    let from = std.num.max(extent.unread_from.to_u64(), loaded)
+    let to = extent.unread_to.to_u64()
+    if to >= from + MIN_SKIP {
+        p.load(fd, loaded, from)?
+        p.load(fd, to, header)?
+        if p.parse(header, (from.to_u32(), to.to_u32()), size) is .None { return }
+        p.load(fd, from, to)?
+    } else if header > loaded {
+        p.load(fd, loaded, header)?
+    }
+    if p.parse(header, (0, 0), size) is .Some(f) { fail Reason.Refused(f) }
+}
+
+priv fn Part.parse(mut p: Part, header: u64, unread: (u32, u32), size: u64) -> Option<uasset.Failure> {
+    match (try p.reader.read(p.input.view_range(0, header), unread, size, p.mounted.view_of())) {
+        .Ok(_) => .None,
+        .Err(f) => .Some(f),
+    }
+}
+
+/// Reads bytes `from..to` of the file to the same place in `input`.
+priv fn Part.load(mut p: Part, fd: std.os.Fd, from: u64, to: u64) needs { std.os.Libc } fails { Reason } {
+    if p.input.len() < to { p.input.resize_u8(to, 0) }
+    let started = std.perf.now_ns()
+    defer { p.files_ns += std.perf.now_ns() - started }
+    let at = from
+    while at < to {
+        let got = fd.pread(mut p.input[at..to], at) catch { _ => fail Reason.Unreadable }
+        if got == 0 { fail Reason.Unreadable }
+        at += got
+    }
+    if to > from { p.bytes_read += to - from }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Refused } {
+    let args = std.os.args()
+    if args.len() != 2 { fail Refused { reason: "scan <folder> <out>" } }
+    provide { std.tasks.PoolTasks, std.os.Libc } { scan(args[0], args[1])? }
+}
+
+priv fn scan(root: view str, target: view str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, Refused } {
+    let started = std.perf.now_ns()
+    let files = find(root)?
+    let found = std.perf.now_ns()
+    let next = std.sync.Atomic.new(0u64)
+    let threads: Vec<u64> = []
+    for i in 0..std.tasks.Tasks.width() { threads.push(i) }
+    let parts = std.tasks.par_map_dynamic(threads.view_of(), 1) { _ => work(root, files.view_of(), next) }
+    let read = std.perf.now_ns()
+    let places: Vec<(u64, u64, u64)> = Vec.filled(files.len(), (0, 0, 0))
+    let total: u64 = 0
+    let bytes_read: u64 = 0
+    let files_ns: u64 = 0
+    let parse_ns: u64 = 0
+    for at in 0..parts.len() {
+        let part: view Part = parts[at]
+        for i in 0..part.rows.len() {
+            let row = part.rows[i]
+            let to = if i + 1 < part.rows.len() { part.rows[i + 1].from } else { part.out.len() }
+            places[row.file] = (at, row.from, to)
+        }
+        total += part.out.len()
+        bytes_read += part.bytes_read
+        files_ns += part.files_ns
+        parse_ns += part.parse_ns
+    }
+    let out = std.bytes.Bytes.with_capacity(total)
+    for (part, from, to) in places { out.push_bytes(parts[part].out.view_range(from, to)) }
+    let done = std.perf.now_ns()
+    if target != "-" {
+        let file = std.sys.Fs.open(target, .Truncate)?
+        defer std.os.close_quiet(move file)
+        std.sys.Fs.write_all(file, out.view_of())?
+    }
+    let line = "{\"packages\":${files.len()},\"bytesRead\":$bytes_read,\"indexBytes\":$total,\"findMs\":${ms(found - started)},\"readMs\":${ms(read - found)},\"totalMs\":${ms(done - started)},\"threadFilesMs\":${ms(files_ns)},\"threadParseMs\":${ms(parse_ns)}}\n"
+    std.sys.Stdio.write_out(std.bytes.of_str(line))?
+}
+
+priv fn ms(ns: u64) -> str { "${ns / 1_000_000}.${ns / 100_000 % 10}" }

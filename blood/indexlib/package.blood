@@ -1,0 +1,7 @@
+/// The index reader as a library for C, for the Rust project index to call.
+Package {
+    name: "indexlib"
+    deps: [Dep { name: "uasset", caps: [] }, Dep { name: "index", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["uasset_index_*"] }
+}

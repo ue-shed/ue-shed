@@ -1,0 +1,65 @@
+/// `index.Reader` behind C functions. One reader serves the thread that made it.
+///
+/// Results are 0, or one more than the place of the failure's kind in `uasset.Kind`.
+namespace indexlib
+
+const NO_READER: i32 = -1
+
+@export("uasset_index_new")
+pub fn uasset_index_new() -> u64 { std.hot.box_new(index.Reader.new()) }
+
+@export("uasset_index_free")
+pub fn uasset_index_free(reader: u64) -> i32 { if std.hot.try_box_drop<index.Reader>(reader) { 0 } else { NO_READER } }
+
+/// Fills `extent` with the header's size and the span that need not be loaded.
+@export("uasset_index_summary")
+pub fn uasset_index_summary(reader: u64, input: [u8], file_len: u64, mut extent: [u32]) -> i32 {
+    let .Some(r) = std.hot.try_box_take<index.Reader>(reader) else { return NO_READER }
+    let failed: i32 = 0
+    match (try r.read_summary(input, file_len)) {
+        .Ok(read) => {
+            extent[0] = read.header
+            extent[1] = read.unread_from
+            extent[2] = read.unread_to
+        },
+        .Err(f) => failed = code(f),
+    }
+    put_back(reader, move r)
+    failed
+}
+
+/// Makes the record of `index/record.blood`, sets `size` to its length and copies it into `out`. When
+/// it is longer than `out`, `uasset_index_record` still gives all of it.
+@export("uasset_index_read")
+pub fn uasset_index_read(reader: u64, input: [u8], unread_from: u32, unread_to: u32, file_len: u64, mounted: [u8], mut out: [u8], mut size: [u64]) -> i32 {
+    let .Some(r) = std.hot.try_box_take<index.Reader>(reader) else { return NO_READER }
+    let failed: i32 = 0
+    r.read(input, (unread_from, unread_to), file_len, mounted) catch { f => failed = code(f) }
+    if failed == 0 {
+        size[0] = r.record.len()
+        let _ = std.slice.copy_bytes(mut out, r.record.view_of())
+    }
+    put_back(reader, move r)
+    failed
+}
+
+/// Copies the last record into `out`.
+@export("uasset_index_record")
+pub fn uasset_index_record(reader: u64, mut out: [u8]) -> i32 {
+    let .Some(r) = std.hot.try_box_take<index.Reader>(reader) else { return NO_READER }
+    let _ = std.slice.copy_bytes(mut out, r.record.view_of())
+    put_back(reader, move r)
+    0
+}
+
+priv fn put_back(reader: u64, move r: index.Reader) { std.hot.box_put(reader, move r) }
+
+priv fn code(f: uasset.Failure) -> i32 {
+    match f.fault.kind() {
+        .MalformedData => 1,
+        .ResourceLimit => 2,
+        .UnsupportedFormat => 3,
+        .UnsupportedVersion => 4,
+        .UnsupportedCapability => 5,
+    }
+}

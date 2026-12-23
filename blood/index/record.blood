@@ -1,0 +1,150 @@
+/// The part of a header that a project index keeps, as one record of bytes.
+///
+/// A record is, with every number in 32 little-endian bits and every text after its length:
+///
+///     package flags, count and offset of the gatherable texts, whether a name is `TextProperty`
+///     the name saved in the package
+///     classes: count, then the distinct class paths in byte order
+///     names: count, then the distinct names in byte order
+///     dependencies: count, then for each its `EDependencyProperty` bits and its package
+namespace index
+
+/// Storage for reading one header after another.
+pub struct Reader {
+    header: uasset.Index
+    depends: uasset.Dependencies
+    keys: Vec<Key>
+    /// Class paths one after another, and where each ends.
+    paths: std.bytes.Bytes
+    ends: Vec<u32>
+    pub record: std.bytes.Bytes
+}
+
+/// What a caller has to load before [[Reader.read]].
+@derive(Copy, Eq, Show)
+pub struct Extent {
+    pub header: u32
+    /// Bytes that need not be loaded, or an empty span.
+    pub unread_from: u32
+    pub unread_to: u32
+}
+
+pub fn Reader.new() -> Reader {
+    Reader {
+        header: uasset.Index.new(), depends: uasset.Dependencies.new(), keys: []
+        paths: std.bytes.Bytes.new(), ends: [], record: std.bytes.Bytes.new()
+    }
+}
+
+/// Reads the summary from the start of a file. A malformed one may only be cut off, so a caller
+/// that has more of the file tries again with it.
+pub fn Reader.read_summary(mut r: Reader, input: [u8], file_len: u64) -> Extent fails { uasset.Failure } {
+    r.header.package.read_summary(input, file_len)?
+    let summary: view uasset.Summary = r.header.package.summary
+    let (unread_from, unread_to) = summary.unindexed_span() ?? (0, 0)
+    Extent { header: summary.header_size, unread_from, unread_to }
+}
+
+/// Reads the rest after [[Reader.read_summary]] and makes the record. `input` is the whole header,
+/// whose bytes in `unread` were never loaded; a failure may then only mean that they are needed.
+/// `mounted` is the name Unreal gives the file from where it is, or empty for the saved one.
+pub fn Reader.read(mut r: Reader, input: [u8], unread: (u32, u32), file_len: u64, mounted: [u8]) fails { uasset.Failure } {
+    let (from, to) = unread
+    if to > from { r.header.read_leading(input, from, file_len)? } else { r.header.read_tables(input, file_len)? }
+    let p: view uasset.Package = r.header.package
+    let saved = p.summary.package_name.bytes(input, p.names.pool)
+    r.depends.read_around(p, input, unread, if mounted.len > 0 { mounted } else { saved })?
+    r.write(input)
+}
+
+priv fn Reader.write(mut r: Reader, input: [u8]) {
+    let p: view uasset.Package = r.header.package
+    let gathered = p.summary.gatherable_text ?? uasset.TableAt {}
+    r.record.clear()
+    r.record.push_u32_le(p.summary.versions.flags)
+    r.record.push_u32_le(gathered.count)
+    r.record.push_u32_le(gathered.offset)
+    r.record.push_u32_le(0)
+    push_text(mut r.record, p.summary.package_name.bytes(input, p.names.pool))
+    r.write_classes(input)
+    r.write_names(input)
+    r.record.push_u32_le(r.depends.rows.len().to_u32())
+    for row in r.depends.rows {
+        r.record.push_u32_le(row.properties().to_u32())
+        push_text(mut r.record, row.package.bytes(input, r.depends.pool))
+    }
+}
+
+priv fn Reader.write_classes(mut r: Reader, input: [u8]) {
+    r.paths.clear()
+    r.ends.clear()
+    r.keys.clear()
+    for class in r.header.classes() {
+        let from = r.paths.len()
+        let _ = r.header.package.push_path(input, class, mut r.paths)
+        r.keys.push(Key.of(r.paths.view_range(from, r.paths.len()), r.ends.len().to_u32()))
+        r.ends.push(r.paths.len().to_u32())
+    }
+    let paths = r.paths.view_of()
+    let ends = r.ends.view_of()
+    write_distinct(mut r.record, mut r.keys, |i| path_at(paths, ends, i))
+}
+
+priv fn path_at(paths: [u8], ends: [u32], i: u32) -> [u8] from { paths } {
+    let from = if i == 0 { 0u32 } else { ends[i - 1] }
+    paths[from.to_u64()..ends[i].to_u64()]
+}
+
+priv fn Reader.write_names(mut r: Reader, input: [u8]) {
+    let names: view uasset.Names = r.header.package.names
+    r.keys.clear()
+    for i in 0..names.len() {
+        let name = plain_name(names, input, i)
+        if name == b"TextProperty" { r.record.put_u32_le(HAS_TEXT_AT, 1) }
+        r.keys.push(Key.of(name, i))
+    }
+    write_distinct(mut r.record, mut r.keys, |i| plain_name(names, input, i))
+}
+
+priv const HAS_TEXT_AT: u64 = 12
+
+@inline
+priv fn plain_name(names: uasset.Names, input: [u8], i: u32) -> [u8] from { names, input } {
+    names.base(input, uasset.NameRef { index: i, number: 0 }) ?? b""
+}
+
+/// A text to sort: its first eight bytes as a big-endian number, which settles most comparisons
+/// without looking at the text, and its place.
+@derive(Copy)
+priv struct Key { start: u64, at: u32 }
+
+priv fn Key.of(text: [u8], at: u32) -> Key {
+    if text.len >= 8 { return Key { start: std.bytes.load_u64_be(text, 0), at } }
+    let start: u64 = 0
+    for i in 0..8 { start = (start << 8) | (if i < text.len { text[i].to_u64() } else { 0 }) }
+    Key { start, at }
+}
+
+/// The count and then each distinct text once, in byte order.
+priv fn write_distinct(mut out: std.bytes.Bytes, mut keys: Vec<Key>, text: |u32| -> [u8]) {
+    keys.sort_unstable_by { a, b =>
+        if a.start != b.start { return a.start.cmp(b.start) }
+        std.bytes.cmp(text(a.at), text(b.at))
+    }
+    let count_at = out.len()
+    let count: u32 = 0
+    out.push_u32_le(0)
+    for i in 0..keys.len() {
+        let value = text(keys[i].at)
+        if i > 0 && keys[i].start == keys[i - 1].start && value == text(keys[i - 1].at) { continue }
+        push_text(mut out, value)
+        count += 1
+    }
+    out.put_u32_le(count_at, count)
+}
+
+@inline
+priv fn push_text(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_u32_le(text.len.to_u32())
+    out.push_bytes(text)
+}

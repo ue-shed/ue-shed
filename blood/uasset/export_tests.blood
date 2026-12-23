@@ -376,11 +376,11 @@ fn Sheet.said(path: str, body: std.bytes.Bytes) -> str fails { Failure } {
 
 test "the longest table of the results counts" {
     let d = Details.new()
-    assert d.longest() == 0
+    assert d.has_room(1)
     d.parents.push(PackageIndex.null())
     d.texts.push(1)
     d.texts.push(2)
-    assert d.longest() == 2
+    assert !d.has_room(2) && d.has_room(4)
 }
 
 /// Whatever a failed export left behind belongs to that export.

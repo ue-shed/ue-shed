@@ -287,14 +287,14 @@ fn Doc.single(mut d: Doc, kind: NodeKind, flag: u8, bits: u64) {
 
 /// Writes a record with nothing rare whose value is a single node.
 @inline(always)
-fn Doc.whole_record(mut d: Doc, tag: Tag, kind: NodeKind, flag: u8, bits: u64) {
+fn Doc.whole_record(mut d: Doc, name: NameRef, flags: u8, type_id: TypeId, at: u32, len: u32, kind: NodeKind, flag: u8, bits: u64) {
     let end = d.nodes.len() + 3
     if end > d.limit {
         d.limit = 0
         return
     }
-    d.nodes.push(Node { kind: .Record, flag: tag.flags, a: end.to_u32(), b: tag.name.index, c: tag.name.number })
-    d.nodes.push(Node { kind: .Rest, a: tag.type_id.index, b: tag.at, c: tag.len })
+    d.nodes.push(Node { kind: .Record, flag: flags, a: end.to_u32(), b: name.index, c: name.number })
+    d.nodes.push(Node { kind: .Rest, a: type_id.index, b: at, c: len })
     d.nodes.push(Node { kind, flag, a: (bits & 0xFFFF_FFFF).to_u32(), b: (bits >> 32).to_u32() })
 }
 

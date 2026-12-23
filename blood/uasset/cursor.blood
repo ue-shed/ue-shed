@@ -187,10 +187,9 @@ priv fn Cur.bad_name(mut c: Cur, field: uasset.Field) -> uasset.Failure {
 @inline(always)
 pub fn Cur.peek_name(c: Cur) -> Option<uasset.NameRef> {
     if c.end - c.at < 8 { return .None }
-    let index = std.bytes.load_u32_le(c.input, c.at.to_u64())
-    let number = std.bytes.load_u32_le(c.input, c.at.to_u64() + 4)
-    if (index | number) >= 0x8000_0000 { return .None }
-    .Some(uasset.NameRef { index, number })
+    let bits = std.bytes.load_u64_le(c.input, c.at.to_u64())
+    if (bits & 0x8000_0000_8000_0000) != 0 { return .None }
+    .Some(uasset.NameRef.of(bits))
 }
 
 /// The word `ahead` bytes past the cursor, without moving.
@@ -292,9 +291,17 @@ pub fn Cur.part(input: [u8], at: u32, len: u32) -> Cur
 }
 
 /// A cursor over the absolute span of `input` alone, whose failures are those of [[Cur.child]].
+@inline(always)
 pub fn Cur.within(input: [u8], offset: u64, len: u64, field: uasset.Field) -> Cur fails { uasset.Failure } {
-    let c = Cur.over(input)?
-    if offset > c.end || len > c.end.to_u64() - offset { fail c.bad_child(offset, len, field) }
-    let at = offset.to_u32()
-    Cur { start: at, at, end: at + len.to_u32(), ..c }
+    if input.len > uasset.MAX_BYTES || offset > input.len || len > input.len - offset { fail not_within(input, offset, len, field) }
+    Cur.part(input, offset.to_u32(), len.to_u32())
+}
+
+@cold
+priv fn not_within(input: [u8], offset: u64, len: u64, field: uasset.Field) -> uasset.Failure {
+    let whole = try Cur.over(input)
+    match whole {
+        .Ok(c) => c.bad_child(offset, len, field),
+        .Err(failure) => failure,
+    }
 }

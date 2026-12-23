@@ -360,6 +360,13 @@ pub fn Exports.serial(t: Exports, input: [u8], index: u32) -> Serial {
     t.layout.load_serial(input, t.at.to_u64() + index.to_u64() * t.layout.size.to_u64())
 }
 
+/// The object flags of [[Exports.row]] alone.
+@inline
+pub fn Exports.object_flags(t: Exports, input: [u8], index: u32) -> u32 {
+    assert index < t.links.len()
+    std.bytes.load_u32_le(input, t.at.to_u64() + index.to_u64() * t.layout.size.to_u64() + t.layout.outer.to_u64() + 12)
+}
+
 pub fn Exports.row(t: Exports, input: [u8], index: u32) -> Export {
     let link = t.links[index]
     let l = t.layout
@@ -395,7 +402,7 @@ pub fn Exports.row(t: Exports, input: [u8], index: u32) -> Export {
 
 @inline
 priv fn load_name(input: [u8], at: u64) -> NameRef {
-    NameRef { index: std.bytes.load_u32_le(input, at), number: std.bytes.load_u32_le(input, at + 4) }
+    NameRef.of(std.bytes.load_u64_le(input, at))
 }
 
 @inline

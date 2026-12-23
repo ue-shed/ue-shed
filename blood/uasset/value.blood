@@ -270,6 +270,7 @@ priv fn Decoder.remember(mut w: Decoder, met: Meeting, way: Way) {
 }
 
 fn Decoder.forget_meetings(mut w: Decoder) {
+    if w.met.is_empty() { return }
     // Clearing a map takes time for its room, and one export must not make that long for all others.
     if w.met.len() > MAX_KEPT_MEETINGS { w.met = std.SecureMap.with_key(w.types.key) } else { w.met.clear() }
 }

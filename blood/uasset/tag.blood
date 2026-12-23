@@ -150,7 +150,7 @@ priv const NOT_ASKED: u16 = 0xFFFF
 const NO_SIZE: u32 = 0xFFFF_FFFF
 
 @inline(always)
-fn SeenTag.name_ref(s: SeenTag) -> NameRef { NameRef { index: (s.name & 0xFFFF_FFFF).to_u32(), number: (s.name >> 32).to_u32() } }
+fn SeenTag.name_ref(s: SeenTag) -> NameRef { NameRef.of(s.name) }
 
 /// Whether `input` has this head at `at`.
 @inline(always)
@@ -295,6 +295,7 @@ pub fn Frames.read_object(mut f: Frames, mut c: cursor.Cur, v: Versions, names: 
     f.read_judged(mut c, v, names, mut types, mut trail, class, false, { _, _ => true }, { _, _ => true })?
 }
 
+@inline(always)
 fn read_class(mut c: cursor.Cur, v: Versions) -> Option<ClassExtensions> fails { Failure } {
     check_version(c, v)?
     if v.is_ue5(ue5.TAG_EXTENSIONS) { .Some(read_class_extensions(mut c)?) } else { .None }
@@ -484,7 +485,7 @@ fn Frames.read_tag(mut f: Frames, mut c: cursor.Cur, slot: u32, v: Versions, nam
     let (tag, extra) = if v.has_legacy_tags() {
         let (tag, extra, parts) = read_legacy(mut c, v, names, mut types, name, wanted)?
         if slot == NOT_SEEN {
-            let top = NameRef { index: std.bytes.load_u32_le(c.input(), start.to_u64() + 8), number: std.bytes.load_u32_le(c.input(), start.to_u64() + 12) }
+            let top = NameRef.of(std.bytes.load_u64_le(c.input(), start.to_u64() + 8))
             f.remember_legacy(c.input(), start, parts, tag.type_id, names.sym(top), side_of(judge))
         }
         (tag, extra)
@@ -567,6 +568,7 @@ priv fn read_extensions(mut c: cursor.Cur, whole: Field, operation: Field, logic
     TagExtensions { flags, operation: .Some(saved), logic: .Some(raw == 1) }
 }
 
+@inline(always)
 priv fn read_class_extensions(mut c: cursor.Cur) -> ClassExtensions fails { Failure } {
     let at = c.at()
     let flags = c.u8(.ClassExtensions)?

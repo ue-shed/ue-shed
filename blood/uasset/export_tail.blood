@@ -6,9 +6,10 @@ namespace uasset
 priv const CLASS_DEFAULT_OBJECT: u32 = 0x10
 
 /// Reads all of an object. `c` is at the start of export `i`.
+@inline(always)
 fn Decoder.object(mut w: Decoder, mut c: cursor.Cur, i: u32, facts: ClassFacts) -> Object fails { Failure } {
-    let properties = w.properties(mut c, i)?
-    let is_default = !facts.is_blueprint && (w.pack.exports.row(c.input(), i).object_flags & CLASS_DEFAULT_OBJECT) != 0
+    let properties = w.properties_of(mut c, facts)?
+    let is_default = !facts.is_blueprint && (w.pack.exports.object_flags(c.input(), i) & CLASS_DEFAULT_OBJECT) != 0
     let node = w.doc.len()
     let guid: Option<Guid> = .None
     if !is_default && w.whole_record(mut c, facts, mut guid) { return Object { guid, properties, native: .Some(node), tail: rest(c) } }

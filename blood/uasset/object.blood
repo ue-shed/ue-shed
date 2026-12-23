@@ -5,6 +5,7 @@
 namespace uasset
 
 /// A cursor over the bytes of export `i`.
+@inline(always)
 pub fn Exports.open(t: Exports, input: [u8], i: u32) -> cursor.Cur from { input } fails { Failure } {
     let serial = t.serial(input, i)
     cursor.Cur.within(input, serial.offset, serial.len, .Whole)?
@@ -13,6 +14,12 @@ pub fn Exports.open(t: Exports, input: [u8], i: u32) -> cursor.Cur from { input 
 /// Reads the properties of export `i` and gives the node of their stream. `c` is at the export's start.
 pub fn Decoder.properties(mut w: Decoder, mut c: cursor.Cur, i: u32) -> u32 fails { Failure } {
     let facts = w.class_facts(c.input(), w.pack.exports.links[i].class)
+    w.properties_of(mut c, facts)?
+}
+
+/// The same for an export of the class that `facts` are about.
+@inline
+fn Decoder.properties_of(mut w: Decoder, mut c: cursor.Cur, facts: ClassFacts) -> u32 fails { Failure } {
     if facts.is_import_data { skip_text(mut c, .ImportDataJson)? }
     let owner: Owner = if w.pack.summary.versions.has_legacy_tags() { .Object(facts.legacy) } else { .Other }
     let node = w.doc.len()

@@ -293,13 +293,13 @@ pub fn Details.clear(mut d: Details) {
     d.texts.clear()
 }
 
-/// How many rows the longest table has.
-fn Details.longest(d: Details) -> u64 {
-    let most: u64 = 0
+/// Whether every table has fewer rows than `limit`, a power of two.
+fn Details.has_room(d: Details, limit: u64) -> bool {
+    let bits: u64 = 0
     for len in [
         d.parents.len(), d.table_rows.len(), d.curves.len(), d.keys.len(), d.strings.len(),
         d.noted.len(), d.notes.len(), d.enumerators.len(), d.fields.len(), d.bones.len(),
         d.pins.len(), d.user_pins.len(), d.links.len(), d.texts.len(),
-    ] { most = std.num.max(most, len) }
-    most
+    ] { bits |= len }
+    bits < limit
 }

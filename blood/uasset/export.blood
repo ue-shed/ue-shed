@@ -13,7 +13,7 @@ pub fn Decoder.export(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fail
     w.raw_as = .Fails
     w.text_budget = .None
     // Rows are counted in 32 bits, and one export adds fewer than its file has bytes.
-    if w.details.longest() > MAX_ROWS { fail Failure.unplaced(.DocumentFull, .Whole) }
+    if !w.details.has_room(MAX_ROWS) { fail Failure.unplaced(.DocumentFull, .Whole) }
     if w.pack.exports.serial(input, i).len == 0 { return .None }
     let read = try w.asset(input, i)
     // Neither a result nor a failure says anything about the bytes when some of it found no room.
@@ -23,6 +23,7 @@ pub fn Decoder.export(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fail
     asset
 }
 
+@inline(always)
 priv fn Decoder.asset(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fails { Failure } {
     let facts = w.class_facts(input, w.pack.exports.links[i].class)
     if facts.plan == .Opaque { return .None }

@@ -109,10 +109,14 @@ fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Own
                     guess = s.next
                     if s.type_id == NO_TYPE { continue }
                     if judge && !w.is_kept(whole, slot, flags) { continue }
-                    let tag = Tag { name: s.name_ref(), type_id: s.type_id, at: at.to_u32(), len: size, extra: 0, flags }
-                    if size == s.quick.len && w.quick_record(input, tag, s.quick) { continue }
-                    if !s.is_learned { w.learn(whole, slot, tag) }
-                    w.tagged_record(whole, tag, .None, start, c, owner, scope)?
+                    if size == s.quick.len && (flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == s.quick.flags() {
+                        let bits = if s.quick.from == .Flag { if (flags & tag_flag.BOOL_TRUE) != 0 { 1u64 } else { 0u64 } } else { s.quick.bits(input, at.to_u32()) }
+                        if bits != BAD_NAME {
+                            w.doc.whole_record(s.name_ref(), flags, s.type_id, at.to_u32(), size, s.quick.kind, s.quick.flag, bits)
+                            continue
+                        }
+                    }
+                    w.known_record(whole, slot, flags, at.to_u32(), size, start, c, owner, scope)?
                     continue
                 }
             }
@@ -157,23 +161,17 @@ priv fn Decoder.next_tag(mut w: Decoder, at: cursor.Cur, slot: u32, judged: bool
     (next, c.at())
 }
 
-/// Finds out how values like that of `tag` are read, for the next one.
+/// Writes a record of the kind in `slot` whose value takes the ordinary way. The first time this also finds
+/// out whether there is a quick way for the next one.
 @inline(never)
-priv fn Decoder.learn(mut w: Decoder, input: [u8], slot: u32, tag: Tag) {
-    let kind = w.struct_kind(input, tag.type_id)
-    w.frames.seen[slot].quick = w.quick(tag.type_id, kind)
-    w.frames.seen[slot].is_learned = true
-}
-
-/// Writes a record whose value has the length for `quick`. `false` if it takes the ordinary way after all.
-@inline(always)
-priv fn Decoder.quick_record(mut w: Decoder, input: [u8], tag: Tag, quick: Quick) -> bool {
-    let native: u8 = if quick.is_native { tag_flag.BINARY_OR_NATIVE } else { 0 }
-    if (tag.flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) != native { return false }
-    let bits: u64 = if quick.from == .Flag { if tag.has(tag_flag.BOOL_TRUE) { 1 } else { 0 } } else { quick.bits(input, tag.at) }
-    if bits == BAD_NAME { return false }
-    w.doc.whole_record(tag, quick.kind, quick.flag, bits)
-    true
+priv fn Decoder.known_record(mut w: Decoder, input: [u8], slot: u32, flags: u8, at: u32, len: u32, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
+    let (name, type_id) = (w.frames.seen[slot].name_ref(), w.frames.seen[slot].type_id)
+    if !w.frames.seen[slot].is_learned {
+        let kind = w.struct_kind(input, type_id)
+        w.frames.seen[slot].quick = w.quick(type_id, kind)
+        w.frames.seen[slot].is_learned = true
+    }
+    w.tagged_record(input, Tag { name, type_id, at, len, extra: 0, flags }, .None, next, c, owner, scope)?
 }
 
 /// Reads a value at the cursor. `false` if it takes the ordinary way, which then finds what is wrong.
@@ -187,6 +185,10 @@ fn Decoder.quick_value(mut w: Decoder, mut c: cursor.Cur, quick: Quick) -> bool 
     w.doc.single(quick.kind, quick.flag, bits)
     true
 }
+
+/// What the tag says of how the value was written.
+@inline(always)
+priv fn Quick.flags(q: Quick) -> u8 { if q.is_native { tag_flag.BINARY_OR_NATIVE } else { 0 } }
 
 /// What [[Quick.bits]] gives for a name that is none.
 priv const BAD_NAME: u64 = 0xFFFF_FFFF_0000_0000
@@ -209,7 +211,6 @@ priv fn Quick.bits(q: Quick, input: [u8], at: u32) -> u64 {
 }
 
 /// Writes a record whatever its value is. `next` is where the stream `c` goes on after it.
-@inline(never)
 priv fn Decoder.tagged_record(mut w: Decoder, input: [u8], tag: Tag, extra: Option<Extra>, next: u32, c: cursor.Cur, owner: Owner, scope: Scope) fails { Failure } {
     let record = if extra is .Some(rare) { w.doc.open_record(tag, rare) } else { w.doc.open_plain(tag, 0) }
     let trail = w.doc.trail.len()

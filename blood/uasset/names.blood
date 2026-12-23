@@ -23,6 +23,11 @@ pub fn Guid.load(input: [u8], at: u32) -> Guid {
 @derive(Copy, Eq, Show)
 pub struct NameRef { pub index: u32, pub number: u32 }
 
+/// The reference that a file spells as these eight bytes. Taking them as one word matters: the reference is
+/// mostly copied as one, and a processor waits when it reads as one what was written as two.
+@inline(always)
+pub fn NameRef.of(bits: u64) -> NameRef { NameRef { index: (bits & 0xFFFF_FFFF).to_u32(), number: (bits >> 32).to_u32() } }
+
 /// Names in table order. Reading fills the text; [[Names.classify]] then gives each its [[Sym]].
 pub struct Names {
     pub pool: Pool

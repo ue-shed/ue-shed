@@ -22,6 +22,9 @@ MAX_RECORD_FIELDS = 256
 # A layout is found by its node, whose position the tables and ids keep in a `u16`.
 MAX_NODES = 1 << 16
 
+# The fields of math structs, which no JSON names: the axes and then the planes of a matrix.
+MATH_NAMES = ["X", "Y", "Z", "W", "XPlane", "YPlane", "ZPlane", "WPlane"]
+
 # In the order of the Blood enums, whose variants are numbered by position.
 STEPS = [
 	"tagged_properties", "object_guid", "data_table_rows", "curve_table_rows", "enum_data",
@@ -289,6 +292,7 @@ def generate(models: Path) -> str:
 		+ row_structs
 		+ [node.name for node in nodes]
 		+ [omitted for _, omitted in REDUCED]
+		+ MATH_NAMES
 	)
 	def named(text: str) -> int:
 		return names.span(text) if text else 0
@@ -312,6 +316,7 @@ def generate(models: Path) -> str:
 		integers("TYPED", "u8", typed, "The layouts whose name has a dot, as positions in `LAYOUTS`."),
 		integers("NODES", "u32", [pack(node) for node in nodes], "The packed nodes that `schema.blood` describes at `Layout`."),
 		integers("NODE_NAMES", "u32", [named(node.name) for node in nodes], "Span of the field or layout name of each node, 0 for elements, keys and values."),
+		integers("MATH_NAMES", "u32", [named(name) for name in MATH_NAMES], "Span of X, Y, Z and W, then of XPlane, YPlane, ZPlane and WPlane."),
 		integers("NODE_CHILDREN", "u8", [node.children for node in nodes], "How many children each node has."),
 		integers("NODE_VALUES", "u8", [node.values for node in nodes], "How many of a record's fields are not padding."),
 	]

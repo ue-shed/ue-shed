@@ -31,8 +31,8 @@ pub fn Decoder.math_struct(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool
         .Box2D => w.read_box(mut c, 2, .FlatBoxValid, number)?,
         .Matrix => {
             let open = w.doc.open_fields()
-            for plane in ["XPlane", "YPlane", "ZPlane", "WPlane"] {
-                w.member(plane)?
+            for plane in 0..4 {
+                w.doc.field(schema.plane_label(plane))
                 w.read_axes(mut c, 4, number)?
             }
             w.doc.close(open)
@@ -46,9 +46,9 @@ pub fn Decoder.math_struct(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool
                 _ => {
                     let at = take_numbers(mut c, AXES[..2], .Float)?.to_u64()
                     let open = w.doc.open_fields()
-                    w.member("X")?
+                    w.doc.field(schema.axis_label(0))
                     w.doc.int(std.bytes.load_i32_le(c.input(), at).to_i64())
-                    w.member("Y")?
+                    w.doc.field(schema.axis_label(1))
                     w.doc.int(std.bytes.load_i32_le(c.input(), at + 4).to_i64())
                     w.doc.close(open)
                 }
@@ -128,20 +128,17 @@ fn Decoder.read_axes(mut w: Decoder, mut c: cursor.Cur, count: u64, number: Numb
     let input = c.input()
     let open = w.doc.open_fields()
     for i in 0..count {
-        w.member(axis(i))?
+        let name = schema.axis_label(i)
         match number {
-            .Double => w.doc.double(std.bytes.load_u64_le(input, at + i * 8)),
-            .WidenedFloat => w.doc.double(widen(std.bytes.load_u32_le(input, at + i * 4))),
-            .Float => w.doc.float(std.bytes.load_u32_le(input, at + i * 4)),
+            .Double => w.doc.double_field(name, std.bytes.load_u64_le(input, at + i * 8)),
+            .WidenedFloat => w.doc.double_field(name, widen(std.bytes.load_u32_le(input, at + i * 4))),
+            .Float => {
+                w.doc.field(name)
+                w.doc.float(std.bytes.load_u32_le(input, at + i * 4))
+            }
         }
     }
     w.doc.close(open)
-}
-
-/// The name of the axis at `i`, below 4.
-fn axis(i: u64) -> view str {
-    let names: view str = "XYZW"
-    names[i..i + 1]
 }
 
 priv fn Decoder.read_box(mut w: Decoder, mut c: cursor.Cur, axes: u64, valid: Field, number: Number) fails { Failure } {

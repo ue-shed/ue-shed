@@ -242,7 +242,21 @@ fn Layout.label(l: Layout) -> uasset.Text {
     uasset.Text.known(span & 0xFFFF, span >> 24)
 }
 
-/// The bytes of a [[Layout.label]].
+/// The name of the axis at `i`, below 4, for a document.
+@inline
+fn axis_label(i: u64) -> uasset.Text { math_label(i) }
+
+/// The name of the matrix plane at `i`, below 4, for a document.
+@inline
+fn plane_label(i: u64) -> uasset.Text { math_label(4 + i) }
+
+@inline
+priv fn math_label(at: u64) -> uasset.Text {
+    let span = MATH_NAMES[at]
+    uasset.Text.known(span & 0xFFFF, span >> 24)
+}
+
+/// The bytes of such a label.
 fn known_text(from: u32, len: u32) -> [u8] { name_bytes(from | (len << 24)) }
 
 /// Tells layouts apart, from 0 up.

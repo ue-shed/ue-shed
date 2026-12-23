@@ -346,6 +346,13 @@ pub fn Doc.open_fields(mut d: Doc) -> u32 { d.put(Node { kind: .Fields }) }
 /// Names the value that comes next inside `Fields`.
 pub fn Doc.field(mut d: Doc, name: Text) { let _ = d.put(Node { kind: .Field, a: name.start, b: name.len }) }
 
+/// Names a value inside `Fields` and writes it: the bits of an `f64`.
+@inline
+fn Doc.double_field(mut d: Doc, name: Text, bits: u64) {
+    let value = Node { kind: .Double, a: (bits & 0xFFFF_FFFF).to_u32(), b: (bits >> 32).to_u32() }
+    let _ = d.put_pair(Node { kind: .Field, a: name.start, b: name.len }, value)
+}
+
 /// Opens an instanced struct of the type at package index `object`. One value may follow.
 pub fn Doc.open_instance(mut d: Doc, object: i32, at: u32, len: u32) -> u32 {
     d.put_pair(Node { kind: .Instance, b: object.to_u32() }, Node { kind: .Rest, a: at, b: len })

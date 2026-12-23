@@ -95,7 +95,8 @@ def megabytes(count):
     return f"{count / 1e6:,.1f}"
 
 
-def table(results, tools, lists):
+def table(results, tools, lists, which):
+    """`which` names the time to report: `medianNs` or `minNs`."""
     lines = []
     for name in lists:
         rows = {operation: result for (each, operation), result in results.items() if each == name}
@@ -110,10 +111,10 @@ def table(results, tools, lists):
                 continue
             cells = []
             for tool in tools:
-                median = by_tool[tool]["medianNs"]
-                cells += [f"{median / 1e6:,.2f}", f"{first['bytes'] * 1000 / median:,.0f}"]
+                time_ns = by_tool[tool][which]
+                cells += [f"{time_ns / 1e6:,.2f}", f"{first['bytes'] * 1000 / time_ns:,.0f}"]
                 if tool != tools[0]:
-                    cells.append(f"{by_tool[tools[0]]['medianNs'] / median:.2f}x")
+                    cells.append(f"{by_tool[tools[0]][which] / time_ns:.2f}x")
             lines.append(f"| {operation} | " + " | ".join(cells) + " |")
         load = rows.get("load")
         if load:
@@ -148,6 +149,8 @@ def main():
     parser.add_argument("--runs", type=int, default=7, help="samples per process")
     parser.add_argument("--batch-ms", type=int, default=30)
     parser.add_argument("--core", type=int, help="run every process on this logical processor")
+    parser.add_argument("--fastest", action="store_true",
+                        help="report the fastest sample, not the median, for a machine that others use")
     parser.add_argument("--no-memory", action="store_true", help="skip `load` and `keep`")
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
@@ -181,7 +184,7 @@ def main():
         return 1
     results = {key: {tool: summary(each) for tool, each in by_tool.items()}
                for key, by_tool in runs.items()}
-    text = table(results, list(tools), lists)
+    text = table(results, list(tools), lists, "minNs" if arguments.fastest else "medianNs")
     text += (f"Every result agrees. {elapsed:.0f} s; everything else on the machine used "
              f"{busy / elapsed:.1f} processors meanwhile.\n")
     arguments.out.mkdir(parents=True, exist_ok=True)

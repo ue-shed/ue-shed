@@ -1,0 +1,356 @@
+/// Arrays, sets and maps.
+///
+/// The tag of a container says for all of its elements together whether any was written without tags.
+/// What an element of unknown layout then means depends on that, see [[Written]].
+namespace uasset
+
+/// The type of a container's elements, keys or values.
+@derive(Copy)
+priv struct Member {
+    role: Slot
+    t: TypeId
+    kind: StructKind
+    written: Written
+    /// Whether one of these that decodes keeps the container raw if something after it fails.
+    is_speculative: bool
+    is_container: bool
+}
+
+/// Members that are read one after the other: all of an array or a set, a map's entries, or what to
+/// remove. While they are containers themselves they wait in the decoder, not on the stack: types
+/// nest 64 deep in each of 64 structs.
+@derive(Copy)
+priv struct Run {
+    /// What failures call them.
+    field: Field
+    /// Whether they are read only to step over them.
+    is_removal: bool = false
+    is_map: bool = false
+    /// The key, or the only kind of member.
+    first: Member
+    /// A map's value.
+    second: Member
+    index: u32 = 0
+    count: u32
+    /// Whether the entry's key was read and its value comes next.
+    at_second: bool = false
+    /// Where the removals started.
+    start: Moment
+    /// The container's node.
+    node: u32 = 0
+}
+
+priv fn Decoder.container_member(mut w: Decoder, c: cursor.Cur, container: TypeId, i: u32, role: Slot, written: Written) -> Member fails { Failure } {
+    let .Some(t) = w.types.param(container, i) else { fail c.fault_at(0, .MissingElementType(role), .Whole) }
+    w.judge_member(c, t, role, written)
+}
+
+priv fn Decoder.judge_member(mut w: Decoder, c: cursor.Cur, t: TypeId, role: Slot, written: Written) -> Member {
+    let kind = w.struct_kind(c.input(), t)
+    Member { role, t, kind, written, is_speculative: written == .Native && w.is_speculative(t), is_container: is_container(w.types.sym(t)) }
+}
+
+/// The least a member takes in the file.
+@inline
+priv fn Decoder.least(w: Decoder, m: Member) -> u64 {
+    let width = w.types.width(m.t)
+    if width == 0 { 1 } else { width.to_u64() }
+}
+
+priv fn is_container(sym: Sym) -> bool { sym == .ArrayProperty || sym == .SetProperty || sym == .MapProperty }
+
+/// Reads an array, a set or a map. A failure keeps it raw if a layout that was once unknown had
+/// already been used.
+fn Decoder.container(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope) fails { Failure } {
+    let base = w.runs.len()
+    let used_layout = false
+    let read = try w.container_tree(mut c, t, written, scope, mut used_layout)
+    if read is .Err(_) {
+        w.runs.truncate(base)
+        if used_layout && w.raw_as == .Fails { w.raw_as = .Rejected }
+    }
+    read?
+}
+
+/// Reads a container with all containers directly inside it.
+priv fn Decoder.container_tree(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let base = w.runs.len()
+    w.open_container(mut c, t, written, scope, mut used_layout)?
+    while w.runs.len() > base { w.next_member(mut c, scope, mut used_layout)? }
+}
+
+/// Reads the next member of the innermost open run, or ends that run.
+priv fn Decoder.next_member(mut w: Decoder, mut c: cursor.Cur, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let top = w.runs.len() - 1
+    let run = w.runs[top]
+    if run.index == run.count {
+        w.runs.truncate(top)
+        w.doc.trail.pop()
+        w.end_run(mut c, run, scope, mut used_layout)?
+        return
+    }
+    let m = if run.at_second { run.second } else { run.first }
+    w.doc.trail.replace(run.step(run.index, run.at_second))
+    if run.has_pairs() && !run.at_second { w.runs[top].at_second = true } else {
+        w.runs[top].at_second = false
+        w.runs[top].index += 1
+    }
+    // Only a container's own tag says how its members were written.
+    if m.is_container { w.open_container(mut c, m.t, w.written(0), scope, mut used_layout)? } else { w.slot(mut c, m, scope, mut used_layout)? }
+}
+
+@inline
+priv fn Run.has_pairs(r: Run) -> bool { r.is_map && !r.is_removal }
+
+@inline
+priv fn Run.step(r: Run, index: u32, is_second: bool) -> Step {
+    let tail: Field = if is_second { .Value } else if r.has_pairs() { .Key } else { .Whole }
+    .Item { field: r.field, index, tail }
+}
+
+/// Reads up to the first member that is a container, or all of it when there is none.
+priv fn Decoder.open_container(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
+    match w.types.sym(t) {
+        .ArrayProperty => w.open_array(mut c, t, written, scope, mut used_layout)?,
+        .SetProperty => w.open_set(mut c, t, written, scope, mut used_layout)?,
+        _ => w.open_map(mut c, t, written, scope, mut used_layout)?,
+    }
+}
+
+priv fn Decoder.open_array(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let inner = w.container_member(c, t, 0, .Array, written)?
+    let count = c.count(.Count)?
+    if !w.pack.summary.versions.has_legacy_tags() || w.types.sym(inner.t) != .StructProperty {
+        w.elements(mut c, inner, count, scope, mut used_layout)?
+        return
+    }
+    // Older packages put a tag before the structs, and only this one says which struct it is.
+    let name = c.name(.InnerTagName)?
+    let (tag, _) = w.frames.read_legacy_tag(mut c, w.pack.summary.versions, w.pack.names, mut w.types, name)?
+    if w.types.sym(tag.type_id) != .StructProperty { fail c.fault(.ArrayTagType, .Whole) }
+    let whole = cursor.Cur.over(c.input())?
+    let body = whole.child(tag.at.to_u64(), tag.len.to_u64(), .Whole)?
+    let told = w.judge_member(c, tag.type_id, .Array, written)
+    w.elements(mut body, told, count, scope, mut used_layout)?
+    if body.left() != 0 { fail body.fault(.TrailingElements, .Whole) }
+}
+
+priv fn Decoder.elements(mut w: Decoder, mut c: cursor.Cur, inner: Member, count: u32, scope: Scope, mut used_layout: bool) fails { Failure } {
+    charge.room(c, count, w.least(inner), .Count)?
+    if packed_as(w.types.sym(inner.t), w.types.width(inner.t)) is .Some(elem) {
+        let at = c.run(count.to_u64() * elem.width().to_u64(), .Whole)?
+        w.doc.packed(elem, at, count)
+        return
+    }
+    let node = w.doc.open_array(count)
+    let run = Run { field: .Whole, first: inner, second: inner, count, start: w.mark(), node }
+    w.start_run(mut c, run, scope, mut used_layout)?
+}
+
+/// The numbers and references whose bytes can stay in the input.
+priv fn packed_as(sym: Sym, width: u32) -> Option<Elem> {
+    match sym {
+        .Int8Property => .Some(.Int8),
+        .Int16Property => .Some(.Int16),
+        .IntProperty | .Int32Property => .Some(.Int32),
+        .Int64Property => .Some(.Int64),
+        .UInt8Property => .Some(.UInt8),
+        // Wider ones are names of an enum's values.
+        .ByteProperty if width == 1 => .Some(.UInt8),
+        .UInt16Property => .Some(.UInt16),
+        .UInt32Property => .Some(.UInt32),
+        .UInt64Property => .Some(.UInt64),
+        .FloatProperty => .Some(.Float),
+        .DoubleProperty => .Some(.Double),
+        .ObjectProperty | .ClassProperty | .WeakObjectProperty | .InterfaceProperty => .Some(.Object),
+        .LazyObjectProperty => .Some(.Guid),
+        _ => .None,
+    }
+}
+
+/// Reads all members of a run, or puts it aside when some are containers.
+priv fn Decoder.start_run(mut w: Decoder, mut c: cursor.Cur, run: Run, scope: Scope, mut used_layout: bool) fails { Failure } {
+    if run.count > 0 {
+        w.doc.trail.push(run.step(0, false))
+        if run.first.is_container || (run.has_pairs() && run.second.is_container) {
+            w.runs.push(run)
+            return
+        }
+        for i in 0..run.count {
+            w.doc.trail.replace(run.step(i, false))
+            w.slot(mut c, run.first, scope, mut used_layout)?
+            if run.has_pairs() {
+                w.doc.trail.replace(run.step(i, true))
+                w.slot(mut c, run.second, scope, mut used_layout)?
+            }
+        }
+        w.doc.trail.pop()
+    }
+    w.end_run(mut c, run, scope, mut used_layout)?
+}
+
+/// After the members to remove come the ones that are kept, which end the container.
+priv fn Decoder.end_run(mut w: Decoder, mut c: cursor.Cur, run: Run, scope: Scope, mut used_layout: bool) fails { Failure } {
+    if !run.is_removal {
+        w.doc.close(run.node)
+        return
+    }
+    w.undo(run.start)
+    if run.is_map { w.map_entries(mut c, run.first, run.second, scope, mut used_layout)? } else { w.set_elements(mut c, run.first, scope, mut used_layout)? }
+}
+
+priv fn Decoder.open_set(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let element = w.container_member(c, t, 0, .Set, written)?
+    let removed = c.i32(.ElementsToRemoveCount)?
+    if removed < 0 { fail c.fault(.NegativeRemovedElements(removed), .Whole) }
+    charge.room(c, removed.to_u32(), w.least(element), .ElementsToRemoveCount)?
+    let run = Run { field: .ElementsToRemove, is_removal: true, first: element, second: element, count: removed.to_u32(), start: w.mark() }
+    w.start_run(mut c, run, scope, mut used_layout)?
+}
+
+priv fn Decoder.set_elements(mut w: Decoder, mut c: cursor.Cur, element: Member, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let count = c.count(.ElementsCount)?
+    charge.room(c, count, w.least(element), .ElementsCount)?
+    let node = w.doc.open_set(count)
+    let run = Run { field: .Elements, first: element, second: element, count, start: w.mark(), node }
+    w.start_run(mut c, run, scope, mut used_layout)?
+}
+
+priv fn Decoder.open_map(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let first = w.container_member(c, t, 0, .Key, written)?
+    let second = w.container_member(c, t, 1, .Value, written)?
+    let removed = c.i32(.KeysToRemoveCount)?
+    // -1 stands for a map that replaces the archetype's.
+    if removed < -1 { fail c.fault(.RemovedKeyCount(removed), .Whole) }
+    let count: u32 = if removed > 0 { removed.to_u32() } else { 0 }
+    if count > 0 { charge.room(c, count, w.least(first), .KeysToRemoveCount)? }
+    let run = Run { field: .KeysToRemove, is_removal: true, is_map: true, first, second, count, start: w.mark() }
+    w.start_run(mut c, run, scope, mut used_layout)?
+}
+
+priv fn Decoder.map_entries(mut w: Decoder, mut c: cursor.Cur, first: Member, second: Member, scope: Scope, mut used_layout: bool) fails { Failure } {
+    let count = c.count(.EntriesCount)?
+    charge.room(c, count, w.least(first) + w.least(second), .EntriesCount)?
+    let node = w.doc.open_map(count)
+    let run = Run { field: .Entries, is_map: true, first, second, count, start: w.mark(), node }
+    w.start_run(mut c, run, scope, mut used_layout)?
+}
+
+@inline
+priv fn Decoder.slot(mut w: Decoder, mut c: cursor.Cur, m: Member, scope: Scope, mut used_layout: bool) fails { Failure } {
+    if !w.member_value(mut c, m.t, m.kind, m.written, true, scope)? {
+        fail c.fault(.UnsupportedElement { slot: m.role, type_name: w.types.name(m.t) }, .Whole)
+    }
+    if m.is_speculative { used_layout = true }
+}
+
+/// Reads an element, key or value of a container, or the value of an optional.
+///
+/// A tagged struct whose properties were all declined and omitted is an empty stream here. An array, a
+/// set or a map then puts `Raw(NotRequested)` in its place; an optional keeps the empty stream.
+pub fn Decoder.element(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope) -> bool fails { Failure } {
+    let kind = w.struct_kind(c.input(), t)
+    w.member_value(mut c, t, kind, written, false, scope)?
+}
+
+priv fn Decoder.member_value(mut w: Decoder, mut c: cursor.Cur, t: TypeId, kind: StructKind, written: Written, slot: bool, scope: Scope) -> bool fails { Failure } {
+    match w.types.sym(t) {
+        .StructProperty => {
+            if w.types.is_user_struct(t) { return w.struct_of(mut c, t, kind, slot, scope)? }
+            return w.struct_member(mut c, t, kind, written, slot, scope)?
+        }
+        .OptionalProperty => { return w.optional(mut c, t, written, scope) }
+        // Outside of a container the tag's flags hold the value.
+        .BoolProperty => {
+            w.doc.bool(c.u8(.Whole)? != 0)
+            return true
+        }
+        .FrameNumber => {
+            w.frame_number_member(mut c)?
+            return true
+        }
+        .SoftObjectProperty | .SoftClassProperty => {
+            if !w.has_soft_path_table() { return w.soft_object_path(mut c)? }
+            let body = c.take(4, .Whole)?
+            return w.soft_object_path(mut body)?
+        }
+        _ => {}
+    }
+    let width = w.types.width(t)
+    if width == 0 { return w.typed(mut c, t, 0, scope)? }
+    let body = c.take(width.to_u64(), .Whole)?
+    w.typed(mut body, t, 0, scope)?
+}
+
+/// Reads a struct in a container, which has no tag of its own to say how it was written.
+priv fn Decoder.struct_member(mut w: Decoder, mut c: cursor.Cur, t: TypeId, kind: StructKind, written: Written, slot: bool, scope: Scope) -> bool fails { Failure } {
+    let versions = w.pack.summary.versions
+    let may_be_native = written != .Tagged
+    if may_be_native && w.locator(mut c, t, scope) { return true }
+    if w.math_struct(mut c, kind.math)? { return true }
+    if (kind.name == .SoftObjectPath || kind.name == .SoftClassPath) && w.has_soft_path_table() {
+        let body = c.take(4, .Whole)?
+        return w.soft_object_path(mut body)?
+    }
+    let binary: u64 = match kind.math { .IntPoint => 8, .Color => 4, .LinearColor => 16, _ => 0 }
+    if binary != 0 {
+        let body = c.take(binary, .Whole)?
+        return w.core_struct(mut body, kind.math)?
+    }
+    let may_be_variable = versions.ue5 == 0 || (may_be_native && kind.module == .ScriptNiagara)
+    if may_be_variable && is_niagara_variable(kind.name) && w.niagara_variable(mut c, kind.name, scope)? { return true }
+    if versions.has_legacy_tags() && w.types.param_count(t) == 0 {
+        return w.struct_or(mut c, t, kind, slot, scope, .LegacyElementWithoutType)?
+    }
+    match kind.name {
+        .RichCurveKey => {
+            let body = c.take(27, .Whole)?
+            return w.known_struct(mut body, .RichCurveKey, scope)?
+        }
+        .Guid => {
+            let body = c.take(16, .Whole)?
+            let at = body.at()
+            let _ = body.guid(.Value)?
+            w.doc.guid(at)
+            return true
+        }
+        .FrameNumber => {
+            w.frame_number_member(mut c)?
+            return true
+        }
+        _ => {}
+    }
+    if may_be_native {
+        if w.saved_struct(mut c, t) { return true }
+        if !kind.has_layout {
+            if kind.is_tagged_native && kind.name != .AnimNotifyEvent {
+                return w.struct_or(mut c, t, kind, slot, scope, .Rejected)?
+            }
+            if !kind.is_content && !kind.is_tagged_native {
+                let .Some(identity) = w.types.param(t, 0) else { return w.struct_of(mut c, t, kind, slot, scope)? }
+                let name = w.types.name(identity)
+                if written == .Unknown { return w.struct_or(mut c, t, kind, slot, scope, .NotTagged(name))? }
+                // Native bytes can look like a tagged stream by accident, so this is not tried.
+                w.keep_as(.NoLayout(name))
+                fail c.fault(.UnknownLayout(name), .Whole)
+            }
+        }
+    }
+    w.struct_of(mut c, t, kind, slot, scope)?
+}
+
+/// Reads a struct and says what its record keeps if that fails. A mark that is there already and says
+/// more than `.NotTagged` could stays.
+priv fn Decoder.struct_or(mut w: Decoder, mut c: cursor.Cur, t: TypeId, kind: StructKind, slot: bool, scope: Scope, why: RawAs) -> bool fails { Failure } {
+    let read = try w.struct_of(mut c, t, kind, slot, scope)
+    if read is .Err(failure) {
+        let stays = why is .NotTagged(_) && (w.raw_as != .Fails || failure.fault.kind() == .ResourceLimit)
+        if !stays { w.keep_as(why) }
+    }
+    read?
+}
+
+priv fn Decoder.frame_number_member(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let body = c.take(4, .Whole)?
+    w.doc.int(body.i32(.Value)?.to_i64())
+}

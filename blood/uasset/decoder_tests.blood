@@ -1,0 +1,121 @@
+namespace uasset
+
+fn test_decoder() -> Decoder { Decoder.new(std.crypto.SipKey.from_bytes([1; 16])) }
+
+priv fn plain_tag(index: u32, number: u32) -> Tag {
+    Tag { name: NameRef { index, number }, type_id: NO_TYPE, at: 0, len: 0, extra: 0, flags: 0 }
+}
+
+/// Reads "Rock", "Speed", "Nodes" and "Tree" as the names of a package.
+priv fn begin_with_names(mut w: Decoder) -> std.bytes.Bytes fails { Failure } { begin_with(mut w, ["Rock", "Speed", "Nodes", "Tree"])? }
+
+priv fn begin_with(mut w: Decoder, texts: [str; 4]) -> std.bytes.Bytes fails { Failure } {
+    let input = std.bytes.Bytes.new()
+    for text in texts { put_text(mut input, text) }
+    w.pack.names.clear()
+    let c = cursor.Cur.over(input.view_of())?
+    for _ in 0..4 { w.pack.names.read(mut c, .Whole)? }
+    w.begin(input.view_of())
+    input
+}
+
+priv fn is_tree(q: Question) -> bool { q.word(q.tag.name) == .Some(1) }
+
+test "a filter recognizes its names, its words and the parser's own" {
+    let w = test_decoder()
+    assert !w.root_scope().filtered
+    w.use_filter(Filter { names: ["Speed", "Absent"], words: ["Speed", "Tree"], keep: .Some(is_tree), omit: true })
+    let input = begin_with_names(mut w)?
+    let scope = w.root_scope()
+    assert scope.filtered
+    let wanted = [false, true, true, true]
+    for i in 0..4 { assert w.wants(input.view_of(), plain_tag(i.to_u32(), 0), Extra {}, scope) == wanted[i] }
+    // A number makes it another name, and an index past the table is none.
+    for i in 0..5 { assert !w.wants(input.view_of(), plain_tag(i.to_u32(), 3), Extra {}, scope) }
+    assert !w.wants(input.view_of(), plain_tag(9, 0), Extra {}, scope)
+    assert w.wants(input.view_of(), plain_tag(0, 0), Extra {}, Scope {})
+    assert word_of(w.asked.view_of(), NameRef { index: 1, number: 0 }) == .Some(0)
+}
+
+test "a new filter waits for the next package" {
+    let w = test_decoder()
+    w.use_filter(Filter { names: ["Speed"] })
+    let input = begin_with_names(mut w)?
+    let scope = w.root_scope()
+    w.use_filter(Filter { words: ["Tree", "Rock"], keep: .Some(is_tree) })
+    for i in 0..4 { assert w.wants(input.view_of(), plain_tag(i.to_u32(), 0), Extra {}, scope) == [false, true, true, false][i] }
+    w.use_filter(Filter { words: ["Speed", "Tree"], keep: .Some(is_tree) })
+    for _ in 0..2 {
+        w.begin(input.view_of())
+        for i in 0..4 { assert w.wants(input.view_of(), plain_tag(i.to_u32(), 0), Extra {}, scope) == [false, false, true, true][i] }
+    }
+    w.use_filter(Filter {})
+    assert w.root_scope().filtered
+    w.begin(input.view_of())
+    assert !w.root_scope().filtered
+}
+
+test "results are forgotten together" {
+    let w = test_decoder()
+    w.doc.int(7)
+    w.details.parents.push(PackageIndex.null())
+    w.keep_as(.Rejected)
+    w.clear()
+    assert w.doc.len() == 0 && w.details.parents.is_empty()
+    assert w.mark_of_failure() == .Fails
+}
+
+test "a kept failure takes the place of what it interrupted and leaves no mark" {
+    let w = test_decoder()
+    let input: [u8; 2] = [0; 2]
+    let marks: [RawAs; 6] = [
+        .Fails, .Rejected, .NoLayout { name: NameRef { index: 0, number: 0 } },
+        .NotTagged { name: NameRef { index: 0, number: 0 } }, .LegacyElementWithoutType, .UnsupportedTextHistory { history: 4 },
+    ]
+    let reasons: [RawReason; 6] = [
+        .LegacyRejected, .Rejected, .Rejected, .Rejected, .LegacyElementWithoutType, .UnsupportedTextHistory,
+    ]
+    for i in 0..6 {
+        let before = w.doc.len()
+        let m = w.mark()
+        w.doc.trail.push(.Object)
+        let _ = w.doc.open_array(1)
+        w.doc.int(1)
+        w.keep_as(marks[i])
+        let c = cursor.Cur.over(input[..])?
+        let read = try c.u32(.Whole)
+        if read is .Err(failure) { w.keep_raw(m, failure) }
+        assert w.doc.len() == before + 1
+        assert w.doc.trail.len() == 0
+        assert w.mark_of_failure() == .Fails
+        let value = w.doc.read(input[..], w.pack.names, w.types).value(before)
+        assert value is .Raw(_)
+        if value is .Raw(raw) { assert raw.reason == reasons[i] }
+    }
+}
+
+test "the next package reuses nothing that was learned about tags" {
+    let w = test_decoder()
+    let _ = begin_with(mut w, ["IntProperty", "Speed", "Nodes", "None"])?
+    // One `Speed` of no bytes, and the end.
+    let stream = std.bytes.Bytes.new()
+    for word in [1u32, 0, 0, 0, 0, 0] { stream.push_u32_le(word) }
+    stream.push_byte(0)
+    for word in [3u32, 0, 0, 0] { stream.push_u32_le(word) }
+    let whole = cursor.Cur.over(stream.view_of())?
+    let v = test_versions(1018)
+    for _ in 0..3 {
+        let c = whole
+        let framed = w.frames.read(mut c, v, w.pack.names, mut w.types, mut w.doc.trail)?
+        assert framed.last - framed.first == 1 && framed.terminator == 25
+        w.frames.close(framed)
+    }
+    // Here the old end is a tag, which has no type, and the first tag is the end.
+    let _ = begin_with(mut w, ["IntProperty", "None", "Speed", "Nodes"])?
+    let c = whole
+    c.skip(25, .Whole)?
+    assert (try w.frames.read(mut c, v, w.pack.names, mut w.types, mut w.doc.trail)) is .Err(_)
+    let c = whole
+    let framed = w.frames.read(mut c, v, w.pack.names, mut w.types, mut w.doc.trail)?
+    assert framed.last == framed.first && framed.terminator == 0
+}

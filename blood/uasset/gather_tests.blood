@@ -1,0 +1,170 @@
+namespace uasset
+
+fn put_string_note(mut b: std.bytes.Bytes, key: view str, value: view str) {
+    put_text(mut b, key)
+    put_i32(mut b, 2)
+    put_text(mut b, value)
+}
+
+/// One text with two sites that hold every type of metadata value.
+fn gathered(dev_notes: bool) -> Draft {
+    let d = Draft.new(522, 1018)
+    d.gathered_count = 1
+    if dev_notes { d.customs.push(CustomVersion { key: custom.FORTNITE_MAIN, version: 260 }) }
+    let b = std.bytes.Bytes.new()
+    put_text(mut b, "UI [Tutorial]")
+    put_text(mut b, "Start")
+    put_i32(mut b, 1)
+    put_string_note(mut b, "Context", "Menu")
+    put_i32(mut b, 2)
+    for (key, editor_only) in [("Start", 0i32), ("StartTooltip", 1)] {
+        put_text(mut b, key)
+        put_text(mut b, "/Game/Menu.Menu:Start")
+        put_i32(mut b, editor_only)
+        put_i32(mut b, 0)
+        if dev_notes { put_text(mut b, "Shown on the title screen") }
+        put_i32(mut b, 3)
+        put_text(mut b, "Flag")
+        put_i32(mut b, 1)
+        put_i32(mut b, 1)
+        put_text(mut b, "List")
+        put_i32(mut b, 3)
+        put_i32(mut b, 2)
+        put_i32(mut b, 2)
+        put_text(mut b, "a")
+        put_i32(mut b, 1)
+        put_i32(mut b, 0)
+        put_text(mut b, "Object")
+        put_i32(mut b, 4)
+        put_i32(mut b, 1)
+        put_string_note(mut b, "Inner", "b")
+        put_i32(mut b, 0)
+    }
+    d.gathered = move b
+    d
+}
+
+fn gather_outcome(p: Package, input: [u8]) -> str {
+    let g = GatheredTexts.new()
+    let failure: Option<Failure> = .None
+    let present = g.read(p.summary, input) catch { f => { failure = .Some(f); false } }
+    if failure is .Some(f) { return Scene { input, names: p.names, pool: g.pool, object: "" }.error(f, g.trail.active()) }
+    if !present { return "none" }
+    let s = ""
+    for text in g.texts {
+        s.push("${text.namespace_name.to_str(input, g.pool)}|${text.source.to_str(input, g.pool)}")
+        for site in g.sites[text.from.to_u64()..text.to.to_u64()] { s.push("|${site.key.to_str(input, g.pool)} ${site.editor_only} ${site.optional}") }
+    }
+    s
+}
+
+fn gather_of(d: Draft) -> str {
+    let file = d.build()
+    let p = Package.new()
+    let said = package_outcome(mut p, file.view_of(), file.len())
+    if said != "ok" { return said }
+    gather_outcome(p, file.view_of())
+}
+
+test "every type of metadata value is skipped and the namespace stays as saved" {
+    for dev_notes in [false, true] {
+        assert gather_of(gathered(dev_notes)) == "UI [Tutorial]|Start|Start false false|StartTooltip true false"
+    }
+    assert gather_of(Draft.new(522, 1018)) == ""
+    assert gather_of(Draft.new(458, 0)) == "none"
+}
+
+test "unknown metadata types and runaway nesting are refused" {
+    let d = Draft.new(522, 1018)
+    d.gathered_count = 1
+    put_text(mut d.gathered, "UI")
+    put_text(mut d.gathered, "Start")
+    let nested = d.gathered.len()
+    put_i32(mut d.gathered, 1)
+    put_text(mut d.gathered, "Bad")
+    put_i32(mut d.gathered, 9)
+    assert gather_of(d).contains("GatherableTextData[0].SourceData.SourceStringMetaData.Values[0].Type: unknown localization metadata type 9")
+    d.gathered.truncate(nested)
+    for _ in 0..40 {
+        put_i32(mut d.gathered, 1)
+        put_text(mut d.gathered, "Nested")
+        put_i32(mut d.gathered, 4)
+    }
+    let path = "GatherableTextData[0].SourceData.SourceStringMetaData.Values[0]"
+    for _ in 0..32 { path.push(".Value.Values[0]") }
+    let said = gather_of(d)
+    assert said.starts_with("ResourceLimit at byte ")
+    assert said.contains("while reading $path: localization metadata nests deeper than 32")
+}
+
+test "a truncated table never traps" {
+    let d = gathered(true)
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let .Some(table) = p.summary.gatherable_text else { fail Failure.unplaced(.SummaryPastHeader, .Whole) }
+    let from = table.offset.to_u64()
+    for n in 0..from + d.gathered.len() {
+        assert gather_outcome(p, file.view_of()[..n]).starts_with("MalformedData at byte ")
+    }
+    assert gather_outcome(p, file.view_of()[..from + d.gathered.len()]).starts_with("UI")
+}
+
+test "only a marker at the end of a namespace is removed" {
+    for (name, bare) in [
+        ("[FB116F38B2A310748E8E2BF32F64A50B]", ""), ("UI [FB116F38]", "UI"), ("UI", "UI"), ("[Open", "[Open"),
+        ("Open]", "Open]"), ("", ""), ("A\u{3000}\u{a0}\t [x]", "A"), ("\u{e9} [x][y]", "\u{e9} [x]"), ("\u{2010}[x]", "\u{2010}"),
+    ] {
+        assert std.text.from_utf8_lossy(without_package_marker(name)) == bare
+    }
+}
+
+test "the table counts only when Unreal's gather would read it" {
+    let d = gathered(false)
+    let file = d.build()
+    let input = file.view_of()
+    let p = Package.new()
+    p.read(input)?
+    let flag = package_flag.REQUIRES_LOCALIZATION_GATHER
+    let plain = "Content/Text/DA.uasset"
+    let actor = "Content/__ExternalActors__/Maps/Main/0/AB/XYZ.uasset"
+    p.summary.versions.flags = flag
+    p.summary.put_customs([(.Editor, 20)])
+    assert p.is_gathered_from_table(input, plain)
+    p.summary.versions.ue4 = 319
+    assert !p.is_gathered_from_table(input, plain)
+    p.summary.versions.ue4 = 522
+
+    p.summary.put_customs([(.Editor, 19)])
+    assert !p.is_gathered_from_table(input, plain)
+    p.summary.versions.flags = 0
+    assert p.is_gathered_from_table(input, plain)
+    p.summary.versions.flags = flag
+
+    p.summary.put_customs([(.Editor, 20), (.FortniteMain, 81)])
+    assert !p.is_gathered_from_table(input, actor) && p.is_gathered_from_table(input, plain)
+    p.summary.put_customs([(.Editor, 20), (.FortniteMain, 82)])
+    assert p.is_gathered_from_table(input, actor)
+
+    p.summary.gatherable_text = .None
+    assert !p.is_gathered_from_table(input, plain)
+    p.summary.versions.flags = 0
+    assert p.is_gathered_from_table(input, plain)
+}
+
+test "dialogue waves of old packages are loaded instead" {
+    let d = gathered(false)
+    d.names.push("DialogueWave")
+    d.imports = [DraftImport { name: ENGINE }, DraftImport { outer: -1, name: 9 }]
+    d.customs.push(CustomVersion { key: custom.EDITOR, version: 20 })
+    let file = d.build()
+    let input = file.view_of()
+    let p = Package.new()
+    p.read(input)?
+    assert p.is_gathered_from_table(input, "/Game/A")
+    p.summary.versions.ue4 = 485
+    assert !p.is_gathered_from_table(input, "/Game/A")
+    p.exports.links[0].class = PackageIndex.null()
+    p.exports.links[1].class = PackageIndex.null()
+    assert p.is_gathered_from_table(input, "/Game/A")
+}

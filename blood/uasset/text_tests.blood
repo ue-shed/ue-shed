@@ -1,0 +1,112 @@
+namespace uasset
+
+priv const INPUTS: [str; 7] = [
+    "0000000001",
+    "0600000048656c6c6f0001",
+    "f8ffffff42006c00e50020003dd800de7800000001",
+    "0500000061e562000001",
+    "0000008001",
+    "01000001",
+    "fdffffff610000000000",
+]
+
+/// By input: a read, a skip, and a read that needs no final null.
+priv const RUST_TEXTS: [u64; 21] = [
+    0x9491BC2DB5DACCF5, 0x9491BC2DB5DACCF5, 0x11BFC016183B602E, 0xD05C0F00861E7696,
+    0xD4D9AE5D3AA11779, 0x76507BA55AB3E630, 0x74989709F67DE843, 0x8602D017BBB16C4C,
+    0x7FE287635177D8B2, 0x790569939734D57F, 0xF3C4237D6B91569E, 0x6381E88EA8B621DF,
+    0xDF71057EEE60A675, 0xDF71057EEE60A675, 0xDF71057EEE60A675, 0x6C5641838B2926D4,
+    0x6C5641838B2926D4, 0x6C5641838B2926D4, 0xF11CCF49F7C22373, 0xCCF0BCAE81777A5E,
+    0xA8CF8BF2A600D02B,
+]
+
+fn text_outcome(input: [u8], kind: u64) -> str fails { Failure } {
+    let c = cursor.Cur.over(input)?
+    let pool = Pool.new()
+    let got = match kind {
+        0 => try pool.read(mut c, .String),
+        1 => try skipped(mut c),
+        _ => try pool.read_unterminated(mut c, .String),
+    }
+    match got {
+        .Ok(t) => "ok ${c.at()} ${t.to_str(input, pool)}",
+        .Err(f) => {
+            let names = Names.new()
+            let scene = Scene { input, names, pool, object: "Property.Alpha" }
+            if scene.source(f, [.Object]) is .Some(text) { return "$text @${c.at()}" }
+            "no archive error"
+        }
+    }
+}
+
+priv fn skipped(mut c: cursor.Cur) -> Text fails { Failure } {
+    skip_text(mut c, .String)?
+    Text.empty()
+}
+
+test "strings read, skip and fail as in Rust, on damaged input too" {
+    for n in 0u64..7 {
+        let input = unhex(INPUTS[n])
+        for kind in 0u64..3 {
+            let d = Digest.new()
+            for i in 0..mutant_count(input.len(), 0) {
+                let m = mutant(input.view_of(), 0, i)
+                d.add(text_outcome(m.view_of(), kind)?)
+            }
+            assert d.hash == RUST_TEXTS[n * 3 + kind]
+        }
+    }
+}
+
+test "ASCII stays in the input and only other text is copied" {
+    assert std.mem.size_of<Text>() == 8
+    let pool = Pool.new()
+    let ascii = unhex(INPUTS[1])
+    let c = cursor.Cur.over(ascii.view_of())?
+    let t = pool.read(mut c, .String)?
+    assert t == Text { start: 4, len: 5 } && pool.len() == 0
+    let latin = unhex(INPUTS[3])
+    let e = cursor.Cur.over(latin.view_of())?
+    let u = pool.read(mut e, .String)?
+    assert u.is_pooled() && pool.len() == 5
+    assert u.to_str(latin.view_of(), pool) == "a\u{e5}b\0"
+}
+
+test "a failed read leaves the pool as it was" {
+    // Two units: an `a` that is transcoded and then half of a surrogate pair.
+    let input = unhex("fdffffff61003dd80000")
+    let c = cursor.Cur.over(input.view_of())?
+    let pool = Pool.new()
+    let _ = pool.add("kept")?
+    assert (try pool.read(mut c, .String)) is .Err(_)
+    assert pool.len() == 4
+}
+
+test "text that just fits is read however pessimistic the first guess is" {
+    // `a` in UTF-16 takes one byte of UTF-8, and `Bl` with a ring in Latin-1 takes four.
+    for (wire, need) in [("feffffff61000000", 1u64), ("04000000426ce500", 4), ("fcffffffe5003dd800de0000", 6)] {
+        let input = unhex(wire)
+        let pool = Pool.new()
+        let _ = pool.add("1234567890")?
+        pool.limit = 10 + need
+        let c = cursor.Cur.over(input.view_of())?
+        let t = pool.read(mut c, .String)?
+        assert t.len == need && pool.len() == 10 + need
+        pool.rewind(10)
+        pool.limit = 9 + need
+        let again = cursor.Cur.over(input.view_of())?
+        let refused = try pool.read(mut again, .String)
+        assert refused is .Err(_) && pool.len() == 10
+        if refused is .Err(f) { assert f.fault == .TextPoolFull && f.fault.kind() == .ResourceLimit }
+    }
+}
+
+test "a broken string near the pool's limit is still a broken string" {
+    let input = unhex("fdffffff61003dd80000")
+    let pool = Pool.new()
+    pool.limit = 0
+    let c = cursor.Cur.over(input.view_of())?
+    let got = try pool.read(mut c, .String)
+    assert got is .Err(_)
+    if got is .Err(f) { assert f.fault == .InvalidUtf16 }
+}

@@ -1,0 +1,7 @@
+.blood/
+*.exe
+*.pdb
+*.dll
+*.lib
+*.wasm
+__pycache__/

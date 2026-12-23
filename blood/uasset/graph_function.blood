@@ -1,0 +1,36 @@
+/// Blueprint functions: what a `UFunction` saves after its properties, for the texts in its script.
+namespace uasset
+
+priv const FUNC_NET: u32 = 0x0000_0040
+
+/// Reads the script of export `i`, a function that was read as `object`. Gives the rows of its texts.
+pub fn Decoder.function_texts(mut w: Decoder, input: [u8], i: u32, object: Object) -> Rows fails { Failure } {
+    let _ = i
+    let c = cursor.Cur.within(input, object.tail.at.to_u64(), object.tail.len.to_u64(), .Whole)?
+    w.doc.trail.push(.Object)
+    // The object GUID, which a function never has.
+    let footer = c.at()
+    let value = c.i32(.ExportFooter)?
+    if value != 0 { fail c.fault_at(footer.to_u64(), .FunctionFooter(value), .Whole) }
+    // Nobody asks for the members of a function.
+    let members = w.members(mut c, false)?
+    w.details.fields.truncate(members.from.to_u64())
+
+    let _ = c.i32(.ScriptBytecodeSize)?
+    let at = c.at()
+    let size = c.i32(.ScriptStorageSize)?
+    if size < 0 { fail c.fault_at(at.to_u64(), .NegativeScriptSize(size), .Whole) }
+    let script = c
+    let texts = w.script(script.take(size.to_u64(), .Script)?)?
+    c.skip(size.to_u64(), .Script)?
+
+    let flags = c.u32(.FunctionFlags)?
+    if (flags & FUNC_NET) != 0 { let _ = c.i16(.RepOffset)? }
+    if w.pack.summary.versions.is_ue4(ue4.EVENTGRAPH_FASTCALLS) {
+        let _ = c.i32(.EventGraphFunction)?
+        let _ = c.i32(.EventGraphCallOffset)?
+    }
+    if c.left() != 0 { fail c.fault(.FunctionTail(c.left()), .Whole) }
+    w.doc.trail.pop()
+    texts
+}

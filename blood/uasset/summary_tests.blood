@@ -1,0 +1,108 @@
+namespace uasset
+
+fn draft_outcome(d: Draft) -> str {
+    let file = d.build()
+    let p = Package.new()
+    package_outcome(mut p, file.view_of(), file.len())
+}
+
+test "tags and versions outside the contract are refused, each in its own words" {
+    let p = Package.new()
+    let file = Draft.new(522, 1018).build()
+    let len = file.len()
+    file.put_u32_le(0, SWAPPED_PACKAGE_TAG)
+    assert package_outcome(mut p, file.view_of(), len) == "UnsupportedCapability at byte 0 while reading Summary.Tag: big-endian package byte swapping is not implemented"
+    file.put_u32_le(0, 0xABC)
+    assert package_outcome(mut p, file.view_of(), len) == "UnsupportedFormat at byte 0 while reading Summary.Tag: expected package tag 0x9E2A83C1, got 0x00000ABC"
+    file.put_u32_le(0, PACKAGE_TAG)
+    for (legacy, said) in [
+        (3i32, "UnsupportedFormat at byte 4 while reading Summary.LegacyFileVersion: UE3-style package versions are not supported"),
+        (-10, "UnsupportedVersion at byte 4 while reading Summary.LegacyFileVersion: future legacy package version -10 is not safely parseable"),
+        (-1, "UnsupportedVersion at byte 4 while reading Summary.LegacyFileVersion: legacy package version -1 predates custom-version support"),
+    ] {
+        file.put_u32_le(4, legacy.to_u32())
+        assert package_outcome(mut p, file.view_of(), len) == said
+    }
+    assert draft_outcome(Draft.new(213, 0)) == "UnsupportedVersion at byte 20 while reading Summary.FileVersionUE4: UE4 version 213 is too old"
+    assert draft_outcome(Draft.new(522, 1019)) == "UnsupportedVersion at byte 24 while reading Summary.Version: package version UE4=522 UE5=1019 is outside supported UE4=522 UE5=0 or 1000..=1018"
+    assert draft_outcome(Draft.new(522, 999)) == "UnsupportedVersion at byte 24 while reading Summary.Version: package version UE4=522 UE5=999 is outside supported UE4=522 UE5=0 or 1000..=1018"
+    assert draft_outcome(Draft.new(0, 0)) == "UnsupportedCapability at byte 20 while reading Summary.Version: unversioned package summaries cannot be interpreted safely"
+}
+
+test "cooked and unversioned packages are refused at their flags" {
+    let d = Draft.new(522, 0)
+    d.v.flags = package_flag.COOKED
+    assert draft_outcome(d) == "UnsupportedCapability at byte 46 while reading Summary.PackageFlags: cooked packages are outside the current parser contract"
+    d.v.flags = package_flag.UNVERSIONED_PROPERTIES
+    assert draft_outcome(d) == "UnsupportedCapability at byte 46 while reading Summary.PackageFlags: unversioned property serialization is outside the current parser contract"
+}
+
+test "repeated custom versions are refused in short and long lists" {
+    for count in [2u32, 40, 1500] {
+        let d = Draft.new(522, 0)
+        for i in 0..count { d.customs.push(CustomVersion { key: Guid { a: i, b: 7, c: 8, d: 9 }, version: 1 }) }
+        assert draft_outcome(d) == "ok"
+        d.customs[count - 1].key = d.customs[0].key
+        let at = 24 + count * 20
+        assert draft_outcome(d) == "MalformedData at byte $at while reading Summary.CustomVersions: duplicate custom-version GUID"
+    }
+}
+
+test "the header must fit the file and tables must start inside it" {
+    let p = Package.new()
+    let file = Draft.new(522, 1018).build()
+    let header = file.len() - 64
+    assert package_outcome(mut p, file.view_of()[..header], header - 1)
+        == "MalformedData at byte 0 while reading Summary.TotalHeaderSize: header size $header is outside file length ${header - 1}"
+    p.read_summary(file.view_of(), file.len())?
+    let at = p.summary.len.to_u64()
+    let said = package_outcome(mut p, file.view_of()[..at - 1], file.len())
+    assert said.starts_with("MalformedData at byte ${at - 4} while reading Summary.DataResourceOffset: requested 4 bytes")
+}
+
+test "reading a summary again forgets the last one" {
+    let p = Package.new()
+    let first = Draft.new(522, 1018)
+    first.customs.push(CustomVersion { key: custom.EDITOR, version: 40 })
+    let a = first.build()
+    p.read(a.view_of())?
+    assert p.summary.has_culture_invariant_text() && !(p.summary.persistent_guid is .None)
+    let b = Draft.new(214, 0).build()
+    p.read(b.view_of())?
+    assert p.summary.persistent_guid is .None && p.summary.soft_object_paths is .None && p.soft_paths.len() == 0
+    assert p.summary.custom_versions.all().len == 0 && p.summary.custom_version(.Editor) is .None && p.summary.chunk_ids.len() == 0 && p.summary.metadata_offset is .None
+}
+
+test "a span between the tables and the registry can stay unread" {
+    let s = Summary {
+        header_size: 1000
+        names: TableAt { count: 1, offset: 100 }
+        imports: TableAt { count: 1, offset: 200 }
+        exports: TableAt { count: 1, offset: 300 }
+        depends_offset: 400
+        thumbnail_table_offset: 500
+        asset_registry_offset: 900
+    }
+    assert s.unindexed_span() == .Some((400, 900))
+    s.metadata_offset = .Some(350)
+    assert s.unindexed_span() == .Some((350, 900))
+    s.asset_registry_offset = 340
+    assert s.unindexed_span() is .None
+    s.asset_registry_offset = 1000
+    assert s.unindexed_span() is .None
+}
+
+test "very many custom versions are checked without allocating again" {
+    let d = Draft.new(522, 1018)
+    for i in 0u32..1500 { d.customs.push(CustomVersion { key: Guid { a: 1, b: i, c: 0, d: i }, version: 1 }) }
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let before = std.perf.heap_allocs()
+    for _ in 0..3 { p.read(file.view_of())? }
+    assert std.perf.heap_allocs() == before
+    d.customs[1400].key = d.customs[3].key
+    let twice = d.build()
+    assert package_outcome(mut p, twice.view_of(), twice.len()).contains("duplicate")
+    assert package_outcome(mut p, file.view_of(), file.len()) == "ok"
+}

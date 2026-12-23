@@ -1,0 +1,283 @@
+/// Containers of older packages whose tags do not say what they hold.
+///
+/// Before complete type names, a map's tag said "struct" without saying which. For some properties the
+/// engine's headers do say, so when the ordinary reading left one raw it is read again as declared.
+/// Niagara variables are in the same place: their type was never in doubt, but the ordinary reading
+/// tries it as a tagged stream.
+namespace uasset
+
+/// The classes that declare such a property.
+@derive(Copy, Eq, Show)
+pub enum LegacyClass {
+    Other
+    /// A class that a Blueprint made.
+    BlueprintClass
+    LandscapeComponent
+    NiagaraComponent
+    NiagaraGraph
+    NiagaraNodeAssignment
+    NiagaraNodeFunctionCall
+    NiagaraNodeInput
+    NiagaraNodeOutput
+    NiagaraNodeParameterMapGet
+    NiagaraNodeSelect
+    NiagaraParameterCollection
+    NiagaraScriptVariable
+}
+
+priv struct ClassPath { path: str, class: LegacyClass }
+
+priv const CLASS_PATHS: [ClassPath; 11] = [
+    ClassPath { path: "/Script/Landscape.LandscapeComponent", class: .LandscapeComponent },
+    ClassPath { path: "/Script/Niagara.NiagaraComponent", class: .NiagaraComponent },
+    ClassPath { path: "/Script/Niagara.NiagaraParameterCollection", class: .NiagaraParameterCollection },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraGraph", class: .NiagaraGraph },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeAssignment", class: .NiagaraNodeAssignment },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeFunctionCall", class: .NiagaraNodeFunctionCall },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeInput", class: .NiagaraNodeInput },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeOutput", class: .NiagaraNodeOutput },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeParameterMapGet", class: .NiagaraNodeParameterMapGet },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraNodeSelect", class: .NiagaraNodeSelect },
+    ClassPath { path: "/Script/NiagaraEditor.NiagaraScriptVariable", class: .NiagaraScriptVariable },
+]
+
+/// The class at `path`, or `.Other` when it declares no such property. An instance of a class that a
+/// Blueprint made is one of its native ancestor, because a Blueprint only adds properties.
+fn LegacyClass.of(path: [u8]) -> LegacyClass {
+    for known in CLASS_PATHS { if std.bytes.eq(path, known.path) { return known.class } }
+    .Other
+}
+
+/// A key, element or value as the engine declares it.
+@derive(Copy, Eq)
+priv enum Declared {
+    Guid
+    Name
+    Object
+    Text
+    /// A struct saved as a tagged stream.
+    Tagged
+    /// A Niagara variable of this type.
+    Variable { name: Sym }
+}
+
+@derive(Copy, Eq)
+priv enum Declaration {
+    Map { key: Declared, value: Declared }
+    Set { key: Declared }
+    /// A struct property that is a Niagara variable.
+    Variable { name: Sym }
+    Variables { name: Sym }
+    /// The GUIDs of the variables of a generated class.
+    PropertyGuids
+}
+
+priv fn object_declaration(class: LegacyClass, field: Sym) -> Option<Declaration> {
+    match (class, field) {
+        (.BlueprintClass, .PropertyGuids) => .Some(.PropertyGuids),
+        (.LandscapeComponent, .LayersData) => .Some(.Map { key: .Guid, value: .Tagged }),
+        (.NiagaraComponent, .InstanceParameterOverrides) => .Some(.Map { key: .Variable(.NiagaraVariableBase), value: .Tagged }),
+        (.NiagaraNodeFunctionCall, .BoundPinNames) | (.NiagaraNodeAssignment, .BoundPinNames) => .Some(.Map { key: .Guid, value: .Name }),
+        (.NiagaraGraph, .VariableToScriptVariable) => .Some(.Map { key: .Variable(.NiagaraVariable), value: .Object }),
+        (.NiagaraNodeParameterMapGet, .PinOutputToPinDefaultPersistentId) => .Some(.Map { key: .Guid, value: .Guid }),
+        (.NiagaraScriptVariable, .Variable) | (.NiagaraNodeInput, .Input) => .Some(.Variable(.NiagaraVariable)),
+        (.NiagaraNodeOutput, .Outputs) | (.NiagaraNodeAssignment, .AssignmentTargets) | (.NiagaraNodeSelect, .OutputVars)
+        | (.NiagaraParameterCollection, .Parameters) => .Some(.Variables(.NiagaraVariable)),
+        _ => .None,
+    }
+}
+
+priv fn struct_declaration(owner: Sym, field: Sym) -> Option<Declaration> {
+    match (owner, field) {
+        (.LevelSequenceBindingReferences, .BindingIdToReferences) => .Some(.Map { key: .Guid, value: .Tagged }),
+        (.LevelSequenceBindingReferences, .AnimSequenceInstances) => .Some(.Set { key: .Guid }),
+        (.NiagaraUserRedirectionParameterStore, .UserParameterRedirects) => {
+            .Some(.Map { key: .Variable(.NiagaraVariable), value: .Variable(.NiagaraVariable) })
+        }
+        (.NiagaraParameterStore, .ParameterGuidMapping) | (.NiagaraUserRedirectionParameterStore, .ParameterGuidMapping) => {
+            .Some(.Map { key: .Variable(.NiagaraVariable), value: .Guid })
+        }
+        (.NiagaraFunctionSignature, .InputDescriptions) | (.NiagaraFunctionSignature, .OutputDescriptions) => {
+            .Some(.Map { key: .Variable(.NiagaraVariableBase), value: .Text })
+        }
+        (.NiagaraFunctionSignature, .Inputs) | (.NiagaraVMExecutableData, .BakedRapidIterationParameters)
+        | (.NiagaraVMExecutableData, .StaticVariablesWritten) | (.NiagaraParameters, .Parameters) => .Some(.Variables(.NiagaraVariable)),
+        (.NiagaraFunctionSignature, .Outputs) | (.NiagaraFunctionSignature, .NoDefaultValueInputs)
+        | (.NiagaraVMExecutableData, .Attributes) | (.NiagaraVMExecutableData, .AttributesWritten)
+        | (.VMExternalFunctionBindingInfo, .VariadicInputs) | (.VMExternalFunctionBindingInfo, .VariadicOutputs) => {
+            .Some(.Variables(.NiagaraVariableBase))
+        }
+        (.NiagaraParameterStore, .SortedParameterOffsets) | (.NiagaraUserRedirectionParameterStore, .SortedParameterOffsets) => {
+            .Some(.Variables(.NiagaraVariableWithOffset))
+        }
+        (.NiagaraVariableAttributeBinding, .ParamMapVariable) => .Some(.Variable(.NiagaraVariableBase)),
+        (.NiagaraVariableAttributeBinding, .DataSetVariable) | (.NiagaraVariableAttributeBinding, .RootVariable)
+        | (.NiagaraVariableAttributeBinding, .BoundVariable) | (.NiagaraVariableAttributeBinding, .DefaultValue)
+        | (.NiagaraCompilerTag, .Variable) | (.NiagaraVariableInfo, .Variable) => .Some(.Variable(.NiagaraVariable)),
+        _ => .None,
+    }
+}
+
+/// What `owner` declares the property of `tag` to be. The owner is known by its name alone, because older
+/// tags never name a module.
+fn Decoder.declaration(w: Decoder, tag: Tag, owner: Owner) -> Option<Declaration> {
+    let field = w.pack.names.sym(tag.name)
+    match owner {
+        .Other => .None,
+        .Object(class) => object_declaration(class, field),
+        .Struct(type_id) => {
+            // A struct with an identity of its own is a user's, whatever it is called.
+            if w.types.is_user_struct(type_id) { return .None }
+            let .Some(identity) = w.types.param(type_id, 0) else { return .None }
+            struct_declaration(w.types.sym(identity), field)
+        }
+    }
+}
+
+/// Reads the payload of `tag` as `owner` declares it. A probe, called only in a package with older
+/// tags, for a record that is raw although it was wanted. `scope` is that of the record.
+pub fn Decoder.declared(mut w: Decoder, mut c: cursor.Cur, tag: Tag, owner: Owner, scope: Scope) -> bool {
+    let .Some(declaration) = w.declaration(tag, owner) else { return false }
+    let m = w.mark()
+    let probe = c
+    let read = try { w.read_declared(mut probe, tag.type_id, declaration, scope)? && probe.left() == 0 }
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_declared(mut w: Decoder, mut c: cursor.Cur, t: TypeId, declaration: Declaration, scope: Scope) -> bool fails { Failure } {
+    match declaration {
+        .Map { key, value } => {
+            if w.types.sym(t) != .MapProperty || w.types.param_count(t) != 2 { return false }
+            if !w.is_written_as(t, 0, key) || !w.is_written_as(t, 1, value) { return false }
+            w.declared_map(mut c, key, value, scope)?
+        }
+        .Set(key) => {
+            if w.types.sym(t) != .SetProperty || w.types.param_count(t) != 1 || !w.is_written_as(t, 0, key) { return false }
+            w.declared_set(mut c, key, scope)?
+        }
+        .Variable(name) => {
+            let .Some(saved) = w.saved_variable(t, name) else { return false }
+            w.niagara_variable(mut c, saved, scope)?
+        }
+        .Variables(name) => w.declared_variables(mut c, t, name, scope)?,
+        .PropertyGuids => w.types.sym(t) == .MapProperty && w.property_guids(mut c)?,
+    }
+}
+
+/// Whether parameter `i` of the tag's type is what an older tag says about such an element.
+priv fn Decoder.is_written_as(w: Decoder, t: TypeId, i: u32, declared: Declared) -> bool {
+    let .Some(param) = w.types.param(t, i) else { return false }
+    let expected: Sym = match declared {
+        .Name => .NameProperty,
+        .Object => .ObjectProperty,
+        .Text => .TextProperty,
+        .Guid | .Tagged | .Variable(_) => .StructProperty,
+    }
+    w.types.sym(param) == expected && w.types.param_count(param) == 0
+}
+
+priv fn Decoder.declared_map(mut w: Decoder, mut c: cursor.Cur, key: Declared, value: Declared, scope: Scope) -> bool fails { Failure } {
+    // A map that replaces its defaults saves -1.
+    if !w.skip_removed(mut c, -1, key, scope)? { return false }
+    let count = c.count(.Whole)?
+    charge.room(c, count, 8, .Whole)?
+    let at = w.doc.open_map(count)
+    for _ in 0..count {
+        if !w.declared_element(mut c, key, scope)? || !w.declared_element(mut c, value, scope)? { return false }
+    }
+    w.doc.close(at)
+    true
+}
+
+priv fn Decoder.declared_set(mut w: Decoder, mut c: cursor.Cur, key: Declared, scope: Scope) -> bool fails { Failure } {
+    if !w.skip_removed(mut c, 0, key, scope)? { return false }
+    let count = c.count(.Whole)?
+    charge.room(c, count, 8, .Whole)?
+    let at = w.doc.open_set(count)
+    for _ in 0..count {
+        if !w.declared_element(mut c, key, scope)? { return false }
+    }
+    w.doc.close(at)
+    true
+}
+
+/// Reads the elements that the value removes from its defaults, which are not part of the result.
+priv fn Decoder.skip_removed(mut w: Decoder, mut c: cursor.Cur, least: i32, key: Declared, scope: Scope) -> bool fails { Failure } {
+    let saved = c.i32(.Whole)?
+    if saved < least { return false }
+    let count: u32 = if saved > 0 { saved.to_u32() } else { 0 }
+    charge.room(c, count, 8, .Whole)?
+    for _ in 0..count {
+        let m = w.mark()
+        if !w.declared_element(mut c, key, scope)? { return false }
+        w.undo(m)
+    }
+    true
+}
+
+priv fn Decoder.declared_element(mut w: Decoder, mut c: cursor.Cur, declared: Declared, scope: Scope) -> bool fails { Failure } {
+    match declared {
+        .Guid => {
+            let at = c.run(16, .Whole)?
+            w.doc.guid(at)
+            true
+        }
+        .Name => {
+            let name = c.name(.Whole)?
+            if !w.pack.names.has(name) { return false }
+            w.doc.name(name)
+            true
+        }
+        .Object => {
+            let index = c.i32(.Whole)?
+            if !w.pack.has_index(PackageIndex { raw: index }) { return false }
+            w.doc.object(index)
+            true
+        }
+        .Text => {
+            // A formatted text is refused here even while the record around it is tried again.
+            let budget = w.text_budget
+            w.text_budget = .None
+            let read = try w.text(mut c)
+            w.text_budget = budget
+            read?
+        }
+        .Tagged => w.tagged_element(mut c, scope)?,
+        .Variable(name) => w.niagara_variable(mut c, name, scope)? || w.tagged_element(mut c, scope)?,
+    }
+}
+
+priv fn Decoder.tagged_element(mut w: Decoder, mut c: cursor.Cur, scope: Scope) -> bool fails { Failure } {
+    if scope.depth >= MAX_VALUE_DEPTH { return false }
+    let nested = w.nested(scope)
+    w.stream(mut c, .Other, nested)?
+}
+
+/// An array of Niagara variables: the count, a tag that says their type, and the elements inside it.
+priv fn Decoder.declared_variables(mut w: Decoder, mut c: cursor.Cur, t: TypeId, declared: Sym, scope: Scope) -> bool fails { Failure } {
+    if !w.has_niagara_variables() || w.types.sym(t) != .ArrayProperty || w.types.param_count(t) != 1 { return false }
+    let .Some(element) = w.types.param(t, 0) else { return false }
+    if w.types.sym(element) != .StructProperty { return false }
+    let count = c.count(.Whole)?
+    let name = c.name(.Whole)?
+    let (tag, _) = w.frames.read_legacy_tag(mut c, w.pack.summary.versions, w.pack.names, mut w.types, name)?
+    let .Some(saved) = w.saved_variable(tag.type_id, declared) else { return false }
+    let elements = c.child(tag.at.to_u64(), tag.len.to_u64(), .Whole)?
+    charge.room(elements, count, 16, .Whole)?
+    let at = w.doc.open_array(count)
+    for _ in 0..count {
+        if !w.niagara_variable(mut elements, saved, scope)? { return false }
+    }
+    w.doc.close(at)
+    elements.left() == 0
+}
+
+/// The variable type a struct tag names, when a property declared as `declared` may hold it. Unreal
+/// itself reads a `NiagaraVariable` where the header has since said `NiagaraVariableBase`.
+priv fn Decoder.saved_variable(w: Decoder, t: TypeId, declared: Sym) -> Option<Sym> {
+    if w.types.sym(t) != .StructProperty || w.types.is_user_struct(t) { return .None }
+    let .Some(identity) = w.types.param(t, 0) else { return .None }
+    let saved = w.types.sym(identity)
+    if saved == declared || (declared == .NiagaraVariableBase && saved == .NiagaraVariable) { .Some(saved) } else { .None }
+}

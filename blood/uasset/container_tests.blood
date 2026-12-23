@@ -1,0 +1,377 @@
+namespace uasset
+
+test "arrays of numbers and references stay in the input" {
+    let s = Trial.new(1018)
+    let kinds: [(str, u64, str)] = [
+        ("Int8Property", 1, ".Int8"), ("UInt8Property", 1, ".UInt8"), ("ByteProperty", 1, ".UInt8"), ("Int16Property", 2, ".Int16"),
+        ("UInt16Property", 2, ".UInt16"), ("IntProperty", 4, ".Int32"), ("Int32Property", 4, ".Int32"), ("UInt32Property", 4, ".UInt32"),
+        ("FloatProperty", 4, ".Float"), ("ObjectProperty", 4, ".Object"), ("ClassProperty", 4, ".Object"),
+        ("WeakObjectProperty", 4, ".Object"), ("InterfaceProperty", 4, ".Object"), ("Int64Property", 8, ".Int64"),
+        ("UInt64Property", 8, ".UInt64"), ("DoubleProperty", 8, ".Double"), ("LazyObjectProperty", 16, ".Guid"),
+    ]
+    for (kind, width, want) in kinds {
+        let payload = unhex("03000000")
+        for i in 0..width * 3 { payload.push_byte(i.to_u8()) }
+        expect_text(s.value("ArrayProperty<$kind>", 0, payload.view_of()), "<Value=$want[3];>")
+        // One byte less than the count asks for.
+        let short = payload.view_of()[..payload.len() - 1]
+        let got = s.value("ArrayProperty<$kind>", 0, short)
+        assert got.ends_with("while reading Property.Value.Count: minimum serialized size ${width * 3} exceeds remaining bytes ${width * 3 - 1}")
+    }
+}
+
+test "names, enums, texts and bools are elements of their own" {
+    let s = Trial.new(1018)
+    let _ = s.id("Low")
+    for (kind, bytes, want) in [
+        ("ArrayProperty<NameProperty>", "0200000001000000000000000000000000000000", "[:Low;:None;]"),
+        ("ArrayProperty<EnumProperty>", "010000000100000000000000", "[::Low;]"),
+        ("ArrayProperty<ByteProperty<ELevel>>", "010000000100000000000000", "[::Low;]"),
+        ("ArrayProperty<StrProperty>", "020000000300000041620000000000", "['Ab';'';]"),
+        ("ArrayProperty<BoolProperty>", "03000000000102", "[false;true;true;]"),
+        ("ArrayProperty<FrameNumber>", "01000000ffffffff", "[-1;]"),
+        ("ArrayProperty<StructProperty<FrameNumber</Script/CoreUObject>>>", "01000000ffffffff", "[-1;]"),
+        ("ArrayProperty<StructProperty<Guid</Script/CoreUObject>>>", "0100000001000000020000000300000004000000", "[{1.2.3.4};]"),
+        ("ArrayProperty<ArrayProperty<IntProperty>>", "02000000010000000500000000000000", "[.Int32[1];.Int32[0];]"),
+        ("SetProperty<NameProperty>", "00000000010000000100000000000000", "set[:Low;]"),
+        ("MapProperty<IntProperty,FloatProperty>", "0000000001000000050000000000803f", "map[5=f1.0;]"),
+        ("MapProperty<IntProperty,FloatProperty>", "ffffffff00000000", "map[]"),
+    ] { expect_text(s.value(kind, 0, unhex(bytes).view_of()), "<Value=$want;>") }
+}
+
+test "a failure names the element" {
+    let s = Trial.new(1018)
+    for (kind, bytes, want) in [
+        ("ArrayProperty<NameProperty>", "020000000000000000000000ffffffff00000000", "Property.Value[1].Name"),
+        ("ArrayProperty<StrProperty>", "020000000000000005000000", "Property.Value[1].String"),
+        ("SetProperty<StrProperty>", "010000000500000041", "Property.Value.ElementsToRemove[0].String"),
+        ("SetProperty<StrProperty>", "00000000010000000500000041", "Property.Value.Elements[0].String"),
+        ("MapProperty<StrProperty,IntProperty>", "010000000500000041", "Property.Value.KeysToRemove[0].String"),
+        ("MapProperty<StrProperty,IntProperty>", "0000000001000000090000004100000000", "Property.Value.Entries[0].Key.String"),
+        ("MapProperty<IntProperty,StrProperty>", "0000000001000000010000000500000041", "Property.Value.Entries[0].Value.String"),
+    ] {
+        let got = s.value(kind, 0, unhex(bytes).view_of())
+        assert got.contains("while reading $want")
+    }
+}
+
+test "removed members are checked and dropped" {
+    let s = Trial.new(1018)
+    expect_text(s.value("SetProperty<IntProperty>", 0, unhex("0200000001000000020000000100000003000000").view_of()), "<Value=set[3;];>")
+    expect_text(s.value("MapProperty<StrProperty,IntProperty>", 0, unhex("010000000200000041000100000002000000420007000000").view_of()), "<Value=map['B'=7;];>")
+    let set = s.value("SetProperty<IntProperty>", 0, unhex("feffffff00000000").view_of())
+    assert set.ends_with("while reading Property.Value: set ElementsToRemove count must be non-negative, got -2")
+    let map = s.value("MapProperty<IntProperty,IntProperty>", 0, unhex("feffffff00000000").view_of())
+    assert map.ends_with("while reading Property.Value: unexpected map KeysToRemove count -2")
+}
+
+/// The payload of a set of these elements.
+priv fn set_of(elements: [std.bytes.Bytes]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_i32(mut out, 0)
+    put_i32(mut out, elements.len.to_i32())
+    for element in elements { out.push_bytes(element.view_of()) }
+    out
+}
+
+/// The outcome of a property with these bytes and of a count after it.
+priv fn Trial.with_next(mut s: Trial, kind: view str, flags: u8, payload: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    s.tag(mut out, "Value", kind, flags, payload)
+    s.tag(mut out, "After", "IntProperty", 0, unhex("63000000").view_of())
+    s.end(mut out)
+    s.read(out.view_of())
+}
+
+const NATIVE: u8 = 0x08
+
+test "a container needs known elements and a count that fits" {
+    let s = Trial.new(1018)
+    for (kind, bytes, want) in [
+        ("ArrayProperty", "00000000", "Property.Value: ArrayProperty is missing its inner type parameter"),
+        ("SetProperty", "0000000000000000", "Property.Value: SetProperty is missing its inner type parameter"),
+        ("MapProperty", "0000000000000000", "Property.Value: MapProperty is missing its key type parameter"),
+        ("MapProperty<IntProperty>", "0000000000000000", "Property.Value: MapProperty is missing its value type parameter"),
+        ("ArrayProperty<MysteryProperty>", "0100000000", "Property.Value[0]: unsupported array element type MysteryProperty"),
+        ("SetProperty<MysteryProperty>", "000000000100000000", "Property.Value.Elements[0]: unsupported set element type MysteryProperty"),
+        ("MapProperty<MysteryProperty,BoolProperty>", "00000000010000000000", "Property.Value.Entries[0].Key: unsupported map key type MysteryProperty"),
+        ("MapProperty<BoolProperty,MysteryProperty>", "00000000010000000000", "Property.Value.Entries[0].Value: unsupported map value type MysteryProperty"),
+    ] {
+        let got = s.value(kind, 0, unhex(bytes).view_of())
+        if !got.ends_with("while reading $want") { let _ = dbg("$got\n  want $want") }
+        assert got.ends_with("while reading $want")
+    }
+    // No element is read, so its type does not matter.
+    expect_text(s.value("ArrayProperty<MysteryProperty>", 0, unhex("00000000").view_of()), "<Value=[];>")
+    for kind in ["IntProperty", "BoolProperty", "StructProperty<Pose</Game/Pose>>"] {
+        let got = s.value("ArrayProperty<$kind>", 0, unhex("ffffff7f").view_of())
+        assert got.contains("while reading Property.Value.Count: ") && got.contains("exceeds element limit")
+        assert s.value("ArrayProperty<$kind>", 0, unhex("ffffffff").view_of()).contains("while reading Property.Value.Count: ")
+    }
+}
+
+test "bools in containers are bytes" {
+    let s = Trial.new(1018)
+    for (kind, bytes, want) in [
+        ("ArrayProperty<BoolProperty>", "030000000001ff", "[false;true;true;]"),
+        ("SetProperty<BoolProperty>", "00000000030000000001ff", "set[false;true;true;]"),
+        ("MapProperty<BoolProperty,BoolProperty>", "ffffffff010000000001", "map[false=true;]"),
+    ] {
+        let payload = unhex(bytes)
+        // The tag's own flag for a bool changes nothing.
+        for flags in [0u8, tag_flag.BOOL_TRUE] { expect_text(s.value(kind, flags, payload.view_of()), "<Value=$want;>") }
+        assert s.value(kind, 0, payload.view_of()[..payload.len() - 1]).starts_with("MalformedData")
+    }
+}
+
+test "a container that says native keeps structs without a known layout raw" {
+    let s = Trial.new(1018)
+    let tagged = s.one("IntProperty", 0, unhex("05000000").view_of())
+    let bad = unhex("ffffffffffffffffffffffffffffffffffffffffffffffff")
+    // The same bytes are an empty struct where the elements are known to be tagged.
+    let none = unhex("0000000000000000")
+    let skipped = "raw .Rejected(skipped: struct Mystery in a container is binary or native serialized and has no known layout)"
+    let mystery: view str = "SetProperty<StructProperty<Mystery</Script/Example>>>"
+    for payload in [set_of([bad.clone()]), set_of([none.clone()]), set_of([tagged.clone()])] {
+        expect_text(s.with_next(mystery, NATIVE, payload.view_of()), "<Value=$skipped;After=99;>")
+    }
+    expect_text(s.with_next(mystery, 0, set_of([none.clone(), tagged.clone()]).view_of()), "<Value=set[<>;<Value=5;>;];After=99;>")
+    assert s.with_next(mystery, 0, set_of([bad.clone()]).view_of()).starts_with("MalformedData")
+
+    // Structs that were made in the editor have tags whatever the container says.
+    let pose: view str = "SetProperty<StructProperty<Pose</Game/Pose>>>"
+    expect_text(s.with_next(pose, NATIVE, set_of([tagged.clone()]).view_of()), "<Value=set[<Value=5;>;];After=99;>")
+    assert s.with_next(pose, NATIVE, set_of([bad.clone()]).view_of()).starts_with("MalformedData")
+
+    // The key alone can be why the container says so. Its value is then unknown.
+    let entry = unhex("0000000001000000") // One entry: a GUID and a struct.
+    entry.push_bytes(unhex("01000000020000000300000004000000").view_of())
+    entry.push_bytes(tagged.view_of())
+    let id: view str = "StructProperty<Guid</Script/CoreUObject>>"
+    expect_text(s.with_next("MapProperty<$id,StructProperty<Mystery</Script/Example>>>", NATIVE, entry.view_of()), "<Value=$skipped;After=99;>")
+    expect_text(s.with_next("MapProperty<$id,StructProperty<Pose</Game/Pose>>>", NATIVE, entry.view_of()), "<Value=map[{1.2.3.4}=<Value=5;>;];After=99;>")
+
+    // Only the inner property is given up, not the struct that holds it.
+    let holder = std.bytes.Bytes.new()
+    s.tag(mut holder, "Inner", mystery, NATIVE, set_of([bad.clone()]).view_of())
+    s.tag(mut holder, "Count", "IntProperty", 0, unhex("07000000").view_of())
+    s.end(mut holder)
+    expect_text(s.with_next("StructProperty<Pose</Game/Pose>>", 0, holder.view_of()), "<Value=<Inner=$skipped;Count=7;>;After=99;>")
+}
+
+test "structs with a serializer of their own that still saves tags are read as tagged" {
+    let s = Trial.new(1018)
+    let none = unhex("0000000000000000")
+    for (name, module) in [
+        ("PostProcessSettings", "/Script/Engine"), ("HierarchicalSimplification", "/Script/Engine"),
+        ("ConstraintInstance", "/Script/Engine"), ("AnimNotifyEvent", "/Script/Engine"), ("FontOutlineSettings", "/Script/SlateCore"),
+        ("NiagaraVariant", "/Script/Niagara"), ("NiagaraTypeDefinition", "/Script/Niagara"),
+        ("VMExternalFunctionBindingInfo", "/Script/Niagara"), ("LandscapeLayerComponentData", "/Script/Landscape"),
+    ] {
+        let kind = "StructProperty<$name<$module>>"
+        expect_text(s.with_next(kind, NATIVE, none.view_of()), "<Value=<>;After=99;>")
+        expect_text(s.with_next("SetProperty<$kind>", NATIVE, set_of([none.clone()]).view_of()), "<Value=set[<>;];After=99;>")
+        for end in 1..8 {
+            let cut = none.view_of()[..end].to_vec()
+            let element = std.bytes.Bytes.new()
+            element.push_bytes(cut.view_of())
+            let alone = s.with_next(kind, NATIVE, element.view_of())
+            let held = s.with_next("SetProperty<$kind>", NATIVE, set_of([element.clone()]).view_of())
+            if name == "AnimNotifyEvent" {
+                assert alone.starts_with("MalformedData") && held.starts_with("MalformedData")
+            } else {
+                assert alone.starts_with("<Value=raw .Rejected(MalformedData") && alone.ends_with(";After=99;>")
+                assert held.starts_with("<Value=raw .Rejected(MalformedData") && held.ends_with(";After=99;>")
+            }
+        }
+        // The same name in another module is not that struct.
+        let other = s.with_next("SetProperty<StructProperty<$name</Script/Fixture>>>", NATIVE, set_of([none.clone()]).view_of())
+        assert other.contains("struct $name in a container is binary or native") && other.ends_with(";After=99;>")
+    }
+}
+
+/// The outcome of an older array of structs with a count after it. The array's inner tag is given.
+priv fn Trial.old_structs(mut s: Trial, inner: view str, parts: [str], count: i32, elements: [u8]) -> str {
+    let body = std.bytes.Bytes.new()
+    put_i32(mut body, count)
+    s.old_tag(mut body, "Value", inner, parts, 0, elements)
+    let out = std.bytes.Bytes.new()
+    s.old_tag(mut out, "Value", "ArrayProperty", ["StructProperty"], 0, body.view_of())
+    s.old_tag(mut out, "After", "IntProperty", [], 0, unhex("63000000").view_of())
+    s.end(mut out)
+    s.read(out.view_of())
+}
+
+test "older arrays of structs have a tag of their own" {
+    let s = Trial.new(0)
+    let one = s.one_old("IntProperty", [], 0, unhex("05000000").view_of())
+    let two = one.clone()
+    two.push_bytes(one.view_of())
+    expect_text(s.old_structs("StructProperty", ["Pose"], 2, two.view_of()), "<Value=[<Value=5;>;<Value=5;>;];After=99;>")
+    expect_text(s.old_structs("StructProperty", ["Pose"], 0, []), "<Value=[];After=99;>")
+    let extra = s.old_structs("StructProperty", ["Pose"], 1, two.view_of())
+    assert extra.starts_with("<Value=raw .LegacyRejected(") && extra.contains("unsupported array inner payload type trailing bytes") && extra.ends_with(";After=99;>")
+    let plain = s.old_structs("IntProperty", [], 1, unhex("05000000").view_of())
+    assert plain.starts_with("<Value=raw .LegacyRejected(") && plain.contains("unsupported array inner tag type non-struct") && plain.ends_with(";After=99;>")
+}
+
+test "older sets and maps do not say which struct they hold" {
+    let s = Trial.new(0)
+    let tagged = s.one_old("IntProperty", [], 0, unhex("05000000").view_of())
+    let bad = unhex("ffffffffffffffffffffffffffffffffffffffffffffffff")
+    let cases: [([str], bool, str)] = [
+        (["StructProperty"], true, "set[<Value=5;>;]"), (["StructProperty", "IntProperty"], true, "map[<Value=5;>=42;]"),
+        (["IntProperty", "StructProperty"], true, "map[42=<Value=5;>;]"),
+        (["StructProperty"], false, ""), (["StructProperty", "IntProperty"], false, ""), (["IntProperty", "StructProperty"], false, ""),
+    ]
+    for (parts, is_tagged, want) in cases {
+        let body = unhex("0000000001000000")
+        for part in parts {
+            if part == "IntProperty" { put_i32(mut body, 42) } else if is_tagged { body.push_bytes(tagged.view_of()) } else { body.push_bytes(bad.view_of()) }
+        }
+        let out = std.bytes.Bytes.new()
+        s.old_tag(mut out, "Value", if parts.len == 1 { "SetProperty" } else { "MapProperty" }, parts, 0, body.view_of())
+        s.old_tag(mut out, "After", "IntProperty", [], 0, unhex("63000000").view_of())
+        s.end(mut out)
+        let expected = if is_tagged { "<Value=$want;After=99;>" } else { "<Value=raw .LegacyElementWithoutType;After=99;>" }
+        expect_text(s.read(out.view_of()), expected)
+    }
+}
+
+test "elements that a filter leaves nothing of keep their places" {
+    let s = Trial.new(1018)
+    let plain = s.one("IntProperty", 0, unhex("05000000").view_of())
+    let row = std.bytes.Bytes.new()
+    s.tag(mut row, "RowStruct", "IntProperty", 0, unhex("06000000").view_of())
+    s.end(mut row)
+    let pose: view str = "StructProperty<Pose</Game/Pose>>"
+    let elements = set_of([plain.clone(), plain.clone(), row.clone(), plain.clone()])
+    let list = elements.view_of()[4..]
+    let map = unhex("0000000001000000")
+    map.push_bytes(plain.view_of())
+    map.push_bytes(row.view_of())
+    // The container itself has to be asked for.
+    let body = std.bytes.Bytes.new()
+    s.tag(mut body, "Nodes", "ArrayProperty<$pose>", 0, list)
+    s.tag(mut body, "Keys", "SetProperty<$pose>", 0, elements.view_of())
+    s.tag(mut body, "RowStruct", "MapProperty<$pose,$pose>", 0, map.view_of())
+    s.end(mut body)
+    s.w.use_filter(Filter { keep: .Some(keeps_nothing), omit: true })
+    let gone = "raw .NotRequested;"
+    expect_text(s.read(body.view_of()), "<Nodes=[$gone$gone<RowStruct=6;>;$gone];Keys=set[$gone$gone<RowStruct=6;>;$gone];RowStruct=map[raw .NotRequested=<RowStruct=6;>;];>")
+    s.w.use_filter(Filter { keep: .Some(keeps_nothing) })
+    assert s.read(body.view_of()).starts_with("<Nodes=[<Value=raw .NotRequested;>;<Value=raw .NotRequested;>;<RowStruct=6;>;")
+}
+
+test "containers nest in containers, and failures name every index" {
+    let s = Trial.new(1018)
+    let _ = s.id("Low")
+    for (kind, bytes, want) in [
+        ("ArrayProperty<ArrayProperty<StrProperty>>", "0300000002000000020000006100020000006200000000000100000000000000", "[['a';'b';];[];['';];]"),
+        ("ArrayProperty<ArrayProperty<IntProperty>>", "02000000010000000500000000000000", "[.Int32[1];.Int32[0];]"),
+        // Removed members can be containers too.
+        ("SetProperty<SetProperty<BoolProperty>>", "010000000100000001010000000001000000000000000100000001", "set[set[true;];]"),
+        ("SetProperty<ArrayProperty<BoolProperty>>", "01000000020000000001010000000100000001", "set[[true;];]"),
+        ("MapProperty<ArrayProperty<BoolProperty>,MapProperty<BoolProperty,BoolProperty>>", "0100000001000000000100000002000000000100000000010000000100", "map[[false;true;]=map[true=false;];]"),
+    ] { expect_text(s.value(kind, 0, unhex(bytes).view_of()), "<Value=$want;>") }
+    for (kind, bytes, want) in [
+        ("ArrayProperty<ArrayProperty<StrProperty>>", "0200000000000000020000000200000061000900000000", "Property.Value[1][1].String"),
+        ("SetProperty<ArrayProperty<StrProperty>>", "0100000001000000090000000000", "Property.Value.ElementsToRemove[0][0].String"),
+        ("MapProperty<BoolProperty,ArrayProperty<StrProperty>>", "000000000100000001010000000900000000", "Property.Value.Entries[0].Value[0].String"),
+        ("ArrayProperty<ArrayProperty<MysteryProperty>>", "02000000000000000100000000", "Property.Value[1][0]: unsupported array element type MysteryProperty"),
+        ("ArrayProperty<SetProperty>", "010000000000000000000000", "Property.Value[0]: SetProperty is missing its inner type parameter"),
+    ] {
+        let got = s.value(kind, 0, unhex(bytes).view_of())
+        if !got.contains("while reading $want") { let _ = dbg("$got\n  want $want") }
+        assert got.contains("while reading $want")
+    }
+}
+
+test "containers and structs nest as deep as the limits allow" {
+    let s = Trial.new(1018)
+    let inner = 61u64 // With the struct, its name and its module, 64 levels of types.
+    for (before, start) in [("ArrayProperty<", "01000000"), ("SetProperty<", "0000000001000000"), ("MapProperty<BoolProperty,", "000000000100000001")] {
+        let kind = ""
+        let ahead = std.bytes.Bytes.new()
+        for _ in 0..inner {
+            kind.push(before)
+            ahead.push_bytes(unhex(start).view_of())
+        }
+        kind.push("StructProperty<Pose</Game/Pose>>")
+        for _ in 0..inner { kind.push(">") }
+        let body = s.one("IntProperty", 0, unhex("07000000").view_of())
+        for depth in 1u64..66 {
+            let payload = ahead.clone()
+            payload.push_bytes(body.view_of())
+            body = s.one(kind, 0, payload.view_of())
+            if depth < 64 { continue }
+            s.begin()
+            s.w.doc.trail.push(.Object)
+            let c = cursor.Cur.over(body.view_of())?
+            let scope = s.w.root_scope()
+            let read = try s.w.stream(mut c, .Other, scope)
+            if depth == 64 {
+                assert read is .Ok(true) && c.left() == 0 && s.w.doc.len().to_u64() > 64 * inner
+            } else {
+                assert read is .Err(_)
+            }
+            assert s.w.runs.is_empty()
+        }
+    }
+}
+
+test "a failure after a layout that was once unknown keeps the container raw" {
+    let s = Trial.new(1018)
+    let post: view str = "StructProperty<PostProcessSettings</Script/Engine>>"
+    // An empty stream as the key or value, and a byte that no count or property fits.
+    let none = "0000000000000000"
+    for (kind, bytes) in [
+        ("MapProperty<$post,IntProperty>", "0000000001000000${none}ff"), ("MapProperty<$post,IntProperty>", "01000000${none}ff"),
+        ("SetProperty<$post>", "01000000${none}ff"), ("SetProperty<$post>", "0000000002000000${none}ff"), ("ArrayProperty<$post>", "02000000${none}ff"),
+        ("MapProperty<IntProperty,$post>", "000000000200000007000000${none}ff"),
+    ] {
+        let payload = unhex(bytes)
+        let kept = s.with_next(kind, NATIVE, payload.view_of())
+        assert kept.starts_with("<Value=raw .Rejected(MalformedData at byte ") && kept.ends_with(";After=99;>")
+        assert s.with_next(kind, 0, payload.view_of()).starts_with("MalformedData")
+    }
+    // The failure comes before the first such value.
+    let early = s.with_next("MapProperty<IntProperty,$post>", NATIVE, unhex("0000000001000000ff").view_of())
+    assert early.starts_with("MalformedData")
+}
+
+priv fn two_texts(a: [u8], b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    put_i32(mut out, 2)
+    out.push_bytes(a)
+    out.push_bytes(b)
+    out
+}
+
+test "formatted texts are read when the property is tried again" {
+    let s = Trial.new(1018)
+    let text = ordered("<{0}>", ["Left"])
+    let odd = ordered("{0}|plural(one=a,other=b)", ["Left"])
+    expect_text(s.value("TextProperty", 0, text.view_of()), "<Value=text'<Left>';>")
+    let named = format_of(true, base_text_of("<{A}>").view_of(), ["A"], ["Left"])
+    expect_text(s.value("TextProperty", 0, named.view_of()), "<Value=text'<Left>';>")
+    expect_text(s.value("ArrayProperty<TextProperty>", 0, two_texts(text.view_of(), text.view_of()).view_of()), "<Value=[text'<Left>';text'<Left>';];>")
+    // One that cannot be rendered, and one with a byte too much, leave the property as it was.
+    expect_text(s.value("TextProperty", 0, odd.view_of()), "<Value=raw .UnsupportedTextHistory;>")
+    expect_text(s.value("ArrayProperty<TextProperty>", 0, two_texts(text.view_of(), odd.view_of()).view_of()), "<Value=raw .UnsupportedTextHistory;>")
+    let long = text.clone()
+    long.push_byte(1)
+    expect_text(s.value("TextProperty", 0, long.view_of()), "<Value=raw .UnsupportedTextHistory;>")
+}
+
+test "an owner's declarations are asked, and a failure they do not explain stays as it was" {
+    let old = Trial.new(0)
+    let inner = std.bytes.Bytes.new()
+    old.old_tag(mut inner, "Inner", "IntProperty", [], 0, b"ab")
+    old.end(mut inner)
+    let whole = old.one_old("StructProperty", ["Pose"], 0, inner.view_of())
+    // The failure names the inner property, not the struct that holds it.
+    let got = old.read(whole.view_of())
+    assert got.starts_with("<Value=<Inner=raw .LegacyRejected(MalformedData at byte ")
+    assert got.ends_with("while reading Property.Inner.Int32: requested 4 bytes with only 2 remaining);>;>")
+}

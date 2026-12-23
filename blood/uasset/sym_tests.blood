@@ -1,0 +1,85 @@
+namespace uasset
+
+/// What `Sym.of` promises, the slow way.
+priv fn sym_by_scan(bytes: [u8]) -> Sym {
+    for i in 1..SYM_COUNT {
+        let s: Sym = std.arena.Ordinal.of(i)
+        let text: [u8] = Sym.text(s)
+        if text.eq(bytes) { return s }
+    }
+    .Other
+}
+
+test "a symbol's text finds the symbol again" {
+    for i in 1..SYM_COUNT {
+        let s: Sym = std.arena.Ordinal.of(i)
+        assert Sym.of(Sym.text(s)) == s
+    }
+}
+
+test "symbols are told apart by name" {
+    assert Sym.of("None") == .None_
+    assert Sym.of("StructProperty") == .StructProperty
+    assert Sym.of("/Script/Engine") == .ScriptEngine
+    assert Sym.of("MulticastInlineDelegateProperty") == .MulticastInlineDelegateProperty
+    assert Sym.of("MulticastSparseDelegateProperty") == .MulticastSparseDelegateProperty
+    assert Sym.text(.None_) == "None"
+    assert Sym.text(.ScriptEngine) == "/Script/Engine"
+}
+
+test "other names are Other, which has no text" {
+    assert Sym.text(.Other).is_empty()
+    assert Sym.of("") == .Other
+    assert Sym.of("N") == .Other
+    assert Sym.of("No") == .Other
+    assert Sym.of("none") == .Other
+    assert Sym.of("NONE") == .Other
+    assert Sym.of("None_1") == .Other
+    assert Sym.of("/script/engine") == .Other
+    assert Sym.of("SomeActorName") == .Other
+}
+
+test "a name one byte away from a symbol is looked up as itself" {
+    for i in 1..SYM_COUNT {
+        let s: Sym = std.arena.Ordinal.of(i)
+        let text: [u8] = Sym.text(s)
+        let bytes: Vec<u8> = text.to_vec()
+        assert Sym.of(bytes[1..]) == sym_by_scan(bytes[1..])
+        assert Sym.of(bytes[..bytes.len() - 1]) == sym_by_scan(bytes[..bytes.len() - 1])
+        for at in 0..bytes.len() {
+            let was: u8 = bytes[at]
+            for change in [1u8, 32u8, 128u8] {
+                bytes[at] = was ^ change
+                assert Sym.of(bytes) == sym_by_scan(bytes)
+            }
+            bytes[at] = was
+        }
+        bytes.push(48)
+        assert Sym.of(bytes) == sym_by_scan(bytes)
+    }
+}
+
+test "every length and byte value is safe" {
+    let bytes: Vec<u8> = []
+    for _ in 0..40 {
+        for b in [0u8, 47u8, 65u8, 255u8] {
+            for at in 0..bytes.len() { bytes[at] = b }
+            assert Sym.of(bytes) == .Other
+        }
+        bytes.push(0)
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn count_symbols(names: [[u8]]) -> u64 {
+    let found: u64 = 0
+    for name in names {
+        if Sym.text(Sym.of(name)).len > 0 { found += 1 }
+    }
+    found
+}
+
+test "looking a name up does not allocate" {
+    let names: [[u8]; 4] = ["None", "SkeletalMeshLODSettings", "MyVariable", "ArrayProperty"]
+    assert count_symbols(names) == 2
+}

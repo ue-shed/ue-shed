@@ -1,0 +1,787 @@
+/// What went wrong, as a small `Copy` value. `report.blood` holds every word a person reads.
+///
+/// To add a failure, add a variant to [[Fault]] under your area and the compiler points at the
+/// matches in this file and in `report.blood` that need a row. To name a place, add a [[Field]]
+/// (or a [[Table]]) and its text.
+namespace uasset
+
+/// The largest input, and the largest text pool, that a 31-bit offset can address.
+pub const MAX_BYTES: u64 = 2_147_483_647
+pub const MAX_ELEMENTS: u64 = 1_000_000
+pub const MAX_TEXT_UNITS: u32 = 16_777_216
+pub const MAX_ALLOCATION: u64 = 268_435_456
+pub const MAX_TYPE_DEPTH: u32 = 64
+
+@derive(Copy, Eq, Show)
+pub enum Fault {
+    // Reading bytes. These are the only faults with an `ArchiveKind`.
+    OutOfBounds { need: u64, left: u32 }
+    /// The child starts at the failure's offset.
+    ChildOutOfBounds { end: u64, from: u32, to: u32 }
+    TooFewBytes { need: u64, left: u32 }
+    InvalidSeek { target: u64, from: u32, to: u32 }
+    NegativeCount { count: i32 }
+    CountLimit { count: u64 }
+    TextLength { units: u32 }
+    WideTextLength
+    InvalidBool { value: u32 }
+    AllocationLimit { bytes: u64 }
+    AnsiTerminator
+    WideTerminator
+    AnsiPayload
+    WidePayload
+    InvalidUtf16
+    NegativeNameIndex { index: i32 }
+    NegativeNameNumber { number: i32 }
+    SpanOverflow { len: u64 }
+    ReadOverflow { len: u64 }
+    SkipOverflow { len: u64 }
+    AllocationOverflow { count: u64, size: u64 }
+    SizeOverflow { count: u64, size: u64 }
+    SizeTooWide
+    TextLengthTooWide
+
+    // Tagged properties.
+    UnknownName { index: u32 }
+    TagVersion
+    NegativePayload { size: i32 }
+    NegativeLegacyPayload
+    ReservedClassExtension
+    ReservedTagExtension
+    EarlyTagExtension
+    TypeDepth
+    NegativeTypeCount { count: i32 }
+    InvalidSavedBool { value: u32 }
+
+    // Why a value stayed raw, when that is not another failure.
+    SkippedSerialization
+    UnresolvedType
+    TrailingBytes { left: u32, type_name: NameRef }
+
+    // Limits of this parser that Rust does not have.
+    InputTooLarge { len: u64 }
+    TextPoolFull
+    DocumentFull
+
+    // Package headers.
+    SwappedTag
+    BadTag { tag: u32 }
+    OldPackageFormat
+    FutureLegacyVersion { version: i32 }
+    AncientLegacyVersion { version: i32 }
+    UnversionedPackage
+    AncientUe4Version { version: i32 }
+    VersionOutOfRange { ue4: i32, ue5: i32 }
+    CookedPackage
+    UnversionedProperties
+    DuplicateCustomVersion
+    NegativeOffset { offset: i32 }
+    NegativeOptionalOffset { offset: i64 }
+    NegativeOptionalCount { count: i32 }
+    NegativeValue { value: i64 }
+    CompressedPackage
+    TextureAllocations
+    HeaderSize { size: u32, file: u64 }
+    TableStart { start: u32, file: u64 }
+    SummaryPastHeader
+    SerialPastEnd { end: u64, file: u64 }
+    UnknownImport { index: u32 }
+    UnknownExport { index: u32 }
+    ImportCycle { index: u32 }
+    ExportCycle { index: u32 }
+    OuterDepth
+    UnknownSoftReference
+    RegistryNotRead
+    NegativeDependencyOffset { offset: i64 }
+    UnknownBuildDependency
+    DependencyFlagCounts { imports: u32, soft: u32, has_imports: u32, has_soft: u32 }
+    MetadataOutside
+    NegativeMetadataCount
+    UnknownMetadataObject
+    UnknownMetadataName
+    DuplicateMetadataKey
+    DuplicateMetadataObject
+    UnknownRootMetadataName
+    DuplicateRootMetadataKey
+    LocalizationDepth
+    LocalizationType { value: i32 }
+
+    // Niagara variables, instanced structs and property bags.
+    NiagaraDepth
+    UnknownNiagaraName
+    InstanceDepth
+    InstanceVersion
+    InstanceCustomVersion
+    NegativeInstanceSize
+    UnknownInstanceType
+    TrailingInstanceBytes
+    BagDepth
+    BagVersion
+    BagName
+    BagContainerDepth
+    BagContainer
+    BagMetadataName
+    BagReference
+    BagValueType
+    NegativeBagSize
+    TrailingBagBytes
+
+    // Structs without tags.
+    /// A struct whose payload must have one exact size.
+    StructSize { name: Sym, size: u32 }
+    RangeBoundType { value: u8 }
+    BoxValidity
+    UnverifiedLayout
+    UnverifiedChannel
+    /// The last `inner` steps of the trail belong to the message and not to the failure's place.
+    ElementSize { size: u32, expected: u32, inner: u32 }
+    ChannelCounts
+    ChannelOrder
+    ChannelTicks
+    UnknownGameplayTag
+
+    // Texts, graphs and scripts.
+    SavedBool { value: u32 }
+    UnknownTextHistory { history: i8 }
+    UnknownTextTable
+    SavedTextHistory { history: i8 }
+    SavedTextTable
+    TextDepth
+    TextArgument { kind: i8 }
+    GraphVersion { ue4: i32, ue5: i32 }
+    GraphCustomVersions
+    FilteredGraph
+    PinIdentity
+    PinEnum { value: u8 }
+    PinTypeVersions
+    PinTypeContainer
+    PinTypeReference { field: Field }
+    FunctionFooter { value: i32 }
+    FunctionTail { left: u32 }
+    NegativeFieldCount { count: i32 }
+    NegativeFieldMetadata { count: i32 }
+    FieldDepth
+    UnknownFieldType { type_name: NameRef }
+    NegativeScriptSize { size: i32 }
+    ScriptEnd
+    ScriptDepth
+    ScriptFieldPath { count: i32 }
+    ScriptOperand { token: u8 }
+    ScriptText { kind: u8 }
+    ScriptUtf16
+    ScriptToken { token: u8 }
+    /// A limit of this parser that Rust does not have.
+    TextExpansion
+
+    // Values and containers.
+    /// The type names no element type, or no key or value type.
+    MissingElementType { slot: Slot }
+    UnsupportedElement { slot: Slot, type_name: NameRef }
+    ArrayTagType
+    TrailingElements
+    NegativeRemovedElements { count: i32 }
+    RemovedKeyCount { count: i32 }
+    ValueDepth
+    UnknownLayout { name: NameRef }
+    HandleTable
+    HandleRow
+    SoftPathSize { left: u32 }
+    NegativeSoftPath { index: i32 }
+    UnknownSoftPath { index: u32, len: u32 }
+    UnknownSoftPathAsset
+    UnknownSoftPathName
+
+    // The GUID after an object's properties. `at` is where its marker is.
+    ObjectGuidMarker { at: u32, marker: i32 }
+    LastObjectGuidMarker { at: u32, marker: i32 }
+    FooterNotZero { at: u32, value: i32 }
+    TrailingExportBytes { left: u32 }
+
+    // Whole exports.
+    NegativeAmount { of: Counted, count: i32 }
+    UnknownCurveMode { value: u8 }
+    CurveKeysType
+    TrailingCurveKeys { left: u32, is_rich: bool }
+    TrailingAssetBytes { left: u32 }
+    TrailingAnimBytes { left: u32 }
+    UnknownNoteName { name: NameRef }
+    UnknownEnumForm { value: u8 }
+    UnknownEnumType { value: u8 }
+    StructScript { size: i32 }
+    SkeletonVersion
+    PoseCounts
+    PoseNames
+    AnimVersion { ue4: i32, ue5: i32 }
+    FilteredAnim
+    OldAnimTracks { count: u32 }
+    SavedCompression { value: u32 }
+    CompressedAnim
+    ObjectGuidValue { marker: i32 }
+    CookedActor
+    CookedBounds
+    ModifiedParent
+    ModifiedName
+    BoundsFlag
+}
+
+/// What an asset has a negative number of.
+@derive(Copy, Eq, Show)
+pub enum Counted { TableRows, CurveRows, SimpleKeys, RichKeys, Bones, AnimTracks }
+
+@derive(Copy, Eq, Show)
+pub enum ArchiveKind {
+    OutOfBounds
+    InvalidSeek
+    InvalidCount
+    InvalidBoolean
+    AllocationLimit
+    MissingNullTerminator
+    InvalidString
+    InvalidNameReference
+    IntegerOverflow
+}
+
+/// The kind a property, package or asset error reports.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    MalformedData
+    ResourceLimit
+    UnsupportedFormat
+    UnsupportedVersion
+    UnsupportedCapability
+}
+
+/// The kind of the byte-level error underneath, or `.None` when there is none.
+pub fn Fault.archive_kind(f: Fault) -> Option<ArchiveKind> {
+    match f {
+        .OutOfBounds { .. } | .ChildOutOfBounds { .. } | .TooFewBytes { .. } => .Some(.OutOfBounds),
+        .InvalidSeek { .. } => .Some(.InvalidSeek),
+        .NegativeCount { .. } | .CountLimit { .. } | .TextLength { .. } | .WideTextLength => .Some(.InvalidCount),
+        .InvalidBool { .. } => .Some(.InvalidBoolean),
+        .AllocationLimit { .. } => .Some(.AllocationLimit),
+        .AnsiTerminator | .WideTerminator | .AnsiPayload | .WidePayload => .Some(.MissingNullTerminator),
+        .InvalidUtf16 => .Some(.InvalidString),
+        .NegativeNameIndex { .. } | .NegativeNameNumber { .. } => .Some(.InvalidNameReference),
+        .SpanOverflow { .. } | .ReadOverflow { .. } | .SkipOverflow { .. } | .AllocationOverflow { .. }
+        | .SizeOverflow { .. } | .SizeTooWide | .TextLengthTooWide => .Some(.IntegerOverflow),
+        _ => .None,
+    }
+}
+
+/// Whether the detail is the whole message, without a kind and a place in front of it. Asset decoders
+/// say so when they judge a finished value rather than the bytes at one place.
+pub fn Fault.is_sentence(f: Fault) -> bool {
+    match f {
+        // Texts, graphs and scripts.
+        .SavedBool { .. } | .SavedTextHistory { .. } | .SavedTextTable | .TextDepth | .TextArgument { .. }
+        | .GraphVersion { .. } | .GraphCustomVersions | .FilteredGraph | .PinIdentity | .PinEnum { .. }
+        | .FunctionFooter { .. } | .FunctionTail { .. } | .NegativeFieldCount { .. }
+        | .NegativeFieldMetadata { .. } | .FieldDepth | .UnknownFieldType { .. } | .NegativeScriptSize { .. }
+        | .ScriptEnd | .ScriptDepth | .ScriptFieldPath { .. } | .ScriptOperand { .. } | .ScriptText { .. }
+        | .ScriptUtf16 | .ScriptToken { .. } | .TextExpansion => true,
+        .ObjectGuidMarker { .. } | .LastObjectGuidMarker { .. } | .FooterNotZero { .. } | .TrailingExportBytes { .. } => true,
+        // Whole exports.
+        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType
+        | .TrailingCurveKeys { .. } | .TrailingAssetBytes { .. } | .TrailingAnimBytes { .. }
+        | .UnknownNoteName { .. } | .UnknownEnumForm { .. } | .UnknownEnumType { .. }
+        | .PoseCounts | .PoseNames | .SavedCompression { .. } | .ObjectGuidValue { .. }
+        | .ModifiedParent | .ModifiedName | .BoundsFlag | .StructScript { .. } | .FilteredAnim
+        | .OldAnimTracks { .. } | .CompressedAnim | .SkeletonVersion | .AnimVersion { .. }
+        | .CookedActor | .CookedBounds => true,
+        _ => false,
+    }
+}
+
+pub fn Fault.kind(f: Fault) -> Kind {
+    match f {
+        .AllocationLimit { .. } | .InputTooLarge { .. } | .TextPoolFull | .DocumentFull => .ResourceLimit,
+        .TagVersion => .UnsupportedVersion,
+        .ReservedClassExtension | .ReservedTagExtension => .UnsupportedCapability,
+        .OutOfBounds { .. } | .ChildOutOfBounds { .. } | .TooFewBytes { .. } | .InvalidSeek { .. }
+        | .NegativeCount { .. } | .CountLimit { .. } | .TextLength { .. } | .WideTextLength
+        | .InvalidBool { .. } | .AnsiTerminator | .WideTerminator | .AnsiPayload | .WidePayload
+        | .InvalidUtf16 | .NegativeNameIndex { .. } | .NegativeNameNumber { .. } | .SpanOverflow { .. }
+        | .ReadOverflow { .. } | .SkipOverflow { .. } | .AllocationOverflow { .. } | .SizeOverflow { .. }
+        | .SizeTooWide | .TextLengthTooWide | .UnknownName { .. } | .NegativePayload { .. }
+        | .NegativeLegacyPayload | .EarlyTagExtension | .TypeDepth | .NegativeTypeCount { .. }
+        | .InvalidSavedBool { .. } | .SkippedSerialization | .UnresolvedType | .TrailingBytes { .. } => .MalformedData,
+
+        // Package headers.
+        .SwappedTag | .UnversionedPackage | .CookedPackage | .UnversionedProperties
+        | .CompressedPackage | .TextureAllocations => .UnsupportedCapability,
+        .BadTag { .. } | .OldPackageFormat => .UnsupportedFormat,
+        .FutureLegacyVersion { .. } | .AncientLegacyVersion { .. } | .AncientUe4Version { .. }
+        | .VersionOutOfRange { .. } => .UnsupportedVersion,
+        .DuplicateCustomVersion | .NegativeOffset { .. } | .NegativeOptionalOffset { .. }
+        | .NegativeOptionalCount { .. } | .NegativeValue { .. } | .HeaderSize { .. }
+        | .TableStart { .. } | .SummaryPastHeader | .SerialPastEnd { .. } | .UnknownImport { .. }
+        | .UnknownExport { .. } | .ImportCycle { .. } | .ExportCycle { .. } | .OuterDepth
+        | .UnknownSoftReference | .RegistryNotRead | .NegativeDependencyOffset { .. }
+        | .UnknownBuildDependency | .DependencyFlagCounts { .. } | .MetadataOutside
+        | .NegativeMetadataCount | .UnknownMetadataObject | .UnknownMetadataName
+        | .DuplicateMetadataKey | .DuplicateMetadataObject | .UnknownRootMetadataName
+        | .DuplicateRootMetadataKey | .LocalizationType { .. } => .MalformedData,
+        .LocalizationDepth => .ResourceLimit,
+
+        // Niagara variables, instanced structs and property bags.
+        .NiagaraDepth | .InstanceDepth | .BagDepth | .BagContainerDepth => .ResourceLimit,
+        .UnknownNiagaraName | .NegativeInstanceSize | .UnknownInstanceType | .TrailingInstanceBytes
+        | .BagName | .BagMetadataName | .BagReference | .NegativeBagSize | .TrailingBagBytes => .MalformedData,
+        .InstanceVersion | .InstanceCustomVersion | .BagVersion => .UnsupportedVersion,
+        .BagContainer | .BagValueType => .UnsupportedCapability,
+
+        // Structs without tags.
+        .UnverifiedLayout | .UnverifiedChannel => .UnsupportedVersion,
+        .ElementSize { .. } => .UnsupportedCapability,
+        .StructSize { .. } | .RangeBoundType { .. } | .BoxValidity | .ChannelCounts | .ChannelOrder
+        | .ChannelTicks | .UnknownGameplayTag => .MalformedData,
+
+        // Texts, graphs and scripts.
+        .SavedBool { .. } | .UnknownTextTable | .SavedTextTable | .PinIdentity | .PinEnum { .. }
+        | .PinTypeContainer | .PinTypeReference { .. } | .FunctionFooter { .. } | .FunctionTail { .. }
+        | .NegativeFieldCount { .. } | .NegativeFieldMetadata { .. } | .FieldDepth
+        | .NegativeScriptSize { .. } | .ScriptEnd | .ScriptDepth | .ScriptFieldPath { .. }
+        | .ScriptOperand { .. } | .ScriptText { .. } | .ScriptUtf16 => .MalformedData,
+        .UnknownTextHistory { .. } | .SavedTextHistory { .. } | .TextArgument { .. } | .FilteredGraph
+        | .UnknownFieldType { .. } | .ScriptToken { .. } => .UnsupportedCapability,
+        .TextDepth | .TextExpansion => .ResourceLimit,
+        .GraphVersion { .. } | .GraphCustomVersions | .PinTypeVersions => .UnsupportedVersion,
+        // Values and containers.
+        .MissingElementType { .. } | .UnsupportedElement { .. } | .ArrayTagType | .TrailingElements
+        | .NegativeRemovedElements { .. } | .RemovedKeyCount { .. } | .ValueDepth | .HandleTable | .HandleRow
+        | .SoftPathSize { .. } | .NegativeSoftPath { .. } | .UnknownSoftPath { .. } | .UnknownSoftPathAsset
+        | .UnknownSoftPathName | .ObjectGuidMarker { .. } | .LastObjectGuidMarker { .. } | .FooterNotZero { .. }
+        | .TrailingExportBytes { .. } => .MalformedData,
+        .UnknownLayout { .. } => .UnsupportedCapability,
+
+        // Whole exports.
+        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType
+        | .TrailingCurveKeys { .. } | .TrailingAssetBytes { .. } | .TrailingAnimBytes { .. }
+        | .UnknownNoteName { .. } | .UnknownEnumForm { .. } | .UnknownEnumType { .. }
+        | .PoseCounts | .PoseNames | .SavedCompression { .. } | .ObjectGuidValue { .. }
+        | .ModifiedParent | .ModifiedName | .BoundsFlag => .MalformedData,
+        .StructScript { .. } | .FilteredAnim | .OldAnimTracks { .. } | .CompressedAnim => .UnsupportedCapability,
+        .SkeletonVersion | .AnimVersion { .. } => .UnsupportedVersion,
+        .CookedActor | .CookedBounds => .UnsupportedFormat,
+    }
+}
+
+/// Where a path starts. A cursor carries one, so a read inside a table only names its field.
+@derive(Copy, Eq, Show)
+pub enum Table {
+    /// The path is whatever the trail says.
+    Trail
+    /// The same, for what failed inside an export's properties. See [[Failure.in_property]].
+    Property
+    Summary
+    CustomVersions
+    Names
+    Imports
+    Exports
+
+    // Package headers.
+    SavedByEngineVersion
+    CompatibleWithEngineVersion
+    NameTable
+    SoftObjectPaths
+    GatherableTextTable
+    ExportTable
+    ImportTable
+    CellExportTable
+    CellImportTable
+    SoftPackageReferenceTable
+    ImportTypeHierarchyTable
+    PreloadDependencyTable
+    Generations
+    CompressedChunks
+    AdditionalPackagesToCook
+    ChunkIds
+    SoftPackageReferences
+    AssetRegistryData
+    AssetRegistryDependencyData
+    ExtraPackageDependencies
+    PackageMetadata
+}
+
+/// What was being read. Text that starts with a dot extends the path; other text replaces it.
+@derive(Copy, Eq, Show)
+pub enum Field {
+    /// The path itself, with nothing after it.
+    Whole
+
+    // Whole paths.
+    Span
+    PropertyPayload
+
+    // Property tags.
+    TagName
+    TagType
+    TagSize
+    TagFlags
+    TagArrayIndex
+    TagPropertyGuid
+    TagStructGuid
+    TagTypeParameter
+    TagBoolVal
+    TagHasPropertyGuid
+    TagPayload
+    TagExtensions
+    /// Unnamed in messages.
+    LegacyTagExtensions
+    TagOverrideOperation
+    TagOverridableLogic
+    OverrideOperation
+    OverridableLogic
+    ClassExtensions
+    ClassOverridableOperation
+
+    // Type names.
+    Name
+    InnerCount
+
+    // Values and containers.
+    Value
+    Key
+    Count
+    Elements
+    ElementsCount
+    ElementsToRemove
+    ElementsToRemoveCount
+    KeysToRemove
+    KeysToRemoveCount
+    Entries
+    EntriesCount
+    String
+    Int32
+    Hashes
+    Rows
+
+    // Package headers.
+    Tag
+    LegacyFileVersion
+    LegacyUe3Version
+    FileVersionUe4
+    FileVersionUe5
+    FileVersionLicensee
+    Version
+    SavedHash
+    TotalHeaderSize
+    PackageName
+    PackageFlags
+    LocalizationId
+    MetadataOffset
+    DependsOffset
+    SearchableNamesOffset
+    ThumbnailTableOffset
+    LegacyGuid
+    PersistentGuid
+    OwnerPersistentGuid
+    EngineChangelist
+    CompressionFlags
+    PackageSource
+    NumTextureAllocations
+    AssetRegistryDataOffset
+    BulkDataStartOffset
+    WorldTileInfoDataOffset
+    NamesFromExportDataCount
+    PayloadTocOffset
+    DataResourceOffset
+    Offset
+    FriendlyName
+    ExportCount
+    NameCount
+    Major
+    Minor
+    Patch
+    Changelist
+    Branch
+
+    // Table rows.
+    AssetName
+    SubPath
+    ClassPackage
+    ClassName
+    OuterIndex
+    ObjectName
+    ImportOptional
+    ClassIndex
+    SuperIndex
+    TemplateIndex
+    ObjectFlags
+    SerialSize
+    SerialOffset
+    ForcedExport
+    NotForClient
+    NotForServer
+    PackageGuid
+    InheritedInstance
+    NotAlwaysLoaded
+    IsAsset
+    PublicHash
+    PreloadDependencies
+    ScriptStart
+    ScriptEnd
+
+    // Header sections.
+    DependencyDataOffset
+    ImportUsedInGame
+    SoftPackageUsedInGame
+    ObjectCount
+    RootCount
+    Objects
+    Root
+    Object
+    GatherableText
+    GatherableTextCount
+    NamespaceName
+    SourceString
+    SourceMetadata
+    Sites
+    SitesCount
+    KeyName
+    SiteDescription
+    IsEditorOnly
+    IsOptional
+    DevNotes
+    InfoMetadata
+    KeyMetadata
+    Values
+    ValueCount
+    ValueType
+    ItemCount
+
+    // Niagara variables, instanced structs and property bags.
+    StructType
+    Descriptors
+    BagTypeObject
+    BagId
+    BagValueKind
+    BagPropertyFlags
+    BagKeyType
+    BagKeyTypeObject
+
+    // Structs without tags.
+    ElementSize
+    X
+    Y
+    Z
+    W
+    Pitch
+    Yaw
+    Roll
+    BoxValid
+    FlatBoxValid
+    LowerBound
+    UpperBound
+
+    // Texts, graphs and scripts.
+    Flags
+    HistoryType
+    CultureInvariant
+    CultureInvariantString
+    TextNamespace
+    TextSource
+    TableId
+    FormatText
+    Arguments
+    Int
+    UInt
+    Float
+    Double
+    Text
+    Gender
+    Pins
+    UserDefinedPins
+    Reference
+    IsNull
+    OwningNode
+    PinId
+    PinName
+    PinFriendlyName
+    SourceIndex
+    PinToolTip
+    Encoding
+    Direction
+    PinType
+    DefaultValue
+    AutogeneratedDefaultValue
+    DefaultObject
+    DefaultTextValue
+    LinkedTo
+    SubPins
+    ParentPin
+    ReferencePassThroughConnection
+    DesiredPinDirection
+    PinDefaultValue
+    PinCategory
+    PinSubCategory
+    PinSubCategoryObject
+    ContainerType
+    PinValueType
+    TerminalCategory
+    TerminalSubCategory
+    TerminalSubCategoryObject
+    IsConst
+    IsWeakPointer
+    IsUObjectWrapper
+    IsReference
+    SerializeAsSinglePrecisionFloat
+    PinMemberParent
+    PinMemberName
+    PinMemberGuid
+    SavedIsConst
+    SavedIsWeakPointer
+    SavedIsUObjectWrapper
+    SavedIsReference
+    SavedSinglePrecision
+    TerminalIsConst
+    TerminalIsWeakPointer
+    TerminalIsUObjectWrapper
+    MemberParent
+    MemberName
+    MemberGuid
+    ExportFooter
+    SuperStruct
+    Children
+    ChildProperties
+    FieldType
+    HasMetaData
+    FieldMetadata
+    ArrayDim
+    ElementSizeOfField
+    PropertyFlags
+    RepIndex
+    RepNotifyFunc
+    BlueprintReplicationCondition
+    BoolLayout
+    EnumRef
+    UnderlyingProp
+    StructRef
+    PropertyClass
+    MetaClass
+    InterfaceClass
+    SignatureFunction
+    Inner
+    Element
+    ScriptBytecodeSize
+    ScriptStorageSize
+    Script
+    FunctionFlags
+    RepOffset
+    EventGraphFunction
+    EventGraphCallOffset
+
+    // Values and containers.
+    Int8
+    Int16
+    Int64
+    UInt8
+    UInt16
+    UInt32
+    UInt64
+    Enum
+    ObjectRef
+    Guid
+    InnerTagName
+    SoftPathIndex
+    AssetPathName
+    ImportDataJson
+    ExportFooterMarker
+    ExportFooterGuid
+
+    // Whole exports.
+    RowsCount
+    Mode
+    CurveProperties
+    CurveKeys
+    CurveKeysCount
+    FieldMetadataCount
+    Names
+    NamesCount
+    CppForm
+    UnderlyingType
+    StructFlags
+    DefaultInstance
+    BoneCount
+    Bones
+    ParentIndex
+    BoneExportName
+    SkeletonGuid
+    GlobalStrip
+    ClassStrip
+    RawTrackCount
+    CompressedFlag
+    OwnGuidPresent
+    OwnGuid
+    LodCount
+}
+
+/// The piece of a compound read that failed.
+@derive(Copy, Eq, Show)
+pub enum Part { Whole, A, B, C, D, NameIndex, Number, Length, Data }
+
+/// One failure. The offset and the row are each present or absent on their own, and take no extra
+/// room for it: this value rides in the result of every read.
+@derive(Copy)
+pub struct Failure {
+    pub fault: Fault
+    pub offset: Option<std.NonMaxU64>
+    pub row: Option<std.NonMaxU32>
+    pub table: Table = .Trail
+    pub field: Field
+    pub part: Part = .Whole
+}
+
+/// Whether an export's properties failed, and not the data of its class around them. A native record
+/// that is read by a layout counts as a property where the engine's own reader does the same.
+@inline
+pub fn Failure.in_property(f: Failure) -> bool { f.table == .Property }
+
+/// Passes on what the property decoder answered the decoder of an asset. A failure is marked as its own.
+fn of_property<T>(move read: std.Result<T, Failure>) -> T fails { Failure } {
+    match move read {
+        .Ok(value) => value,
+        .Err(failure) => { fail Failure { table: .Property, ..failure } }
+    }
+}
+
+/// The absolute offset, when the failure has one.
+pub fn Failure.position(f: Failure) -> Option<u64> {
+    if f.offset is .Some(v) { return .Some(v) }
+    .None
+}
+
+/// The row of its table, when the failure has one.
+pub fn Failure.row_index(f: Failure) -> Option<u32> {
+    if f.row is .Some(v) { return .Some(v) }
+    .None
+}
+
+impl std.Eq for Failure {
+    fn eq(a: Self, b: Self) -> bool {
+        a.fault == b.fault && a.position() == b.position() && a.row_index() == b.row_index()
+            && a.table == b.table && a.field == b.field && a.part == b.part
+    }
+}
+
+impl std.Show for Failure {
+    fn show(x: Self, mut s: str) {
+        s.push("${x.fault} at ${x.position()} in ${x.table} ${x.row_index()} ${x.field} ${x.part}")
+    }
+}
+
+/// A failure on the current trail with no offset.
+@cold
+pub fn Failure.unplaced(fault: Fault, field: Field) -> Failure {
+    Failure { fault, offset: .None, row: .None, field }
+}
+
+/// A failure on the current trail at `offset`. An offset of `u64::MAX` counts as absent.
+@cold
+pub fn Failure.at(offset: u64, fault: Fault, field: Field) -> Failure {
+    Failure { fault, offset: std.NonMaxU64.new(offset), row: .None, field }
+}
+
+/// What a container's type is needed for.
+@derive(Copy, Eq, Show)
+pub enum Slot { Array, Set, Key, Value }

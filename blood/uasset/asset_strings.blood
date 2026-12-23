@@ -1,0 +1,87 @@
+/// String tables.
+namespace uasset
+
+fn Decoder.string_table(mut w: Decoder, mut c: cursor.Cur, i: u32) -> StringTable fails { Failure } {
+    let _ = w.properties(mut c, i)?
+    let _ = guid_before_data(mut c)?
+    let namespace_name = w.doc.pool.read(mut c, .TextNamespace)?
+    let entries = w.string_entries(mut c)?
+    let notes = w.string_notes(mut c)?
+    check_end(c)?
+    StringTable { namespace_name, entries, notes }
+}
+
+priv fn Decoder.string_entries(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { Failure } {
+    let has_notes = w.pack.summary.has_text_dev_notes()
+    let count = c.count(.EntriesCount)?
+    charge.room(c, count, if has_notes { 12 } else { 8 }, .Entries)?
+    let from = w.details.strings.len().to_u32()
+    w.doc.trail.push(.Item { field: .Entries, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Entries, index, tail: .Whole })
+        let key = w.doc.pool.read(mut c, .Key)?
+        let source = w.doc.pool.read(mut c, .TextSource)?
+        let dev_notes = if has_notes { w.doc.pool.read(mut c, .DevNotes)? } else { Text.empty() }
+        w.details.strings.push(StringEntry { key, source, dev_notes })
+    }
+    w.doc.trail.pop()
+    Rows { from, to: w.details.strings.len().to_u32() }
+}
+
+/// Reads the metadata: for each key, texts by name. A name that is not in the table fails the export,
+/// but only when all bytes were there.
+priv fn Decoder.string_notes(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { Failure } {
+    let unknown: Option<NameRef> = .None
+    let from = w.details.noted.len()
+    let count = c.count(.FieldMetadataCount)?
+    charge.room(c, count, 8, .FieldMetadata)?
+    w.doc.trail.push(.Item { field: .FieldMetadata, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .FieldMetadata, index, tail: .Whole })
+        let key = w.doc.pool.read(mut c, .Key)?
+        w.doc.trail.replace(.Item { field: .FieldMetadata, index, tail: .Value })
+        let notes = w.notes_of_string(mut c, mut unknown)?
+        w.details.noted.push(NotedString { key, notes })
+    }
+    w.doc.trail.pop()
+    if unknown is .Some(name) { fail c.fault(.UnknownNoteName(name), .Whole) }
+    let input = c.input()
+    let pool: view Pool = w.doc.pool
+    keep_sorted(mut w.details.noted, from, |a: NotedString, b: NotedString| -> std.Ordering { std.bytes.cmp(a.key.bytes(input, pool), b.key.bytes(input, pool)) })
+    Rows { from: from.to_u32(), to: w.details.noted.len().to_u32() }
+}
+
+priv fn Decoder.notes_of_string(mut w: Decoder, mut c: cursor.Cur, mut unknown: Option<NameRef>) -> Rows fails { Failure } {
+    let count = c.count(.Count)?
+    charge.room(c, count, 12, .Whole)?
+    let from = w.details.notes.len()
+    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Whole, index, tail: .Whole })
+        let name = c.name(.Key)?
+        let value = w.doc.pool.read(mut c, .Value)?
+        if w.pack.names.has(name) {
+            w.details.notes.push(StringNote { name, value })
+        } else if unknown is .None { unknown = .Some(name) }
+    }
+    w.doc.trail.pop()
+    let input = c.input()
+    let names: view Names = w.pack.names
+    keep_sorted(mut w.details.notes, from, |a: StringNote, b: StringNote| -> std.Ordering { names.cmp(input, a.name, b.name) })
+    Rows { from: from.to_u32(), to: w.details.notes.len().to_u32() }
+}
+
+/// Sorts the rows since `from`. Of rows that are equal the last stays.
+priv fn keep_sorted<T: std.Copy>(mut rows: Vec<T>, from: u64, cmp: |T, T| -> std.Ordering) {
+    let i = from + 1
+    while i < rows.len() && cmp(rows[i - 1], rows[i]) == .Less { i += 1 }
+    if i >= rows.len() { return }
+    std.slice.sort_by(mut rows[from..], cmp)
+    let kept = from
+    for i in from..rows.len() {
+        if kept > from && cmp(rows[kept - 1], rows[i]) == .Equal { kept -= 1 }
+        rows.swap(kept, i)
+        kept += 1
+    }
+    rows.truncate(kept)
+}

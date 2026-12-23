@@ -1,0 +1,123 @@
+namespace uasset
+
+/// Reads a draft whose imports each have the next one as outer, `count` in all.
+fn chain(count: u32, forward: bool) -> str {
+    let d = Draft.new(522, 1018)
+    d.registry = false
+    d.exports.clear()
+    d.imports.clear()
+    for i in 0..count {
+        let last = if forward { i + 1 == count } else { i == 0 }
+        let raw = if last { 0i32 } else if forward { 0 - (i + 2).to_i32() } else { 0 - i.to_i32() }
+        d.imports.push(DraftImport { outer: raw, name: THING })
+    }
+    draft_outcome(d)
+}
+
+test "outer chains may be 64 deep and no deeper" {
+    let deep = "MalformedData while reading Imports: package index outer chain exceeds depth limit 64"
+    for forward in [true, false] {
+        assert chain(65, forward) == "ok"
+        assert chain(66, forward) == deep
+        assert chain(4000, forward) == deep
+    }
+}
+
+test "a fresh chain that ends at a deep known one is refused" {
+    let d = Draft.new(522, 1018)
+    d.registry = false
+    d.imports.clear()
+    for i in 0i32..61 { d.imports.push(DraftImport { outer: 0 - i, name: THING }) }
+    d.exports = [DraftExport { outer: 2, name: THING }, DraftExport { outer: 3, name: THING }, DraftExport { outer: 4, name: THING }, DraftExport { outer: -61, name: THING }]
+    assert draft_outcome(d) == "ok"
+    d.exports.push(DraftExport { outer: 1, name: THING })
+    assert draft_outcome(d) == "MalformedData while reading Exports: package index outer chain exceeds depth limit 64"
+}
+
+test "cycles and missing rows are refused without anybody asking for a path" {
+    let d = Draft.new(522, 1018)
+    d.imports[0].outer = -2
+    assert draft_outcome(d) == "MalformedData while reading Imports: package index outer chain contains a cycle at import 0"
+    d.imports[0].outer = -9
+    assert draft_outcome(d) == "MalformedData while reading Imports: import index 8 is outside import map"
+    d.imports[0].outer = 9
+    assert draft_outcome(d) == "MalformedData while reading Imports: export index 8 is outside export map"
+    d.imports[0].outer = 0
+    d.exports[0].outer = 2
+    assert draft_outcome(d) == "MalformedData while reading Exports: package index outer chain contains a cycle at export 0"
+    d.exports[0].outer = 0
+    d.exports[1].class = -3
+    assert draft_outcome(d) == "MalformedData while reading Exports.ClassIndex: import index 2 is outside import map"
+    d.exports[1].class = std.i32.MIN
+    assert draft_outcome(d) == "MalformedData while reading Exports.ClassIndex: import index 2147483647 is outside import map"
+}
+
+test "an unset outermost import leaves no trace in a path" {
+    let d = Draft.new(522, 1018)
+    d.imports = [
+        DraftImport { name: NONE },
+        DraftImport { outer: -1, name: THING },
+        DraftImport { name: THING },
+        DraftImport { name: THING, package: OTHER_PATH },
+        DraftImport { name: NONE, number: 1 },
+        DraftImport { outer: -5, name: PART, number: 4 },
+        DraftImport { outer: 1, name: PART },
+        DraftImport { outer: -2, name: PART },
+    ]
+    d.exports[0].class = -8
+    d.exports[1].outer = -1
+    let file = d.build()
+    let input = file.view_of()
+    let p = Package.new()
+    p.read(input)?
+    // The draft saves the name `None` for a package that has none, which older versions leave out.
+    let seen: Vec<str> = []
+    for raw in [-1i32, -2, -3, -4, -5, -6, -7, -8, 1, 2, 0, 9] { seen.push(path_of(p, input, raw)) }
+    assert seen == ["", "Thing", "Thing", "//Game/Other.Thing", "None_0", "None_0.Part_3", "/Game/Example.Thing.Part", "Thing.Part", "/Game/Example.Thing", ".Part", "/Game/Example", "nowhere"]
+
+    d.v.ue4 = 519
+    d.v.ue5 = 0
+    d.v.legacy_file = -7
+    let old = d.build()
+    p.read(old.view_of())?
+    assert path_of(p, old.view_of(), -3) == "/Thing"
+    assert path_of(p, old.view_of(), -5) == "/None_0"
+    assert path_of(p, old.view_of(), -6) == "/None_0.Part_3"
+    assert path_of(p, old.view_of(), -2) == "Thing"
+}
+
+test "a path is appended to what is already there" {
+    let file = Draft.new(522, 1018).build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let out = std.bytes.Bytes.new()
+    out.push_str("/None.")
+    assert p.push_path(file.view_of(), PackageIndex { raw: 1 }, mut out)
+    p.push_import_class(file.view_of(), p.imports.row(file.view_of(), 0), mut out)
+    assert std.text.from_utf8_lossy(out.view_of()) == "/None./Game/Example.Thing//Script/Example.Class"
+}
+
+test "soft object paths that cannot be paths come out empty" {
+    let d = Draft.new(522, 1018)
+    d.names.push("has space")
+    d.soft = [
+        DraftSoft { package: OTHER_PATH, asset: THING, sub: PART },
+        DraftSoft { package: OTHER_PATH, asset: NONE, sub: NONE },
+        DraftSoft { package: OTHER_PATH, asset: NONE, sub: PART },
+        DraftSoft { package: NONE, asset: THING, sub: PART },
+        DraftSoft { package: THING, asset: THING, sub: NONE },
+        DraftSoft { package: OTHER_PATH, asset: 9, sub: NONE },
+        DraftSoft { package: 77, asset: THING, sub: NONE },
+        DraftSoft { package: OTHER_PATH, asset: 77, sub: NONE },
+    ]
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let seen: Vec<str> = []
+    for path in p.soft_paths {
+        let out = std.bytes.Bytes.new()
+        p.push_soft_path(file.view_of(), path, mut out)
+        seen.push(std.text.from_utf8_lossy(out.view_of()))
+    }
+    assert seen == ["/Game/Other.Thing:Part", "/Game/Other", "/Game/Other:Part", "", "", "", "", "/Game/Other"]
+}

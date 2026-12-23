@@ -1,0 +1,600 @@
+namespace uasset
+
+test "every value reads back" {
+    let input = tape_input()
+    let bytes = input.view_of()
+    let d = Doc.new()
+    for kind in 0..KINDS { put_kind(mut d, kind)? }
+    let names = Names.new()
+    let types = Types.new(test_key())
+    let r = d.read(bytes, names, types)
+    let at: u32 = 0
+    let word = Text { start: 0, len: 5 }
+    let seen: u32 = 0
+    for kind in 0..KINDS {
+        let v = r.value(at)
+        let ok = match kind {
+            0 => v == .Bool(true),
+            1 => v == .Int(-5),
+            2 => v == .UInt(std.u64.MAX),
+            3 => v == .Float(0x7FA0_0001),
+            4 => v == .Double(0x7FF4_0000_0000_0001),
+            5 => v == .DateTime(-6_000_000_000),
+            6 => v == .Name(test_name(9, 2)),
+            7 => v == .Enum(test_name(10, 0)),
+            8 => v == .Object(-7),
+            9 => v == .Str(word),
+            10 => {
+                if v is .SoftPath(t) { std.bytes.eq(r.text(t), "/Game/A.A") } else { false }
+            }
+            11 => v == .Guid(Guid { a: 0x1613_100D, b: 0x221F_1C19, c: 0x2E2B_2825, d: 0x3A37_3431 }),
+            12 => v == .Color(Color { b: 1, g: 2, r: 3, a: 4 }),
+            13 => v == .LinearColor(LinearColor { r: 0x221F_1C19, g: 0x2E2B_2825, b: 0x3A37_3431, a: 0x4643_403D }),
+            14 => v == .IntPoint { x: -1, y: 2 },
+            15 => v == .Vector(Triple { x: 0x1613_100D_0A07_0401, y: 0x2E2B_2825_221F_1C19, z: 0x4643_403D_3A37_3431 }),
+            16 => v is .Rotator(_),
+            17 => v == .FrameRange { lower: Bound { kind: .Open, value: -1 }, upper: Bound { kind: .Inclusive, value: 9 } },
+            18 => v == .RowHandle { table: -2, row: test_name(11, 1) },
+            19 => v is .Array(_),
+            20 => v is .Set(_),
+            21 => v is .Map(_),
+            22 => v == .Packed(Packed { elem: .Int16, at: 2, count: 5 }),
+            23 => v is .Fields(_),
+            24 => v == .Instance(Instance { object: -3, at: 5, len: 6, value: .None }),
+            25 => v == .Instance(Instance { object: 4, at: 7, len: 8, value: .Some(at + 2) }),
+            26 | 27 | 28 => v is .FText(_),
+            29 => {
+                if v is .Raw(raw) { raw.reason == .UnsupportedTextHistory && raw.history == -9 } else { false }
+            }
+            30 => v is .Raw(_),
+            31 => {
+                if v is .Raw(raw) { raw.reason == .Rejected && raw.instance == .Some(PackageIndex { raw: -3 }) } else { false }
+            }
+            _ => v is .Stream(_),
+        }
+        assert ok
+        seen += 1
+        at = d.next(at)
+    }
+    assert seen == KINDS && at == d.len()
+}
+
+/// A document with one value of the given kind, read by the tests below.
+priv fn one(kind: u32) -> Doc fails { Failure } {
+    let d = Doc.new()
+    put_kind(mut d, kind)?
+    d
+}
+
+test "containers iterate" {
+    let input = tape_input()
+    let names = Names.new()
+    let types = Types.new(test_key())
+    let a = one(19)?
+    let r = a.read(input.view_of(), names, types)
+    let Value.Array(items) = r.value(0) else { assert false; return }
+    assert items.count == 2
+    let first = items.next(r) ?? 0
+    let second = items.next(r) ?? 0
+    assert r.value(first) == .Int(1) && r.value(second) == .Str(Text { start: 0, len: 5 })
+    assert items.next(r) is .None && items.next(r) is .None
+
+    let m = one(21)?
+    let q = m.read(input.view_of(), names, types)
+    let Value.Map(entries) = q.value(0) else { assert false; return }
+    assert entries.count == 2
+    let sum: i64 = 0
+    let raws: u32 = 0
+    while entries.next(q) is .Some(e) {
+        if q.value(e.key) is .Int(k) { sum += k }
+        if q.value(e.value) is .Raw(raw) { if raw.reason == .NotRequested { raws += 1 } }
+    }
+    assert sum == 3 && raws == 1
+
+    let f = one(23)?
+    let s = f.read(input.view_of(), names, types)
+    let Value.Fields(fields) = s.value(0) else { assert false; return }
+    let rate = fields.next(s)
+    let keys = fields.next(s)
+    assert fields.next(s) is .None
+    if rate is .Some(x) { assert std.bytes.eq(s.text(x.name), "Rate") && s.value(x.value) == .Float(0) }
+    if keys is .Some(x) { assert std.bytes.eq(s.text(x.name), "Keys") && s.value(x.value) is .Array(_) }
+    assert rate is .Some(_) && keys is .Some(_)
+}
+
+test "a stream gives back its records" {
+    let input = unhex(NAME_TABLE)
+    let names = Names.new()
+    let _ = read_test_names(input.view_of(), mut names)?
+    let types = Types.new(test_key())
+    let d = one(32)?
+    let r = d.read(input.view_of(), names, types)
+    let Value.Stream(stream) = r.value(0) else { assert false; return }
+    assert stream.terminator == 40 && stream.class == .Some(ClassExtensions { flags: 2, operation: .Some(255) })
+    let walk = stream
+    let count: u32 = 0
+    while walk.next(r) is .Some(record) {
+        if count == 0 {
+            assert record.tag == Tag { name: test_name(9, 0), type_id: TypeId { index: 3 }, at: 10, len: 4, extra: 0, flags: 0 }
+            assert r.value(record.value) == .Int(4) && r.extra(record) == Extra {}
+        } else {
+            assert record.tag.name == test_name(10, 5) && record.tag.len == 9 && record.tag.flags == 0xFF
+            let extra = r.extra(record)
+            assert extra.array_index == -1 && extra.struct_guid == .Some(Guid { a: 1, b: 2, c: 3, d: 4 })
+            assert extra.property_guid is .None
+        }
+        count += 1
+    }
+    assert count == 2
+    assert stream.find_named(r, "Alpha") is .Some(_) && stream.find_named(r, "Beta_4") is .Some(_)
+    assert stream.find_named(r, "Beta") is .None && stream.find(r, .StructProperty) is .None
+}
+
+test "a text gives back its parts and arguments" {
+    let input = tape_input()
+    let names = Names.new()
+    let types = Types.new(test_key())
+    let d = one(27)?
+    let r = d.read(input.view_of(), names, types)
+    let Value.FText(text) = r.value(0) else { assert false; return }
+    assert text.history == .NamedFormat && text.source == Text { start: 2, len: 3 }
+    let format = text.part(r, 0) ?? 0
+    assert r.value(format) is .FText(_) && text.part(r, 1) is .None
+    let args = text.args(r)
+    let gender = args.next(r)
+    if gender is .Some(a) { assert a.kind == .Gender && a.name is .Some(_) && r.value(a.value) == .UInt(1) }
+    let nested = args.next(r)
+    if nested is .Some(a) {
+        assert a.kind == .Text
+        let Value.FText(inner) = r.value(a.value) else { assert false; return }
+        assert inner.history == .StringTableEntry && inner.part(r, 1) is .Some(_) && inner.part(r, 2) is .None
+        let none = inner.args(r)
+        assert none.next(r) is .None
+    }
+    assert gender is .Some(_) && nested is .Some(_) && args.next(r) is .None
+
+    let e = one(28)?
+    let q = e.read(input.view_of(), names, types)
+    let Value.FText(ordered) = q.value(0) else { assert false; return }
+    let only = ordered.args(q)
+    if only.next(q) is .Some(a) { assert a.name is .None && q.value(a.value) == .Int(8) } else { assert false }
+
+    let b = one(26)?
+    let s = b.read(input.view_of(), names, types)
+    let Value.FText(base) = s.value(0) else { assert false; return }
+    assert s.value(base.part(s, 1) ?? 0) == .Str(Text { start: 1, len: 2 })
+    assert base.part(s, 2) is .Some(_) && base.part(s, 3) is .None
+}
+
+test "packed numbers of every element type" {
+    let input = unhex("ff80000000000000010203040506070809")
+    let names = Names.new()
+    let types = Types.new(test_key())
+    let d = Doc.new()
+    let r = d.read(input.view_of(), names, types)
+    let cases: [(Elem, Value); 12] = [
+        (.Int8, .Int(-1)), (.UInt8, .UInt(255)), (.Int16, .Int(-32513)), (.UInt16, .UInt(0x80FF)),
+        (.Int32, .Int(0x80FF)), (.UInt32, .UInt(0x80FF)), (.Int64, .Int(0x80FF)), (.UInt64, .UInt(0x80FF)),
+        (.Float, .Float(0x80FF)), (.Double, .Double(0x80FF)), (.Object, .Object(0x80FF)),
+        (.Guid, .Guid(Guid { a: 0x80FF, b: 0, c: 0x0403_0201, d: 0x0807_0605 })),
+    ]
+    for (elem, want) in cases {
+        let run = Packed { elem, at: 0, count: 1 }
+        assert run.get(r, 0) == .Some(want) && run.get(r, 1) is .None
+        assert run.bytes(r).len == elem.width().to_u64()
+    }
+    let ints = Packed { elem: .Int16, at: 0, count: 2 }
+    assert ints.int(r, 0) == .Some(-32513) && ints.int(r, 1) == .Some(0) && ints.int(r, 2) is .None
+    assert ints.uint(r, 0) is .None && ints.float(r, 0) is .None
+    assert (Packed { elem: .Float, at: 8, count: 1 }).float(r, 0) == .Some(0x0403_0201)
+}
+
+test "a narrow vector widens and makes a signalling NaN quiet" {
+    let input = unhex("0000803f0100a07f000000800000")
+    let d = Doc.new()
+    d.vector(0, false)
+    let names = Names.new()
+    let types = Types.new(test_key())
+    let r = d.read(input.view_of(), names, types)
+    let Value.Vector(v) = r.value(0) else { assert false; return }
+    assert v.x == 0x3FF0_0000_0000_0000 && v.z == 0x8000_0000_0000_0000
+    // 0x7FA00001 with the quiet bit set, and its payload shifted into place.
+    assert v.y == 0x7FFC_0000_2000_0000
+}
+
+// The worked example of docs/foundation.md, line for line.
+
+struct Item { names: Names, types: Types, frames: Frames, doc: Doc }
+
+/// Appends one struct stream to the document and returns its node.
+fn decode_item(mut w: Item, input: [u8], mut c: cursor.Cur, v: Versions) -> u32 fails { Failure } {
+    let framed = w.frames.read(mut c, v, w.names, mut w.types, mut w.doc.trail)?
+    let stream = w.doc.open_stream(framed)
+    let whole = cursor.Cur.over(input)?
+    for i in framed.first..framed.last {
+        let tag = w.frames.tag(i)
+        let record = w.doc.open_record(tag, w.frames.extra(tag))
+        w.doc.trail.push(.Record(tag.name))
+        let body = whole.child(tag.at.to_u64(), tag.len.to_u64(), .PropertyPayload)?
+        let before = w.doc.mark()
+        if !decode_field(mut w.doc, mut body, w.types, tag.type_id)? {
+            w.doc.rewind(before)
+            w.doc.raw(.UnsupportedType)
+        } else if body.left() != 0 {
+            let rest: Fault = .TrailingBytes { left: body.left(), type_name: w.types.name(tag.type_id) }
+            w.doc.raw_failure(before, .Rejected, Failure.unplaced(rest, .Whole), .Detail)
+        }
+        w.doc.trail.pop()
+        w.doc.close(record)
+    }
+    w.doc.close(stream)
+    w.frames.close(framed)
+    stream
+}
+
+/// Appends one value and moves past it, or returns false when the type is not supported. It never
+/// appends a value without moving, because a small file could then ask for any number of them.
+fn decode_field(mut doc: Doc, mut c: cursor.Cur, types: Types, id: TypeId) -> bool fails { Failure } {
+    match types.sym(id) {
+        .IntProperty => doc.int(c.i32(.Int32)?.to_i64()),
+        .StrProperty => {
+            let text = doc.pool.read(mut c, .String)?
+            doc.string(text)
+        }
+        .ArrayProperty => {
+            let elem = types.param(id, 0) ?? NO_TYPE
+            let width = types.width(elem)
+            let count = c.count(.Count)?
+            charge.room(c, count, if width == 0 { 1 } else { width.to_u64() }, .Count)?
+            if types.sym(elem) == .IntProperty {
+                let at = c.run(count.to_u64() * 4, .Whole)?
+                doc.packed(.Int32, at, count)
+                return true
+            }
+            let array = doc.open_array(count)
+            doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+            for i in 0..count {
+                doc.trail.replace(.Item { field: .Whole, index: i, tail: .Whole })
+                if !decode_field(mut doc, mut c, types, elem)? { return false }
+            }
+            doc.trail.pop()
+            doc.close(array)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+/// `Alpha` = 7, `Beta` = [1, 2], `Gamma` = "Hi", `Item` = ["Hi"], after the name table.
+priv fn item_input() -> std.bytes.Bytes {
+    let out = unhex(NAME_TABLE)
+    put_tag(mut out, 9, 4, [1])
+    out.push_u32_le(7)
+    put_tag(mut out, 10, 12, [2, 1])
+    out.push_bytes(unhex("020000000100000002000000").view_of())
+    put_tag(mut out, 11, 7, [8])
+    out.push_bytes(unhex("03000000486900").view_of())
+    put_tag(mut out, 12, 11, [2, 8])
+    out.push_bytes(unhex("0100000003000000486900").view_of())
+    out.push_u64_le(0)
+    out
+}
+
+test "the worked example" {
+    let bytes = item_input()
+    let input = bytes.view_of()
+    let w = Item { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), doc: Doc.new() }
+    let from = read_test_names(input, mut w.names)?
+    let c = cursor.Cur.over(input)?
+    c.seek(from.to_u64(), .Whole)?
+    let root = decode_item(mut w, input, mut c, test_versions(1018))?
+
+    let r = w.doc.read(input, w.names, w.types)
+    if r.value(root) is .Stream(stream) {
+        if stream.find_named(r, "Alpha") is .Some(alpha) { assert r.value(alpha.value) == .Int(7) }
+        if stream.find_named(r, "Beta") is .Some(beta) && r.value(beta.value) is .Packed(run) {
+            assert run.count == 2 && run.int(r, 1) == .Some(2)
+        }
+        if stream.find_named(r, "Gamma") is .Some(gamma) && r.value(gamma.value) is .Str(text) {
+            assert std.bytes.eq(r.text(text), "Hi")
+        }
+    }
+    assert c.left() == 0
+    // The branches above only run when the tree is as expected, so check its shape as well.
+    let kinds: [NodeKind; 14] = [
+        .Stream, .Record, .Rest, .Int, .Record, .Rest, .Packed, .Record, .Rest, .Str, .Record, .Rest, .Array, .Str,
+    ]
+    assert w.doc.len() == 14
+    for i in 0u64..14 { assert w.doc.nodes()[i].kind == kinds[i] }
+}
+
+test "the worked example fails with a place and leaves no trace" {
+    let bytes = item_input()
+    // The last payload byte is the null of `Item[0]`, right before the terminator.
+    let at = bytes.len() - 9
+    let damaged = std.bytes.Bytes.new()
+    damaged.push_bytes(bytes.view_range(0, at))
+    damaged.push_byte('!')
+    damaged.push_bytes(bytes.view_range(at + 1, bytes.len()))
+    let input = damaged.view_of()
+    let w = Item { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), doc: Doc.new() }
+    let from = read_test_names(input, mut w.names)?
+    let c = cursor.Cur.over(input)?
+    c.seek(from.to_u64(), .Whole)?
+
+    let mark = w.doc.mark()
+    let tags = w.frames.len()
+    let result = try decode_item(mut w, input, mut c, test_versions(1018))
+    assert result is .Err(_)
+    if result is .Err(failure) {
+        let scene = Scene { input, names: w.names, pool: w.doc.pool, object: "/Game/Example.Example" }
+        // The trail still says where it stopped, so render before rewinding.
+        assert scene.error(failure, w.doc.trail.active())
+            == "MalformedData at byte $at while reading Property.Item[0].String: ANSI FString does not end in a null byte"
+    }
+    w.doc.rewind(mark)
+    w.frames.rewind(tags)
+    assert w.frames.len() == 0 && w.doc.len() == 0 && w.doc.trail.len() == 0
+}
+
+test "the worked example never traps on damaged input" {
+    let bytes = item_input()
+    let w = Item { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), doc: Doc.new() }
+    let from = read_test_names(bytes.view_of(), mut w.names)?.to_u64()
+    let failed: u32 = 0
+    for i in 0..mutant_count(bytes.len(), from) {
+        let m = mutant(bytes.view_of(), from, i)
+        w.doc.clear()
+        w.frames.clear()
+        let c = cursor.Cur.over(m.view_of())?
+        c.seek(from, .Whole)?
+        if (try decode_item(mut w, m.view_of(), mut c, test_versions(1018))) is .Err(_) { failed += 1 }
+    }
+    assert failed > bytes.len() - from
+}
+
+/// Decodes one tagged property of the given type and says what became of it.
+priv fn decode_one(spelled: [u32], payload: [u8]) -> (str, u32) fails { Failure } {
+    let out = unhex(NAME_TABLE)
+    put_tag(mut out, 12, payload.len.to_u32(), spelled)
+    out.push_bytes(payload)
+    out.push_u64_le(0)
+    let input = out.view_of()
+    let w = Item { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), doc: Doc.new() }
+    let from = read_test_names(input, mut w.names)?
+    let c = cursor.Cur.over(input)?
+    c.seek(from.to_u64(), .Whole)?
+    let got = try decode_item(mut w, input, mut c, test_versions(1018))
+    let scene = Scene { input, names: w.names, pool: w.doc.pool, object: "" }
+    if got is .Err(f) { return (scene.error(f, w.doc.trail.active()), w.doc.len()) }
+    let r = w.doc.read(input, w.names, w.types)
+    // The stream, the two halves of the record, and then the value.
+    if r.value(3) is .Raw(raw) { return (scene.raw_detail(raw, w.doc, Package.new()), w.doc.len()) }
+    ("decoded", w.doc.len())
+}
+
+test "the example's paths and leftovers are Rust's" {
+    // One tag with a two-level type starts its payload 37 bytes in, one with a plain type 25.
+    let from = unhex(NAME_TABLE).len()
+    let (unended, _) = decode_one([2, 8], unhex("0100000003000000486921").view_of())?
+    assert unended == "MalformedData at byte ${from + 47} while reading Property.Item[0].String: ANSI FString does not end in a null byte"
+    let (short, _) = decode_one([2, 8], unhex("0200000000").view_of())?
+    assert short == "MalformedData at byte ${from + 41} while reading Property.Item.Count: minimum serialized size 2 exceeds remaining bytes 1"
+    let (cut, _) = decode_one([2, 8], unhex("000000").view_of())?
+    assert cut == "MalformedData at byte ${from + 37} while reading Property.Item.Count: requested 4 bytes with only 3 remaining"
+    let (rest, nodes) = decode_one([8], unhex("030000004869000102").view_of())?
+    assert rest == "2 trailing bytes left in decoded StrProperty payload" && nodes == 4
+}
+
+test "nested arrays of an unsupported type do not multiply" {
+    let payload = std.bytes.Bytes.new()
+    payload.push_u32_le(100)
+    for _ in 0..100 { payload.push_u32_le(1000) }
+    for _ in 0..1000 { payload.push_u32_le(0) }
+    let (said, nodes) = decode_one([2, 2, 5], payload.view_of())?
+    assert said == "unsupported type" && nodes == 4
+}
+
+// A stream like a data table: rows of scalars, a nested struct and a packed array.
+
+priv const ROW_NAMES: [str; 14] = [
+    "None", "IntProperty", "FloatProperty", "NameProperty", "StrProperty", "StructProperty", "ArrayProperty",
+    "Row", "Count", "Rate", "Label", "Path", "Inner", "Curve",
+]
+
+priv fn put_tag(mut out: std.bytes.Bytes, name: u32, size: u32, spelled: [u32]) {
+    out.push_u32_le(name)
+    out.push_u32_le(0)
+    for i in 0..spelled.len { put_type(mut out, spelled[i], 0, if i + 1 < spelled.len { 1 } else { 0 }) }
+    out.push_u32_le(size)
+    out.push_byte(0)
+}
+
+priv fn put_scalars(mut out: std.bytes.Bytes, seed: u32) {
+    put_tag(mut out, 8, 4, [1])
+    out.push_u32_le(seed)
+    put_tag(mut out, 9, 4, [2])
+    out.push_u32_le(0x3F80_0000 + seed)
+    put_tag(mut out, 10, 8, [3])
+    out.push_u32_le(seed % 14)
+    out.push_u32_le(0)
+    put_tag(mut out, 11, 37, [4])
+    out.push_u32_le(33)
+    out.push_str("/Example/Some/Folder/Asset.Asset")
+    out.push_byte(0)
+}
+
+/// The names, then one array of `rows` structs.
+priv fn rows_input(rows: u32) -> std.bytes.Bytes {
+    let elems = std.bytes.Bytes.new()
+    for row in 0..rows {
+        put_scalars(mut elems, row)
+        let nested = std.bytes.Bytes.new()
+        put_scalars(mut nested, row + 7)
+        nested.push_u64_le(0)
+        put_tag(mut elems, 12, nested.len().to_u32(), [5, 7])
+        elems.push_bytes(nested.view_of())
+        put_tag(mut elems, 13, 68, [6, 2])
+        elems.push_u32_le(16)
+        for k in 0u32..16 { elems.push_u32_le(0x3F80_0000 + k) }
+        elems.push_u64_le(0)
+    }
+    let out = std.bytes.Bytes.new()
+    for name in ROW_NAMES {
+        out.push_u32_le(name.len.to_u32() + 1)
+        out.push_str(name)
+        out.push_byte(0)
+    }
+    put_tag(mut out, 7, elems.len().to_u32() + 4, [6, 5, 7])
+    out.push_u32_le(rows)
+    out.push_bytes(elems.view_of())
+    out.push_u64_le(0)
+    out
+}
+
+/// Prepares the reused parts and returns where the stream starts.
+priv fn row_names(mut w: Item, input: [u8]) -> u64 fails { Failure } {
+    let c = cursor.Cur.over(input)?
+    for _ in ROW_NAMES { w.names.read(mut c, .Whole)? }
+    w.names.classify(input)
+    c.at().to_u64()
+}
+
+priv fn decode_rows(mut w: Item, input: [u8], mut c: cursor.Cur, v: Versions) fails { Failure } {
+    let framed = w.frames.read(mut c, v, w.names, mut w.types, mut w.doc.trail)?
+    let stream = w.doc.open_stream(framed)
+    let whole = cursor.Cur.over(input)?
+    for i in framed.first..framed.last {
+        let tag = w.frames.tag(i)
+        let record = w.doc.open_record(tag, w.frames.extra(tag))
+        w.doc.trail.push(.Record(tag.name))
+        let body = whole.child(tag.at.to_u64(), tag.len.to_u64(), .PropertyPayload)?
+        let before = w.doc.mark()
+        match w.types.sym(tag.type_id) {
+            .IntProperty => w.doc.int(body.i32(.Int32)?.to_i64()),
+            .FloatProperty => w.doc.float(body.u32(.Value)?),
+            .NameProperty => w.doc.name(body.name(.Name)?),
+            .StrProperty => {
+                let text = w.doc.pool.read(mut body, .String)?
+                w.doc.string(text)
+            }
+            .StructProperty => decode_rows(mut w, input, mut body, v)?,
+            .ArrayProperty => {
+                let elem = w.types.param(tag.type_id, 0) ?? NO_TYPE
+                let count = body.count(.Count)?
+                charge.room(body, count, if w.types.width(elem) == 0 { 1 } else { 4 }, .Count)?
+                if w.types.sym(elem) == .FloatProperty {
+                    let at = body.run(count.to_u64() * 4, .Whole)?
+                    w.doc.packed(.Float, at, count)
+                } else if w.types.sym(elem) == .StructProperty {
+                    let array = w.doc.open_array(count)
+                    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+                    for k in 0..count {
+                        w.doc.trail.replace(.Item { field: .Whole, index: k, tail: .Whole })
+                        decode_rows(mut w, input, mut body, v)?
+                    }
+                    w.doc.trail.pop()
+                    w.doc.close(array)
+                } else {
+                    w.doc.rewind(before)
+                    w.doc.raw(.UnsupportedType)
+                    body.skip(body.left().to_u64(), .Whole)?
+                }
+            }
+            _ => {
+                w.doc.raw(.UnsupportedType)
+                body.skip(body.left().to_u64(), .Whole)?
+            }
+        }
+        if body.left() != 0 {
+            let rest: Fault = .TrailingBytes { left: body.left(), type_name: w.types.name(tag.type_id) }
+            w.doc.raw_failure(before, .Rejected, Failure.unplaced(rest, .Whole), .Detail)
+        }
+        w.doc.trail.pop()
+        w.doc.close(record)
+    }
+    w.doc.close(stream)
+    w.frames.close(framed)
+}
+
+priv fn new_item() -> Item {
+    Item { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), doc: Doc.new() }
+}
+
+/// One pass over the stream at `from`, into cleared storage.
+priv fn pass(mut w: Item, input: [u8], from: u64) fails { Failure } {
+    w.doc.clear()
+    w.frames.clear()
+    let c = cursor.Cur.over(input)?
+    c.seek(from, .Whole)?
+    decode_rows(mut w, input, mut c, test_versions(1018))?
+}
+
+test "a warm document decodes without allocating" {
+    let bytes = rows_input(50)
+    let w = new_item()
+    let from = row_names(mut w, bytes.view_of())?
+    pass(mut w, bytes.view_of(), from)?
+    let nodes = w.doc.len()
+    let before = std.perf.heap_allocs()
+    for _ in 0..3 { pass(mut w, bytes.view_of(), from)? }
+    assert std.perf.heap_allocs() == before
+    // Around the rows are a stream, a record and an array. A row is a stream, four scalars, a nested stream of four and a packed run.
+    assert w.doc.len() == nodes && nodes == 4 + 50 * (1 + 4 * 3 + 2 + 1 + 4 * 3 + 3)
+}
+
+pub fn bench_frame_and_build_2000_rows(mut b: std.perf.Bencher) -> u64 {
+    let bytes = rows_input(2000)
+    let w = new_item()
+    let from = row_names(mut w, bytes.view_of()) ?? 0
+    let sum: u64 = 0
+    while b.step() {
+        if (try pass(mut w, bytes.view_of(), from)) is .Err(_) { return 0 }
+        sum += w.doc.len().to_u64()
+    }
+    sum
+}
+
+pub fn bench_frame_one_row(mut b: std.perf.Bencher) -> u64 {
+    let bytes = rows_input(1)
+    let w = new_item()
+    let from = row_names(mut w, bytes.view_of()) ?? 0
+    // Past the outer tag and the count, which is where the row's own tags are.
+    let row = from + 8 + 36 + 5 + 4
+    let sum: u64 = 0
+    while b.step() {
+        w.frames.rewind(0)
+        let read = try frame_row(mut w, bytes.view_of(), row)
+        if read is .Ok(n) { sum += n.to_u64() } else { return 0 }
+    }
+    sum
+}
+
+priv fn frame_row(mut w: Item, input: [u8], at: u64) -> u32 fails { Failure } {
+    let c = cursor.Cur.over(input)?
+    c.seek(at, .Whole)?
+    let framed = w.frames.read(mut c, test_versions(1018), w.names, mut w.types, mut w.doc.trail)?
+    framed.last - framed.first
+}
+
+test "the framing benchmark frames a whole row" {
+    let bytes = rows_input(1)
+    let w = new_item()
+    let from = row_names(mut w, bytes.view_of())?
+    assert frame_row(mut w, bytes.view_of(), from + 8 + 36 + 5 + 4)? == 6
+}
+
+pub fn bench_mark_and_rewind(mut b: std.perf.Bencher) -> u64 {
+    let d = Doc.new()
+    d.trail.push(.Object)
+    d.trail.push(.Item { field: .Whole, index: 7, tail: .Whole })
+    let sum: u64 = 0
+    while b.step() {
+        let m = d.mark()
+        d.int(5)
+        d.trail.push(.Object)
+        d.rewind(m)
+        sum += d.len().to_u64() + 1
+    }
+    sum
+}

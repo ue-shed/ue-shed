@@ -1,0 +1,104 @@
+/// What the speed tool and the library in `probe` do with a package. The walk over the results is the
+/// dump's.
+namespace dump
+
+/// What is reused from package to package, as a host would.
+pub struct Work {
+    pub decoder: uasset.Decoder
+    pub header: Header
+    pub index: uasset.Index
+    pub depends: uasset.Dependencies
+    /// For paths, which are built when they are visited.
+    pub path: std.bytes.Bytes
+    /// By input, for the operation that only decodes.
+    pub packages: Vec<uasset.Package>
+}
+
+pub fn Work.new() -> Work {
+    Work {
+        decoder: uasset.Decoder.new(key()), header: Header.new(), index: uasset.Index.new(), depends: uasset.Dependencies.new()
+        path: std.bytes.Bytes.new(), packages: []
+    }
+}
+
+/// It only has to be secret where somebody else chooses the files and waits for the result.
+priv fn key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([7; 16]) }
+
+pub fn decode(mut w: Work, input: [u8]) {
+    w.decoder.begin(input)
+    for i in 0..w.decoder.pack.exports.len() {
+        let asset = w.decoder.export(input, i) catch { _ => .None }
+        let _ = (asset is .None).black_box()
+        w.decoder.clear()
+    }
+}
+
+pub fn visit(mut w: Work, mut k: Canon, input: [u8]) {
+    w.decoder.begin(input)
+    for i in 0..w.decoder.pack.exports.len() {
+        let failure: Option<uasset.Failure> = .None
+        let asset = w.decoder.export(input, i) catch { f => {
+            failure = .Some(f)
+            .None
+        } }
+        let _ = write_result(mut k, Source.of(w.decoder, input, i), asset, failure, mut w.path)
+        w.decoder.clear()
+    }
+}
+
+/// All that is needed to read a package's values later, apart from the file, which they point into.
+priv struct Kept {
+    package: uasset.Package
+    types: uasset.Types
+    doc: uasset.Doc
+    details: uasset.Details
+    assets: Vec<Option<uasset.Asset>>
+}
+
+pub fn keep(mut w: Work, inputs: Vec<std.bytes.Bytes>) -> u64 {
+    let all: Vec<Kept> = []
+    let count: u64 = 0
+    for i in 0..inputs.len() {
+        let input = inputs[i].view_of()
+        let read = true
+        w.decoder.pack.read(input) catch { _ => read = false }
+        if !read { continue }
+        w.decoder.begin(input)
+        let kept = Kept {
+            package: uasset.Package.new(), types: uasset.Types.new(key()), doc: uasset.Doc.new(), details: uasset.Details.new(), assets: []
+        }
+        for i in 0..w.decoder.pack.exports.len() { kept.assets.push(w.decoder.export(input, i) catch { _ => .None }) }
+        count += kept.assets.len()
+        std.mem.swap(mut w.decoder.pack, mut kept.package)
+        std.mem.swap(mut w.decoder.types, mut kept.types)
+        std.mem.swap(mut w.decoder.doc, mut kept.doc)
+        std.mem.swap(mut w.decoder.details, mut kept.details)
+        all.push(kept)
+    }
+    let _ = all.len().black_box()
+    count
+}
+
+pub fn visit_index(mut w: Work, mut k: Canon, input: [u8]) fails { uasset.Failure } {
+    w.index.read(input, input.len)?
+    w.path.clear()
+    w.path.push_bytes(w.index.package.summary.package_name.bytes(input, w.index.package.names.pool))
+    w.depends.read(w.index.package, input, w.path.view_of())?
+    k.open()
+    for row in w.depends.rows {
+        k.open()
+        k.string(row.package.bytes(input, w.depends.pool))
+        k.bool(row.hard)
+        k.bool(row.game)
+        k.bool(row.build)
+        k.close()
+    }
+    k.close()
+    k.open()
+    for class in w.index.classes() {
+        w.path.clear()
+        let _ = w.index.package.push_path(input, class, mut w.path)
+        k.string(w.path.view_of())
+    }
+    k.close()
+}

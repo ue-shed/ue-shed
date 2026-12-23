@@ -1,0 +1,105 @@
+/// Static mesh components: painted vertices and the instances of instanced meshes.
+namespace uasset
+
+/// The records of a static mesh component, added to the open `Fields`. A probe: a form that is not
+/// known leaves all of them in the tail.
+fn Decoder.mesh_record(mut w: Decoder, mut c: cursor.Cur, form: MeshForm) -> bool {
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_mesh(mut probe, form)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_mesh(mut w: Decoder, mut c: cursor.Cur, form: MeshForm) -> bool fails { Failure } {
+    w.member("LODData")?
+    let count = c.count(.Whole)?
+    charge.room(c, count, 23, .Whole)?
+    let open = w.doc.open_array(count)
+    for _ in 0..count { if !w.mesh_lod(mut c)? { return false } }
+    w.doc.close(open)
+    if form.has_paint_flag && !w.uncooked(mut c, "MeshPaintTextureIsCooked")? { return false }
+    let .Some(instances) = form.instances else { return true }
+    w.mesh_instances(mut c, instances)?
+}
+
+priv fn Decoder.mesh_instances(mut w: Decoder, mut c: cursor.Cur, form: InstanceForm) -> bool fails { Failure } {
+    if form.has_cooked_flag && !w.uncooked(mut c, "RenderDataIsCooked")? { return false }
+    let has_data = if form.has_data_flag { c.bool(.Whole)? } else { true }
+    w.member("HasSkipSerializationPropertiesData")?
+    w.doc.bool(has_data)
+    if has_data {
+        w.member("PerInstanceSMData")?
+        w.mesh_layout(mut c, b"UInstancedStaticMeshComponent.PerInstanceSMData")?
+        if form.has_custom_data {
+            w.member("PerInstanceSMCustomData")?
+            w.mesh_layout(mut c, b"UInstancedStaticMeshComponent.PerInstanceSMCustomData")?
+        }
+    }
+    if form.has_tree {
+        w.member("ClusterTree")?
+        w.mesh_layout(mut c, b"UHierarchicalInstancedStaticMeshComponent.ClusterTree")?
+    }
+    true
+}
+
+/// Adds a flag that says whether cooked data follows, and refuses if it does.
+priv fn Decoder.uncooked(mut w: Decoder, mut c: cursor.Cur, name: view str) -> bool fails { Failure } {
+    if c.bool(.Whole)? { return false }
+    w.member(name)?
+    w.doc.bool(false)
+    true
+}
+
+/// Reads one LOD. An editor strips nothing from one, and flags that say otherwise mean other fields.
+priv fn Decoder.mesh_lod(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    if c.u16(.Whole)? != 0 { return false }
+    let open = w.doc.open_fields()
+    w.member("OriginalMapBuildDataId")?
+    let id = c.run(16, .Whole)?
+    w.doc.guid(id)
+    match c.u8(.Whole)? {
+        0 => {}
+        1 => if !w.vertex_colors(mut c)? { return false },
+        _ => { return false }
+    }
+    w.member("PaintedVertices")?
+    w.mesh_layout(mut c, b"FStaticMeshComponentLODInfo.PaintedVertices")?
+    w.doc.close(open)
+    true
+}
+
+/// Reads the colors painted on the vertices. The buffer is saved only when it has some.
+priv fn Decoder.vertex_colors(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    if c.u16(.Whole)? != 0 { return false }
+    let stride = c.i32(.Whole)?
+    let vertices = c.i32(.Whole)?
+    if c.u32(.Whole)? != 4 { return false }
+    let count = c.count(.Whole)?
+    charge.room(c, count, 4, .Whole)?
+    if vertices <= 0 || vertices.to_u32() != count { return false }
+    let at = c.run(count.to_u64() * 4, .Whole)?
+    w.member("OverrideVertexColors")?
+    let open = w.doc.open_fields()
+    w.member("Stride")?
+    w.doc.int(stride.to_i64())
+    w.member("NumVertices")?
+    w.doc.int(vertices.to_i64())
+    w.member("VertexData")?
+    let kept = if w.filter.omit_bulk { 0 } else { count }
+    let colors = w.doc.open_array(kept)
+    for i in 0..kept { w.doc.color(std.bytes.load_u32_le(c.input(), at.to_u64() + i.to_u64() * 4)) }
+    w.doc.close(colors)
+    w.doc.close(open)
+    true
+}
+
+/// Reads an array that the model describes. A host may only want it checked.
+priv fn Decoder.mesh_layout(mut w: Decoder, mut c: cursor.Cur, name: [u8]) fails { Failure } {
+    let .Some(layout) = schema.Layout.find(name) else { fail c.fault(.UnverifiedLayout, .Whole) }
+    if w.filter.omit_bulk {
+        let _ = w.layout_without_bulk(mut c, layout)?
+    } else {
+        let _ = w.shaped_layout(mut c, layout)?
+    }
+}

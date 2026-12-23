@@ -1,0 +1,147 @@
+/// What native classes save after an object's properties: the object's GUID, and records of its engine
+/// ancestors. What a class of a plugin or a project adds stays in the tail.
+namespace uasset
+
+/// An object that a class creates its instances from. Its native data is never saved.
+priv const CLASS_DEFAULT_OBJECT: u32 = 0x10
+
+/// Reads all of an object. `c` is at the start of export `i`.
+fn Decoder.object(mut w: Decoder, mut c: cursor.Cur, i: u32, facts: ClassFacts) -> Object fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let is_default = !facts.is_blueprint && (w.pack.exports.row(c.input(), i).object_flags & CLASS_DEFAULT_OBJECT) != 0
+    let node = w.doc.len()
+    let guid: Option<Guid> = .None
+    if !is_default && w.whole_record(mut c, facts, mut guid) { return Object { guid, properties, native: .Some(node), tail: rest(c) } }
+    if facts.is_blueprint || is_default || !facts.is_placed {
+        let (last_guid, tail) = guid_or_tail(mut c)
+        return Object { guid: last_guid, properties, native: .None, tail }
+    }
+    guid = own_guid(mut c)?
+    let native = w.placed_record(mut c, properties, facts)?
+    Object { guid, properties, native, tail: rest(c) }
+}
+
+/// Reads the GUID and the native data of a class that is either understood as a whole or left alone.
+/// A probe; `guid` means nothing unless it succeeds.
+priv fn Decoder.whole_record(mut w: Decoder, mut c: cursor.Cur, facts: ClassFacts, mut guid: Option<Guid>) -> bool {
+    if facts.is_blueprint { return w.class_record(mut c, mut guid) }
+    if facts.is_niagara && w.emitter_data(mut c, mut guid) { return true }
+    facts.is_morph && w.morph_record(mut c, mut guid)
+}
+
+/// The GUID that stands before native data, with the words these classes use for a bad one.
+fn own_guid(mut c: cursor.Cur) -> Option<Guid> fails { Failure } {
+    let marker = c.i32(.OwnGuidPresent)?
+    if marker == 0 { return .None }
+    if marker != 1 { fail c.fault(.ObjectGuidValue(marker), .Whole) }
+    .Some(c.guid(.OwnGuid)?)
+}
+
+/// Reads what an actor or a component saves, as one value, or nothing when that is nothing.
+priv fn Decoder.placed_record(mut w: Decoder, mut c: cursor.Cur, properties: u32, facts: ClassFacts) -> Option<u32> fails { Failure } {
+    let m = w.mark()
+    let open = w.doc.open_fields()
+    if facts.has_cooked_label {
+        w.member("ActorLabelIsCooked")?
+        w.not_cooked(mut c, .CookedActor)?
+    }
+    if facts.has_modified_list {
+        w.member("UCSModifiedProperties")?
+        w.modified_properties(mut c)?
+    }
+    if facts.has_static_bounds { w.static_bounds(mut c, properties)? }
+    if facts.is_old_mesh { w.empty_lods(mut c)? }
+    if facts.mesh is .Some(form) { let _ = w.mesh_record(mut c, form) }
+    if w.doc.len() == open + 1 {
+        w.undo(m)
+        return .None
+    }
+    w.doc.close(open)
+    .Some(open)
+}
+
+/// Reads a flag that says whether cooked data follows, which this package cannot have.
+priv fn Decoder.not_cooked(mut w: Decoder, mut c: cursor.Cur, fault: Fault) fails { Failure } {
+    if c.bool(.Whole)? { fail c.fault(fault, .Whole) }
+    w.doc.bool(false)
+}
+
+/// Reads the properties that a construction script changed. A reference that points nowhere fails the
+/// export, but only when all bytes were there.
+priv fn Decoder.modified_properties(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let count = c.count(.Count)?
+    charge.room(c, count, 28, .Whole)?
+    let bad: Option<Fault> = .None
+    let open = w.doc.open_array(count)
+    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Whole, index, tail: .Whole })
+        let parent = c.i32(.MemberParent)?
+        let name = c.name(.MemberName)?
+        let guid = c.at()
+        let _ = c.guid(.MemberGuid)?
+        if bad is .None {
+            if !w.pack.has_index(PackageIndex { raw: parent }) { bad = .Some(.ModifiedParent) } else if !w.pack.names.has(name) { bad = .Some(.ModifiedName) }
+        }
+        let item = w.doc.open_fields()
+        w.member("MemberParent")?
+        w.doc.object(parent)
+        w.member("MemberName")?
+        w.doc.name(name)
+        w.member("MemberGuid")?
+        w.doc.guid(guid)
+        w.doc.close(item)
+    }
+    w.doc.trail.pop()
+    w.doc.close(open)
+    if bad is .Some(fault) { fail c.fault(fault, .Whole) }
+}
+
+/// Reads the flag that a scene component saves when its bounds are computed once. Only a saved `true`
+/// proves that: a class may have another default, and its bytes stay in the tail.
+priv fn Decoder.static_bounds(mut w: Decoder, mut c: cursor.Cur, properties: u32) fails { Failure } {
+    match w.saved_value(c.input(), properties, .BComputeBoundsOnceForGame) {
+        .None | .Some(.Bool(false)) => {}
+        .Some(.Bool(true)) => {
+            w.member("StaticBoundsIsCooked")?
+            w.not_cooked(mut c, .CookedBounds)?
+        }
+        .Some(_) => { fail c.fault(.BoundsFlag, .Whole) }
+    }
+}
+
+/// Reads the LODs of a component from UE 4.27 when there are none. Others stay in the tail.
+priv fn Decoder.empty_lods(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let probe = c
+    if probe.i32(.LodCount)? != 0 { return }
+    c.follow(probe.at())
+    w.member("LODData")?
+    let open = w.doc.open_array(0)
+    w.doc.close(open)
+}
+
+/// The compiled data of a Niagara system's emitters, each a tagged struct. A probe.
+priv fn Decoder.emitter_data(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool {
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_emitter_data(mut probe, mut guid)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_emitter_data(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool fails { Failure } {
+    guid = guid_before_data(mut c)?
+    let count = c.count(.Whole)?
+    charge.room(c, count, 8, .Whole)?
+    let scope = w.root_scope()
+    let open = w.doc.open_fields()
+    w.member("EmitterCompiledData")?
+    let items = w.doc.open_array(count)
+    for _ in 0..count {
+        let framed = w.frames.read(mut c, w.pack.summary.versions, w.pack.names, mut w.types, mut w.doc.trail)?
+        let _ = w.materialize(c, framed, .Other, scope)?
+    }
+    w.doc.close(items)
+    w.doc.close(open)
+    true
+}

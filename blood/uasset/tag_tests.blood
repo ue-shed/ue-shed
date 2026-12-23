@@ -1,0 +1,395 @@
+namespace uasset
+
+/// Tagged streams over [[TEST_NAMES]], each with an unread tail. Together they hold every optional
+/// tag field, a repeated type, nested parameters, numbered names and a struct without a name.
+const STREAM_MODERN: str = "090000000000000001000000000000000000000004000000004d0000000a000000030000000200000000000000010000000300000000000000010000000c00000000000000010000000d000000000000000000000005000000010700000001020304050b000000000000000400000000000000020000000700000000000000020000000e00000000000000010000000d00000000000000000000000600000000000000000000000300000000000000010000000c0000000200000000000000020000002a6400000065000000660000006700000008090a000000000000000200000000000000010000000300000000000000010000000c00000000000000010000000d00000000000000000000000000000000100000000000000005000000000000000000000000000000100000000000000000010203"
+const STREAM_MODERN_EXT: str = "090000000000000001000000000000000000000004000000004d0000000a000000030000000200000000000000010000000300000000000000010000000c00000000000000010000000d000000000000000000000005000000010700000001020304050b000000000000000400000000000000020000000700000000000000020000000e00000000000000010000000d00000000000000000000000600000000000000000000000300000000000000010000000c0000000200000000000000020000002e6400000065000000660000006700000002090100000008090a000000000000000200000000000000010000000300000000000000010000000c00000000000000010000000d00000000000000000000000000000000100000000000000005000000000000000000000000000000100000000000000000010203"
+const STREAM_LEGACY: str = "09000000000000000100000000000000040000000000000000000102030a00000002000000030000000000000003000000050000000c000000000000000100000002000000030000000400000001c8000000c9000000ca000000cb0000000001020a0000000000000003000000000000000000000000000000630000000000000001000000020000000300000004000000000b0000000000000002000000000000000100000000000000030000000000000000000b000000010000000400000000000000010000000000000008000000000000000100000000000000000010000000000000000500000000000000000000000000000001000e0000000000000006000000000000000100000000000000000000000000000000000e00000000000000060000000000000008000000000000000e000000000000000000010203040506070e0000000000000003000000010000000200000000000000000001000000000000000007"
+const STREAM_LEGACY_EXT: str = "0900000000000000010000000000000004000000000000000000000102030a00000002000000030000000000000003000000050000000c000000000000000100000002000000030000000400000001c8000000c9000000ca000000cb0000000205000000000001020a000000000000000300000000000000000000000000000063000000000000000100000002000000030000000400000000000b000000000000000200000000000000010000000000000003000000000000000000000b0000000100000004000000000000000100000000000000080000000000000001000000000000000000001000000000000000050000000000000000000000000000000100000e000000000000000600000000000000010000000000000000000000000000000000000e00000000000000060000000000000008000000000000000e00000000000000000000010203040506070e000000000000000300000001000000020000000000000000000001000000000000000007"
+
+priv struct Case { ue5: i32, stream: str, rust: [u64; 4] }
+
+/// The hashes are for a struct stream, the same with a filter, an object stream, and that filtered.
+priv const CASES: [Case; 5] = [
+    Case { ue5: 1012, stream: STREAM_MODERN, rust: [0xB0AB416DF8AABDCD, 0x4DF474CAFB8C7118, 0x08F99613DAA3CCB0, 0x5B6DCB64C51E791B] },
+    Case { ue5: 1018, stream: STREAM_MODERN_EXT, rust: [0x99F582B3F28D9B23, 0xD80340B428654A7D, 0x883F02843284E61B, 0x2194EEE1C8EC08FB] },
+    Case { ue5: 0, stream: STREAM_LEGACY, rust: [0xDF4092758ED22267, 0x30705044AAEB7A86, 0x4A59AD789816D747, 0x48B365423BEB688A] },
+    Case { ue5: 1011, stream: STREAM_LEGACY_EXT, rust: [0x1F0802CCA5547346, 0x14DA6A9B649A7D62, 0xEE2D468D896C9276, 0x59FE0B27693E2386] },
+    Case { ue5: 999, stream: STREAM_LEGACY, rust: [0x79BBB5BE2E8F3281, 0x79BBB5BE2E8F3281, 0x76989A09D265B2A5, 0x76989A09D265B2A5] },
+]
+
+fn test_key() -> std.crypto.SipKey { std.crypto.SipKey.from_bytes([1; 16]) }
+
+fn test_versions(ue5_version: i32) -> Versions { Versions { legacy_file: -9, ue4: 522, ue5: ue5_version } }
+
+/// The name table, the class extensions an object starts with, and the stream.
+priv fn case_input(case: Case, object: bool) -> std.bytes.Bytes {
+    let out = unhex(NAME_TABLE)
+    if object && case.ue5 >= ue5.TAG_EXTENSIONS { out.push_bytes(unhex("0203").view_of()) }
+    out.push_bytes(unhex(case.stream).view_of())
+    out
+}
+
+priv fn wanted(name: NameRef, top: NameRef) -> bool {
+    !(top.number == 0 && top.index >= 2 && top.index <= 4) && name.index != 9
+}
+
+priv fn show_guid(mut s: str, g: Option<Guid>) {
+    if g is .Some(v) { s.push("${v.a}.${v.b}.${v.c}.${v.d}.") } else { s.push("-") }
+}
+
+fn show_type(mut s: str, types: Types, id: TypeId) {
+    let name = types.name(id)
+    s.push("${name.index}.${name.number}(")
+    for i in 0..types.param_count(id) {
+        if types.param(id, i) is .Some(p) { show_type(mut s, types, p) }
+    }
+    s.push(")")
+}
+
+struct Workbench { names: Names, types: Types, frames: Frames, trail: Trail }
+
+fn Workbench.new() -> Workbench {
+    Workbench { names: Names.new(), types: Types.new(test_key()), frames: Frames.new(), trail: Trail.new() }
+}
+
+/// Frames a stream after the name table and writes down everything about the outcome.
+fn frame_outcome(mut w: Workbench, input: [u8], from: u32, ue5_version: i32, object: bool, filter: bool) -> str fails { Failure } {
+    let c = cursor.Cur.over(input)?.child(from.to_u64(), input.len - from.to_u64(), .Whole)?
+    let v = test_versions(ue5_version)
+    w.trail.clear()
+    w.trail.push(if object { .Object } else { .Record(test_name(9, 0)) })
+    let got = if filter {
+        try w.frames.read_where(mut c, v, w.names, mut w.types, mut w.trail, object, { n, t => wanted(n, t) }, { _, _ => true })
+    } else if object {
+        try w.frames.read_object(mut c, v, w.names, mut w.types, mut w.trail)
+    } else {
+        try w.frames.read(mut c, v, w.names, mut w.types, mut w.trail)
+    }
+    if got is .Err(f) {
+        let pool = Pool.new()
+        let scene = Scene { input, names: w.names, pool, object: "Obj" }
+        let s = scene.error(f, w.trail.active())
+        if scene.source(f, w.trail.active()) is .Some(text) { s.push("<$text") }
+        return s
+    }
+    let framed = got?
+    assert w.trail.len() == 1
+    let s = "ok ${c.at()} ${framed.terminator} "
+    if framed.class is .Some(class) {
+        s.push("${class.flags}/")
+        if class.operation is .Some(op) { s.push("$op") } else { s.push("-") }
+    } else { s.push("-") }
+    for i in framed.first..framed.last {
+        let tag = w.frames.tag(i)
+        let extra = w.frames.extra(tag)
+        s.push(";${tag.name.index}.${tag.name.number} ")
+        show_type(mut s, w.types, tag.type_id)
+        s.push(" ${extra.array_index} ${tag.flags} ${tag.at}+${tag.len} ")
+        show_guid(mut s, extra.property_guid)
+        s.push(" ")
+        show_guid(mut s, extra.struct_guid)
+        s.push(" ")
+        if extra.extensions is .Some(x) {
+            s.push("${x.flags}/")
+            if x.operation is .Some(op) { s.push("$op/") } else { s.push("-/") }
+            if x.logic is .Some(logic) { s.push(if logic { "1" } else { "0" }) } else { s.push("-") }
+        } else { s.push("-") }
+    }
+    w.frames.close(framed)
+    s
+}
+
+test "streams frame and fail as in Rust, on damaged input too" {
+    // One table for all inputs of a case: earlier types must never change a later outcome.
+    for case in CASES {
+        for form in 0u64..4 {
+            let input = case_input(case, form >= 2)
+            let w = Workbench.new()
+            let from = read_test_names(input.view_of(), mut w.names)?
+            let d = Digest.new()
+            for i in 0..mutant_count(input.len(), from.to_u64()) {
+                let m = mutant(input.view_of(), from.to_u64(), i)
+                d.add(frame_outcome(mut w, m.view_of(), from, case.ue5, form >= 2, form % 2 == 1)?)
+            }
+            assert d.hash == case.rust[form]
+        }
+    }
+}
+
+priv const EDGES_READ: [u64; 3] = [0x09C3C33B448E5D2C, 0xE14928F815C663D0, 0x9E6B9464A251121C]
+priv const EDGES_SKIPPED: [u64; 3] = [0x9A7B26CD3492463F, 0xE14928F815C663D0, 0x04C6650C75D139A0]
+
+test "type depth, counts and version boundaries as in Rust" {
+    let table = unhex(NAME_TABLE)
+    let w = Workbench.new()
+    let from = read_test_names(table.view_of(), mut w.names)?
+    for filter in [false, true] {
+        let depths = Digest.new()
+        for depth in 60u32..68 {
+            for name in [9u32, 10] {
+                for tail in [0u64, 5, 13] {
+                    let b = unhex(NAME_TABLE)
+                    b.push_u32_le(name)
+                    b.push_u32_le(0)
+                    for i in 0..depth {
+                        put_type(mut b, if name == 9 || i > 0 { 2 } else { 1 }, 0, if i + 1 < depth { 1 } else { 0 })
+                    }
+                    b.push_u32_le(0)
+                    b.push_byte(0)
+                    b.push_u32_le(0)
+                    b.push_u32_le(0)
+                    b.truncate(b.len() - tail)
+                    depths.add(frame_outcome(mut w, b.view_of(), from, 1018, false, filter)?)
+                }
+            }
+        }
+        let counts = Digest.new()
+        for count in [1_000_000u32, 1_000_001, 0x7FFF_FFFF, 0xFFFF_FFFF, 0x8000_0000, 3, 2] {
+            for inner in [0u32, 3] {
+                let b = unhex(NAME_TABLE)
+                b.push_u32_le(9)
+                b.push_u32_le(0)
+                put_type(mut b, 2, 0, 1)
+                put_type(mut b, 3, 0, count)
+                for _ in 0..inner { put_type(mut b, 12, 0, 0) }
+                counts.add(frame_outcome(mut w, b.view_of(), from, 1018, false, filter)?)
+            }
+        }
+        let versions = Digest.new()
+        for v in [0i32, 1, 999, 1000, 1010, 1011, 1012, 1018, 1019, -1] {
+            for object in [false, true] {
+                for body in [STREAM_MODERN, STREAM_MODERN_EXT, STREAM_LEGACY, STREAM_LEGACY_EXT] {
+                    let b = unhex(NAME_TABLE)
+                    if object && v >= ue5.TAG_EXTENSIONS { b.push_byte(0) }
+                    b.push_bytes(unhex(body).view_of())
+                    versions.add(frame_outcome(mut w, b.view_of(), from, v, object, filter)?)
+                }
+            }
+        }
+        let rust = if filter { EDGES_SKIPPED } else { EDGES_READ }
+        assert depths.hash == rust[0]
+        assert counts.hash == rust[1]
+        assert versions.hash == rust[2]
+    }
+}
+
+test "a nested stream sits on top of the one around it" {
+    let input = unhex(NAME_TABLE)
+    let w = Workbench.new()
+    let from = read_test_names(input.view_of(), mut w.names)?
+    input.push_bytes(unhex(STREAM_MODERN).view_of())
+    let c = cursor.Cur.over(input.view_of())?
+    c.skip(from.to_u64(), .Whole)?
+    let again = c
+    let outer = w.frames.read(mut c, test_versions(1012), w.names, mut w.types, mut w.trail)?
+    let kept = w.frames.extra(w.frames.tag(1))
+    let inner = w.frames.read(mut again, test_versions(1012), w.names, mut w.types, mut w.trail)?
+    assert inner.first == outer.last && inner.last == 10
+    assert w.frames.extra(w.frames.tag(6)).array_index == 7
+    // A length from inside the inner stream, past its tag with an array index.
+    assert w.frames.len() == 10
+    w.frames.rewind(7)
+    assert w.frames.len() == 7 && w.frames.extra(w.frames.tag(6)).array_index == 7
+    w.frames.rewind(outer.last)
+    assert w.frames.len() == outer.last && w.frames.extras.len() == 2
+    assert w.frames.extra(w.frames.tag(1)) == kept && kept.array_index == 7
+    assert w.frames.tag(0).name == test_name(9, 0)
+}
+
+test "a legacy tag before struct elements reads on its own" {
+    let input = unhex(NAME_TABLE)
+    let w = Workbench.new()
+    let from = read_test_names(input.view_of(), mut w.names)?
+    input.push_bytes(unhex(STREAM_LEGACY).view_of())
+    let c = cursor.Cur.over(input.view_of())?
+    // The first tag is 8 bytes of name, 17 of type, size, index and flag, and 4 of payload.
+    c.skip(from.to_u64() + 29, .Whole)?
+    let name = c.name(.TagName)?
+    let (tag, extra) = w.frames.read_legacy_tag(mut c, test_versions(0), w.names, mut w.types, name)?
+    assert tag.name == test_name(10, 2) && tag.len == 3 && extra.array_index == 5
+    assert w.types.is_user_struct(tag.type_id)
+    assert extra.struct_guid == .Some(Guid { a: 1, b: 2, c: 3, d: 4 })
+    assert (try w.frames.read_legacy_tag(mut c, test_versions(0), w.names, mut w.types, test_name(17, 0))) is .Err(_)
+}
+
+test "a tag's saved bool is 0 or 1 and nothing else" {
+    let w = Workbench.new()
+    for logic in 0u32..4 {
+        let b = unhex(NAME_TABLE)
+        let from = read_test_names(b.view_of(), mut w.names)?
+        b.push_u32_le(9)
+        b.push_u32_le(0)
+        put_type(mut b, 1, 0, 0)
+        b.push_u32_le(0)
+        b.push_byte(tag_flag.EXTENSIONS)
+        b.push_byte(2)
+        b.push_byte(0)
+        b.push_u32_le(logic)
+        b.push_u64_le(0)
+        let said = frame_outcome(mut w, b.view_of(), from, 1018, false, false)?
+        if logic > 1 {
+            assert said == "MalformedData at byte ${from + 27} while reading Property.Alpha.Tag.PropertyExtensions.ExperimentalOverridableLogic: serialized bool must be 0 or 1, got $logic"
+        } else {
+            assert said == "ok ${b.len()} ${b.len() - 8} -;9.0 1.0() 0 4 ${from + 31}+0 - - 2/0/$logic"
+        }
+    }
+}
+
+/// A workbench that has read the names of `input`, which stand before `from`.
+fn bench_for(input: [u8], mut from: u32) -> Workbench fails { Failure } {
+    let w = Workbench.new()
+    from = read_test_names(input, mut w.names)?
+    w
+}
+
+/// Appends a tag of type `kind`, whose `params` are plain types, with a payload of four bytes.
+fn put_plain_tag(mut b: std.bytes.Bytes, name: u32, kind: u32, params: [u32], flags: u8) {
+    b.push_u32_le(name)
+    b.push_u32_le(0)
+    put_type(mut b, kind, 0, params.len.to_u32())
+    for p in params { put_type(mut b, p, 0, 0) }
+    b.push_u32_le(4)
+    b.push_byte(flags)
+    if (flags & tag_flag.ARRAY_INDEX) != 0 { b.push_u32_le(7) }
+    b.push_u32_le(0xAABBCCDD)
+}
+
+test "a tag seen before never hides a difference" {
+    for case in CASES {
+        for form in 0u64..4 {
+            let (object, filter) = (form >= 2, form % 2 == 1)
+            let input = case_input(case, object)
+            let from: u32 = 0
+            let warm = bench_for(input.view_of(), mut from)?
+            let clean = frame_outcome(mut warm, input.view_of(), from, case.ue5, object, filter)?
+            for at in from.to_u64()..input.len() {
+                for change in [0x01u8, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0xFF] {
+                    // The stream itself comes first each time, so that all its tags are known.
+                    assert frame_outcome(mut warm, input.view_of(), from, case.ue5, object, filter)? == clean
+                    let m = std.bytes.Bytes.new()
+                    m.push_bytes(input.view_of()[..at])
+                    m.push_byte(input.view_of()[at] ^ change)
+                    m.push_bytes(input.view_of()[at + 1..])
+                    let cold = bench_for(input.view_of(), mut from)?
+                    assert frame_outcome(mut warm, m.view_of(), from, case.ue5, object, filter)? == frame_outcome(mut cold, m.view_of(), from, case.ue5, object, filter)?
+                }
+                let short = input.clone()
+                short.truncate(at)
+                assert frame_outcome(mut warm, input.view_of(), from, case.ue5, object, filter)? == clean
+                let cold = bench_for(input.view_of(), mut from)?
+                assert frame_outcome(mut warm, short.view_of(), from, case.ue5, object, filter)? == frame_outcome(mut cold, short.view_of(), from, case.ue5, object, filter)?
+            }
+        }
+    }
+}
+
+test "types that start alike are told apart, and all are remembered within bounds" {
+    let b = unhex(NAME_TABLE)
+    let from: u32 = 0
+    let w = bench_for(b.view_of(), mut from)?
+    // The same name and outer type, then one that differs late.
+    for _ in 0..3 {
+        put_plain_tag(mut b, 9, 2, [1, 3], 0)
+        put_plain_tag(mut b, 9, 2, [1, 4], 0)
+    }
+    // Two that do not fit together, and one that does not fit at all.
+    for count in [3000u64, 3001, 6000, 3000, 3001, 6000] {
+        let many: Vec<u32> = Vec.filled(count, 1u32)
+        put_plain_tag(mut b, 10, 2, many.view_of(), 0)
+    }
+    b.push_u64_le(0)
+    let cold = bench_for(b.view_of(), mut from)?
+    let first = frame_outcome(mut cold, b.view_of(), from, 1018, false, false)?
+    for _ in 0..3 {
+        assert frame_outcome(mut w, b.view_of(), from, 1018, false, false)? == first
+        assert w.frames.spelled.len() <= MAX_SPELLED && w.frames.seen.len() == SEEN_TAGS
+    }
+    let split = b.view_of()
+    let c = cursor.Cur.over(split)?.child(from.to_u64(), split.len - from.to_u64(), .Whole)?
+    let framed = w.frames.read(mut c, test_versions(1018), w.names, mut w.types, mut w.trail)?
+    assert framed.last - framed.first == 12
+    for i in 0u32..3 {
+        assert w.types.name(w.types.param(w.frames.tag(i * 2).type_id, 1) ?? NO_TYPE) == test_name(3, 0)
+        assert w.types.name(w.types.param(w.frames.tag(i * 2 + 1).type_id, 1) ?? NO_TYPE) == test_name(4, 0)
+    }
+}
+
+test "a filter's answer is remembered for one header alone" {
+    let b = unhex(NAME_TABLE)
+    let from: u32 = 0
+    let w = bench_for(b.view_of(), mut from)?
+    let flags = [0u8, tag_flag.BOOL_TRUE, 0, tag_flag.ARRAY_INDEX, tag_flag.BOOL_TRUE, tag_flag.ARRAY_INDEX, 0]
+    for f in flags { put_plain_tag(mut b, 9, 1, [], f) }
+    put_plain_tag(mut b, 10, 1, [], 0)
+    b.push_u64_le(0)
+    let input = b.view_of()
+    let start = cursor.Cur.over(input)?.child(from.to_u64(), input.len - from.to_u64(), .Whole)?
+    let asked: u64 = 0
+    for round in 0u64..3 {
+        let c = start
+        asked = 0
+        let framed = w.frames.read_where(
+            mut c, test_versions(1018), w.names, mut w.types, mut w.trail, false, { name, _ => name.index != 10 },
+            { tag, _ =>
+                asked += 1
+                tag.flags == tag_flag.BOOL_TRUE || tag.extra.array_index == 7
+            },
+        )?
+        assert framed.judged && framed.last - framed.first == 4
+        for i in 0u32..4 { assert w.frames.tag(framed.first + i).flags == [tag_flag.BOOL_TRUE, tag_flag.ARRAY_INDEX, tag_flag.BOOL_TRUE, tag_flag.ARRAY_INDEX][i] }
+        w.frames.close(framed)
+        assert asked < 8
+        // Whoever reads without the filter gets every tag, with its type.
+        let all = start
+        let framed = w.frames.read(mut all, test_versions(1018), w.names, mut w.types, mut w.trail)?
+        assert !framed.judged && framed.last - framed.first == 8
+        for i in framed.first..framed.last { assert w.types.name(w.frames.tag(i).type_id) == test_name(1, 0) }
+        w.frames.close(framed)
+    }
+}
+
+test "cleared frames go with cleared types and another filter" {
+    let b = unhex(NAME_TABLE)
+    let from: u32 = 0
+    let w = bench_for(b.view_of(), mut from)?
+    for _ in 0..3 { put_plain_tag(mut b, 9, 2, [1], 0) }
+    b.push_u64_le(0)
+    let input = b.view_of()
+    let start = cursor.Cur.over(input)?.child(from.to_u64(), input.len - from.to_u64(), .Whole)?
+    for wanted in [true, false, true] {
+        w.types.clear()
+        w.frames.clear()
+        let c = start
+        let framed = w.frames.read_where(mut c, test_versions(1018), w.names, mut w.types, mut w.trail, false, { _, _ => wanted }, { _, _ => true })?
+        assert framed.last - framed.first == (if wanted { 3u32 } else { 0 })
+        for i in framed.first..framed.last {
+            let id = w.frames.tag(i).type_id
+            assert id.index < w.types.len() && w.types.name(id) == test_name(2, 0) && w.types.param_count(id) == 1
+        }
+    }
+}
+
+test "tags that repeat are asked about once" {
+    let b = unhex(NAME_TABLE)
+    let from: u32 = 0
+    let w = bench_for(b.view_of(), mut from)?
+    for _ in 0..50 { put_plain_tag(mut b, 9, 1, [], 0) }
+    b.push_u64_le(0)
+    let input = b.view_of()
+    let c = cursor.Cur.over(input)?.child(from.to_u64(), input.len - from.to_u64(), .Whole)?
+    let (glances, asked) = (0u64, 0u64)
+    let framed = w.frames.read_where(
+        mut c, test_versions(1018), w.names, mut w.types, mut w.trail, false,
+        { _, _ =>
+            glances += 1
+            true
+        },
+        { _, _ =>
+            asked += 1
+            true
+        },
+    )?
+    // The ordinary reader asks about the first, and the second is the first one that is remembered.
+    assert framed.last - framed.first == 50 && glances == 1 && asked == 2
+}

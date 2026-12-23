@@ -1,0 +1,27 @@
+/// The whole parser behind one C function. `src/probe.rs` has the same for the Rust parser.
+///
+/// It reads a package and visits everything in it, so nothing of the parser can be left out, and its
+/// result must be the same number as Rust's.
+///
+/// `std.hot` keeps no value between calls that holds a function, and the decoder's filter has two.
+/// So a call that is to be timed repeats the work itself and reuses the decoder.
+namespace dump
+
+/// Reads the package, visits its header and every export, and returns the folded number. A package
+/// that is refused counts as one null.
+@export("uasset_visit")
+pub fn uasset_visit(input: [u8], times: u32) -> u64 {
+    let w = Work.new()
+    let sum: u64 = 0
+    for _ in 0..times {
+        let o = Output.new(false)
+        let read = true
+        w.decoder.pack.read(input) catch { _ => read = false }
+        if read {
+            w.header.write(mut o, w.decoder.pack, 0, input)
+            visit(mut w, mut o.value, input)
+        } else { o.value.null() }
+        sum = o.value.sum()
+    }
+    sum
+}

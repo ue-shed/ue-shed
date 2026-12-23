@@ -1,0 +1,158 @@
+/// The math and core structs that Unreal always writes as plain binary.
+namespace uasset
+
+/// How the numbers of a math struct are saved and reported. Unreal's own vector types changed from
+/// `float` to `double` with large world coordinates; the types named after their width never did.
+@derive(Copy, Eq, Show)
+enum Number { Double, WidenedFloat, Float }
+
+@inline
+priv fn Number.size(n: Number) -> u32 { if n == .Double { 8 } else { 4 } }
+
+priv const AXES: [Field; 4] = [.X, .Y, .Z, .W]
+priv const ANGLES: [Field; 3] = [.Pitch, .Yaw, .Roll]
+
+/// Vectors, quaternions, boxes and the like, by the name of a `/Script/CoreUObject` struct.
+pub fn Decoder.math_struct(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool fails { Failure } {
+    let versions = w.pack.summary.versions
+    let number: Number = if versions.is_ue5(ue5.LARGE_WORLD_COORDINATES) { .Double } else { .WidenedFloat }
+    match name {
+        .Vector => {
+            let at = take_numbers(mut c, AXES[..3], number)?
+            w.doc.vector(at, number == .Double)
+        }
+        .Rotator => {
+            let at = take_numbers(mut c, ANGLES, number)?
+            w.doc.rotator(at, number == .Double)
+        }
+        .Vector2D => w.read_axes(mut c, 2, number)?,
+        .Vector4 | .Quat | .Plane => w.read_axes(mut c, 4, number)?,
+        .Box => w.read_box(mut c, 3, .BoxValid, number)?,
+        .Box2D => w.read_box(mut c, 2, .FlatBoxValid, number)?,
+        .Matrix => {
+            let open = w.doc.open_fields()
+            for plane in ["XPlane", "YPlane", "ZPlane", "WPlane"] {
+                w.member(plane)?
+                w.read_axes(mut c, 4, number)?
+            }
+            w.doc.close(open)
+        }
+        .Vector3f | .Vector4f | .Box2f | .IntVector2 => {
+            if versions.ue5 == 0 { return false }
+            match name {
+                .Vector3f => w.read_axes(mut c, 3, .Float)?,
+                .Vector4f => w.read_axes(mut c, 4, .Float)?,
+                .Box2f => w.read_box(mut c, 2, .FlatBoxValid, .Float)?,
+                _ => {
+                    let at = take_numbers(mut c, AXES[..2], .Float)?.to_u64()
+                    let open = w.doc.open_fields()
+                    w.member("X")?
+                    w.doc.int(std.bytes.load_i32_le(c.input(), at).to_i64())
+                    w.member("Y")?
+                    w.doc.int(std.bytes.load_i32_le(c.input(), at + 4).to_i64())
+                    w.doc.close(open)
+                }
+            }
+        }
+        _ => { return false }
+    }
+    true
+}
+
+/// `IntPoint`, `Guid`, `Color`, `LinearColor`, `DateTime` and `MovieSceneFrameRange`. The cursor's
+/// bound must be the struct's end.
+pub fn Decoder.core_struct(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool fails { Failure } {
+    let size: u32 = match name {
+        .IntPoint | .DateTime => 8,
+        .Guid | .LinearColor => 16,
+        .Color => 4,
+        .MovieSceneFrameRange => 10,
+        _ => { return false }
+    }
+    if c.left() != size { fail c.fault(.StructSize { name, size: c.left() }, .Whole) }
+    match name {
+        .IntPoint => {
+            let x = c.i32(.Whole)?
+            let y = c.i32(.Whole)?
+            w.doc.int_point(x, y)
+        }
+        .DateTime => {
+            let ticks = c.i64(.Whole)?
+            w.doc.date_time(ticks)
+        }
+        .Guid => {
+            let at = c.run(16, .Whole)?
+            w.doc.guid(at)
+        }
+        .LinearColor => {
+            let at = c.run(16, .Whole)?
+            w.doc.linear_color(at)
+        }
+        .Color => {
+            let bgra = c.u32(.Whole)?
+            w.doc.color(bgra)
+        }
+        _ => {
+            let lower = read_bound(mut c, .LowerBound)?
+            let upper = read_bound(mut c, .UpperBound)?
+            w.doc.frame_range(lower, upper)
+        }
+    }
+    true
+}
+
+priv fn read_bound(mut c: cursor.Cur, field: Field) -> Bound fails { Failure } {
+    let offset = c.at()
+    let kind: BoundKind = match c.u8(field)? {
+        0 => .Exclusive,
+        1 => .Inclusive,
+        2 => .Open,
+        other => fail c.fault_at(offset.to_u64(), .RangeBoundType(other), field),
+    }
+    Bound { kind, value: c.i32(field)? }
+}
+
+/// Takes one number for each of `fields` and returns where they start. A failure names the first
+/// that is missing.
+priv fn take_numbers(mut c: cursor.Cur, fields: [Field], number: Number) -> u32 fails { Failure } {
+    let size = fields.len * number.size().to_u64()
+    if c.left() < size {
+        for field in fields { let _ = c.run(number.size().to_u64(), field)? }
+    }
+    c.run(size, .Whole)?
+}
+
+/// Reads up to four numbers as the fields X, Y, Z and W.
+fn Decoder.read_axes(mut w: Decoder, mut c: cursor.Cur, count: u64, number: Number) fails { Failure } {
+    let at = take_numbers(mut c, AXES[..count], number)?.to_u64()
+    let input = c.input()
+    let open = w.doc.open_fields()
+    for i in 0..count {
+        w.member(axis(i))?
+        match number {
+            .Double => w.doc.double(std.bytes.load_u64_le(input, at + i * 8)),
+            .WidenedFloat => w.doc.double(widen(std.bytes.load_u32_le(input, at + i * 4))),
+            .Float => w.doc.float(std.bytes.load_u32_le(input, at + i * 4)),
+        }
+    }
+    w.doc.close(open)
+}
+
+/// The name of the axis at `i`, below 4.
+fn axis(i: u64) -> view str {
+    let names: view str = "XYZW"
+    names[i..i + 1]
+}
+
+priv fn Decoder.read_box(mut w: Decoder, mut c: cursor.Cur, axes: u64, valid: Field, number: Number) fails { Failure } {
+    let open = w.doc.open_fields()
+    w.member("Min")?
+    w.read_axes(mut c, axes, number)?
+    w.member("Max")?
+    w.read_axes(mut c, axes, number)?
+    let flag = c.u8(valid)?
+    if flag > 1 { fail c.fault(.BoxValidity, .Whole) }
+    w.member(if valid == .BoxValid { "IsValid" } else { "bIsValid" })?
+    w.doc.uint(flag.to_u64())
+    w.doc.close(open)
+}

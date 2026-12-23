@@ -1,0 +1,89 @@
+/// The writer interface of `dump/canon.blood`, folding every value into one number instead of writing
+/// it. With it the dump's own walk visits all that was decoded, at a cost of a few instructions for each
+/// value. `decode-speed/canon.rs` folds the same way, so both parsers must reach one number.
+namespace dump
+
+priv const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15
+
+pub struct Canon { priv sum: u64 }
+
+pub fn Canon.new(keep: bool) -> Canon { Canon { sum: 0 } }
+
+pub fn Canon.sum(k: Canon) -> u64 { k.sum }
+
+@inline
+priv fn Canon.fold(mut k: Canon, value: u64) {
+    let mixed = (k.sum ^ value).wrapping_mul(FACTOR)
+    k.sum = mixed ^ (mixed >> 32)
+}
+
+@inline
+pub fn Canon.open(mut k: Canon) { k.fold('[') }
+
+@inline
+pub fn Canon.close(mut k: Canon) { k.fold(']') }
+
+@inline
+pub fn Canon.open_tag(mut k: Canon, name: view str) {
+    k.open()
+    k.word(name)
+}
+
+@inline
+pub fn Canon.null(mut k: Canon) { k.fold('n') }
+
+@inline
+pub fn Canon.bool(mut k: Canon, v: bool) { k.fold(if v { 't' } else { 'f' }) }
+
+@inline
+pub fn Canon.u64(mut k: Canon, v: u64) { k.fold(v) }
+
+@inline
+pub fn Canon.u32(mut k: Canon, v: u32) { k.fold(v.to_u64()) }
+
+/// Negative numbers are sign-extended, so the width they were stored in makes no difference.
+@inline
+pub fn Canon.i64(mut k: Canon, v: i64) { k.fold(v.to_u64()) }
+
+@inline
+pub fn Canon.i32(mut k: Canon, v: i32) { k.fold(v.to_i64().to_u64()) }
+
+@inline
+pub fn Canon.f32_bits(mut k: Canon, bits: u32) { k.fold(bits.to_u64()) }
+
+@inline
+pub fn Canon.f64_bits(mut k: Canon, bits: u64) { k.fold(bits) }
+
+@inline
+pub fn Canon.word(mut k: Canon, s: view str) { k.string(s) }
+
+/// The length, then the bytes in groups of eight, the last one filled up with zeros.
+@inline
+pub fn Canon.string(mut k: Canon, s: [u8]) {
+    k.fold(s.len)
+    let at: u64 = 0
+    while s.len - at >= 8 {
+        k.fold(std.bytes.load_u64_le(s, at))
+        at += 8
+    }
+    if at < s.len {
+        let last: u64 = 0
+        for i in at..s.len { last |= s[i].to_u64() << (8 * (i - at)) }
+        k.fold(last)
+    }
+}
+
+/// The hex digits that the dump writes, as a string.
+pub fn Canon.digest(mut k: Canon, bytes: [u8]) {
+    let hex = std.bytes.Bytes.new()
+    for b in bytes { hex.push_hex(b.to_u64(), 2, .Lower) }
+    k.string(hex.view_of())
+}
+
+// What the dump does around its values. The walk itself calls none of it.
+pub fn Canon.begin(mut k: Canon) {}
+pub fn Canon.finish(mut k: Canon) -> (u64, [u8; 32]) { (0, [0; 32]) }
+pub fn Canon.text(k: Canon) -> [u8] from { k } { [] }
+pub fn Canon.raw(mut k: Canon, value: [u8]) {}
+pub fn Canon.end_line(mut k: Canon) {}
+pub fn Canon.clear_text(mut k: Canon) {}

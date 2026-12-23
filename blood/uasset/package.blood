@@ -1,0 +1,5 @@
+/// Reads classic Unreal Engine `.uasset` packages from bytes the host supplies.
+Package {
+    name: "uasset"
+    caps: []
+}

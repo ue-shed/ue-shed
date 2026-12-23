@@ -1,0 +1,69 @@
+/// Niagara variables, whose type is a tagged stream between native fields.
+namespace uasset
+
+/// Whether [[Decoder.niagara_variable]] reads anything in this package.
+pub fn Decoder.has_niagara_variables(w: Decoder) -> bool {
+    // `VariablesUseTypeDefRegistry`.
+    w.pack.summary.versions.has_known_serializers() && w.pack.summary.has_custom(.Niagara, 64)
+}
+
+/// `NiagaraVariable` and its relatives. A probe in UE 5, where a tagged stream is the alternative.
+pub fn Decoder.niagara_variable(mut w: Decoder, mut c: cursor.Cur, name: Sym, scope: Scope) -> bool fails { Failure } {
+    if !w.has_niagara_variables() { return false }
+    if w.pack.summary.versions.ue5 == 0 {
+        return w.read_niagara_variable(mut c, name, scope)?
+    }
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_niagara_variable(mut probe, name, scope)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_niagara_variable(mut w: Decoder, mut c: cursor.Cur, name: Sym, scope: Scope) -> bool fails { Failure } {
+    if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.NiagaraDepth, .Whole) }
+    let at = w.doc.open_fields()
+    w.member("Name")?
+    let variable = c.name(.Whole)?
+    if !w.pack.names.has(variable) { fail c.fault(.UnknownNiagaraName, .Whole) }
+    w.doc.name(variable)
+    w.member("TypeDefHandle")?
+    let nested = w.nested(scope)
+    let framed = w.frame(mut c, false, nested)?
+    // Judged before the values: when it is no variable, a tagged stream may still have the same values, and
+    // reading them for both would double the work with every variable inside another.
+    let rest = variable_rest(mut c, name)?
+    let _ = w.materialize(c, framed, .Other, nested)?
+    match rest {
+        .Nothing => {}
+        .Bytes { at: from, count } => {
+            w.member("VarData")?
+            w.doc.packed(.UInt8, from, count)
+        }
+        .Offset(offset) => {
+            w.member("Offset")?
+            w.doc.int(offset.to_i64())
+        }
+    }
+    w.doc.close(at)
+    true
+}
+
+/// What a variable has after its type.
+priv enum VariableRest {
+    Nothing
+    Bytes { at: u32, count: u32 }
+    Offset(i32)
+}
+
+priv fn variable_rest(mut c: cursor.Cur, name: Sym) -> VariableRest fails { Failure } {
+    match name {
+        .NiagaraVariable => {
+            let count = c.count(.Whole)?
+            charge.room(c, count, 1, .Whole)?
+            .Bytes { at: c.run(count.to_u64(), .Whole)?, count }
+        }
+        .NiagaraVariableWithOffset => .Offset(c.i32(.Whole)?),
+        _ => .Nothing,
+    }
+}

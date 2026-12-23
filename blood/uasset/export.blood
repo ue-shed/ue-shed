@@ -1,0 +1,86 @@
+/// Exports: which decoder reads one, and what they all have in common.
+namespace uasset
+
+/// The results may hold this many rows of a kind before another export is decoded.
+priv const MAX_ROWS: u64 = 1 << 31
+
+/// Decodes export `i` and adds it to the results. `.None` when it is empty or of a class the parser
+/// leaves alone. After a failure the trail tells its place, so render the error first; what the
+/// export added stays until [[Decoder.clear]], and the next export can be decoded without that.
+pub fn Decoder.export(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fails { Failure } {
+    w.frames.rewind(0)
+    w.doc.trail.clear()
+    w.raw_as = .Fails
+    w.text_budget = .None
+    // Rows are counted in 32 bits, and one export adds fewer than its file has bytes.
+    if w.details.longest() > MAX_ROWS { fail Failure.unplaced(.DocumentFull, .Whole) }
+    if w.pack.exports.serial(input, i).len == 0 { return .None }
+    let read = try w.asset(input, i)
+    // Neither a result nor a failure says anything about the bytes when some of it found no room.
+    if w.doc.is_full() { fail Failure.unplaced(.DocumentFull, .Whole) }
+    let asset = read?
+    w.doc.trail.clear()
+    asset
+}
+
+priv fn Decoder.asset(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fails { Failure } {
+    let facts = w.class_facts(input, w.pack.exports.links[i].class)
+    if facts.plan == .Opaque { return .None }
+    if facts.plan == .Function { return .Some(.Function(w.function(input, i, facts)?)) }
+    if facts.is_node || w.is_listed_node(input, i) { return .Some(.GraphNode(w.graph_node(input, i, facts)?)) }
+    if facts.plan == .Ignored { return .None }
+    w.doc.trail.push(.Object)
+    let c = w.pack.exports.open(input, i)?
+    .Some(match facts.plan {
+        .DataTable => .DataTable(w.data_table(mut c, i, false)?),
+        .CompositeTable => .DataTable(w.data_table(mut c, i, true)?),
+        .CurveTable => .CurveTable(w.curve_table(mut c, i)?),
+        .StringTable => .StringTable(w.string_table(mut c, i)?),
+        .DataAsset => .DataAsset(w.data_asset(mut c, i)?),
+        .Enum => .Enum(w.enum_asset(mut c, i)?),
+        .Struct => .Struct(w.struct_asset(mut c, i)?),
+        .Skeleton => .Skeleton(w.skeleton(mut c, i)?),
+        .AnimSequence => .AnimSequence(w.anim_sequence(mut c, i)?),
+        .Object | .Function | .Opaque | .Ignored | .Unknown => .Object(w.object(mut c, i, facts)?),
+    })
+}
+
+/// A function is an object whose tail holds its script.
+priv fn Decoder.function(mut w: Decoder, input: [u8], i: u32, facts: ClassFacts) -> Function fails { Failure } {
+    w.doc.trail.push(.Object)
+    let c = w.pack.exports.open(input, i)?
+    let object = w.object(mut c, i, facts)?
+    w.doc.trail.pop()
+    Function { object, texts: w.function_texts(input, i, object)? }
+}
+
+priv fn Decoder.data_asset(mut w: Decoder, mut c: cursor.Cur, i: u32) -> DataAsset fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    DataAsset { properties, guid: guid_at_end(mut c)? }
+}
+
+/// The value of the first property called `name` in the stream at `stream`.
+fn Decoder.saved_value(w: Decoder, input: [u8], stream: u32, name: Sym) -> Option<Value> {
+    // A full document may not have taken the stream.
+    if w.doc.is_full() { return .None }
+    let r = w.doc.read(input, w.pack.names, w.types)
+    let .Stream(records) = r.value(stream) else { return .None }
+    let .Some(record) = records.find(r, name) else { return .None }
+    .Some(r.value(record.value))
+}
+
+/// Reads a count that must not be negative, and whose message says of what.
+fn amount(mut c: cursor.Cur, of: Counted, field: Field) -> u32 fails { Failure } {
+    let at = c.at()
+    let count = c.i32(field)?
+    if count < 0 { fail c.fault_at(at.to_u64(), .NegativeAmount { of, count }, .Whole) }
+    count.to_u32()
+}
+
+/// Fails unless the whole export was read.
+fn check_end(c: cursor.Cur) fails { Failure } {
+    if c.left() != 0 { fail c.fault(.TrailingAssetBytes(c.left()), .Whole) }
+}
+
+/// What is left of the export.
+fn rest(c: cursor.Cur) -> Span { Span { at: c.at(), len: c.left() } }

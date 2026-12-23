@@ -1,0 +1,523 @@
+namespace uasset
+
+/// A package whose first export is of class `K2Node_<name>`, or of the engine class `name` when it starts
+/// with a slash, and holds `data` after its empty properties.
+fn node_draft(ue5_version: i32, module: view str, class: view str) -> Draft {
+    let d = Draft.new(522, ue5_version)
+    d.names[PACKAGE_PATH.to_u64()] = module.to_owned()
+    d.names[THING.to_u64()] = class.to_owned()
+    d.customs.push(CustomVersion { key: custom.FRAMEWORK, version: 31 })
+    d.customs.push(CustomVersion { key: custom.RELEASE, version: 32 })
+    d
+}
+
+fn Draft.with_data(d: Draft, data: [u8]) -> std.bytes.Bytes {
+    let copy = d
+    let start = std.bytes.Bytes.new()
+    // Class extensions, then the end of the properties.
+    if d.v.ue5 >= 1011 { start.push_byte(0) }
+    start.push_u64_le(0)
+    copy.exports[0].size = (start.len() + data.len).to_i64()
+    copy.exports[1].size = 0
+    copy.exports[1].at = 0
+    let file = copy.build()
+    file.truncate(file.len() - 64)
+    file.push_bytes(start.view_of())
+    file.push_bytes(data)
+    file
+}
+
+/// What reading the first export as a graph node gives: its counts and how many bytes were left, or the error.
+fn node_outcome(mut w: Decoder, file: [u8]) -> str fails { Failure } {
+    w.pack.read(file)?
+    w.begin(file)
+    let facts = w.class_facts(file, w.pack.exports.links[0].class)
+    let read = try w.graph_node(file, 0, facts)
+    match read {
+        .Ok(n) => {
+            let said = "pins ${n.pins.len()} user ${n.user_pins.len()} tail ${n.tail.len}"
+            // Whatever a rejected probe added has to be gone.
+            assert w.details.user_pins.len() == n.user_pins.len().to_u64() && w.details.pins.len() == n.pins.len().to_u64()
+            assert w.doc.trail.len() == 0
+            said
+        }
+        .Err(f) => {
+            let scene = Scene { input: file, names: w.pack.names, pool: w.doc.pool, object: "Node" }
+            scene.error(f, w.doc.trail.active())
+        }
+    }
+}
+
+priv fn repeat_word(mut b: std.bytes.Bytes, count: u32, value: u32) { for _ in 0..count { b.push_u32_le(value) } }
+
+/// A pin's type, which is a map when `map`.
+priv fn put_pin_type(mut b: std.bytes.Bytes, ue5_version: i32, map: bool) {
+    repeat_word(mut b, 5, 0)
+    b.push_byte(if map { 3 } else { 0 })
+    if map { repeat_word(mut b, 8, 0) }
+    // Two flags, the member's parent, name and GUID, two flags, and one more in UE 5.
+    repeat_word(mut b, if ue5_version == 0 { 11 } else { 12 }, 0)
+}
+
+priv fn put_ref(mut b: std.bytes.Bytes, id: u32) {
+    repeat_word(mut b, 2, 0)
+    repeat_word(mut b, 4, id)
+}
+
+/// A pin with something in every field.
+priv fn put_pin(mut b: std.bytes.Bytes, ue5_version: i32) { put_pin_with(mut b, ue5_version != 0, ue5_version != 0) }
+
+priv fn put_pin_with(mut b: std.bytes.Bytes, has_source: bool, has_precision: bool) {
+    put_ref(mut b, 7)
+    b.push_u32_le(0)
+    repeat_word(mut b, 4, 7)
+    put_name(mut b, PART, 0)
+    put_base_text(mut b, "Friendly")
+    if has_source { put_i32(mut b, 3) }
+    put_text(mut b, "Tip")
+    b.push_byte(1)
+    put_pin_type(mut b, if has_precision { 1018 } else { 0 }, true)
+    put_i32(mut b, -1)
+    put_text(mut b, "Default")
+    put_text(mut b, "Generated")
+    b.push_u32_le(0)
+    put_base_text(mut b, "Text")
+    b.push_u32_le(2)
+    put_ref(mut b, 8)
+    b.push_u32_le(1)
+    b.push_u32_le(1)
+    put_ref(mut b, 9)
+    put_ref(mut b, 10)
+    b.push_u32_le(1)
+    repeat_word(mut b, 4, 11)
+    b.push_u32_le(0x55)
+}
+
+priv fn put_user_pin(mut b: std.bytes.Bytes, ue5_version: i32, direction: u8, default: view str) {
+    put_name(mut b, PART, 0)
+    put_pin_type(mut b, ue5_version, false)
+    b.push_byte(direction)
+    put_text(mut b, default)
+}
+
+/// The GUID marker and one full pin and one null pin.
+priv fn node_data(ue5_version: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0)
+    b.push_u32_le(2)
+    put_pin(mut b, ue5_version)
+    b.push_u32_le(1)
+    b
+}
+
+test "a node's pins read in full, and with texts only they keep the rest" {
+    for version in [0i32, 1012, 1017, 1018] {
+        let d = node_draft(version, "/Script/Example", "K2Node_Thing")
+        let file = d.with_data(node_data(version).view_of())
+        for texts_only in [false, true] {
+            let w = test_decoder()
+            if texts_only { w.use_filter(Filter { names: ["Nodes"], pin_texts_only: true }) }
+            assert "$version ${node_outcome(mut w, file.view_of())?}" == "$version pins 2 user 0 tail 0"
+            assert w.details.pins[1] is .None
+            let .Some(pin) = w.details.pins[0] else { return assert false }
+            let r = w.doc.read(file.view_of(), w.pack.names, w.types)
+            assert pin.id == (Guid { a: 7, b: 7, c: 7, d: 7 }) && pin.name.index == PART && pin.source_index == (if version == 0 { -1i32 } else { 3 })
+            assert pin.direction == .Output && pin.kind.container == .Map && !(pin.kind.value is .None)
+            assert pin.parent == .Some(PinRef { owner: PackageIndex { raw: 0 }, id: Guid { a: 10, b: 10, c: 10, d: 10 } })
+            assert pin.pass_through is .None && pin.persistent_id.a == 11 && pin.flags == 0x55
+            for (node, wanted) in [(pin.friendly_name, "Friendly"), (pin.default_text, "Text")] {
+                let .FText(text) = r.value(node) else { return assert false }
+                assert std.bytes.eq(r.text(text.source), wanted)
+            }
+            for (text, wanted) in [(pin.tooltip, "Tip"), (pin.default_value, "Default"), (pin.generated_default, "Generated")] {
+                assert std.bytes.eq(r.text(text), if texts_only { "" } else { wanted })
+            }
+            assert pin.linked_to.len() == (if texts_only { 0u32 } else { 2 }) && pin.sub_pins.len() == (if texts_only { 0u32 } else { 1 })
+        }
+    }
+}
+
+test "a pin has its source index and last flag from their own versions on" {
+    let w = test_decoder()
+    // By version of the package, UE 5's main and release streams, and whether each field is there.
+    for (version, main, release, source, precision) in [
+        (1009i32, 49i32, 35i32, false, false), (1009, 50, 35, true, false), (1009, 49, 36, false, true), (1018, 50, 36, true, true),
+        (1018, 49, 35, false, false), (0, 50, 36, false, false),
+    ] {
+        let d = node_draft(version, "/Script/Example", "K2Node_Thing")
+        d.customs.push(CustomVersion { key: custom.UE5_MAIN, version: main })
+        d.customs.push(CustomVersion { key: custom.UE5_RELEASE, version: release })
+        let data = std.bytes.Bytes.new()
+        data.push_u32_le(0)
+        data.push_u32_le(1)
+        put_pin_with(mut data, source, precision)
+        assert "$version $main $release ${node_outcome(mut w, d.with_data(data.view_of()).view_of())?}" == "$version $main $release pins 1 user 0 tail 0"
+    }
+}
+
+test "text-only pins fail exactly where full ones do" {
+    let full = test_decoder()
+    let lean = test_decoder()
+    lean.use_filter(Filter { names: ["Nodes"], pin_texts_only: true })
+    for version in [0i32, 1018] {
+        let d = node_draft(version, "/Script/Example", "K2Node_Thing")
+        let data = node_data(version)
+        for i in 0..mutant_count(data.len(), 1) {
+            let m = mutant(data.view_of(), 1, i)
+            let file = d.with_data(m.view_of())
+            let said = node_outcome(mut full, file.view_of())?
+            assert said == node_outcome(mut lean, file.view_of())?
+            // A shorter export never holds both pins.
+            if i < data.len() - 1 { assert !said.starts_with("pins") }
+        }
+    }
+}
+
+test "a damaged user pin takes back the ones before it and leaves the node's own" {
+    for version in [0i32, 1018] {
+        let d = node_draft(version, "/Script/BlueprintGraph", "K2Node_CustomEvent")
+        let w = test_decoder()
+        let data = node_data(version)
+        let base = data.len()
+        data.push_u32_le(2)
+        put_user_pin(mut data, version, 1, "First")
+        let first = data.len()
+        put_user_pin(mut data, version, 2, "Second")
+        let whole = data.len()
+        data.push_byte(0xAA)
+        assert node_outcome(mut w, d.with_data(data.view_of()).view_of())? == "pins 2 user 2 tail 1"
+        assert w.details.user_pins[0].direction == 1 && w.details.user_pins[1].direction == 2
+        for end in base..whole {
+            assert node_outcome(mut w, d.with_data(data.view_of()[..end]).view_of())? == "pins 2 user 0 tail ${end - base}"
+        }
+        // The direction of the second one.
+        data.set(whole - "Second".len - 6, 3)
+        assert node_outcome(mut w, d.with_data(data.view_of()).view_of())? == "pins 2 user 0 tail ${whole + 1 - base}"
+        assert first < whole
+    }
+}
+
+test "only the editable nodes of the engine have user pins" {
+    let w = test_decoder()
+    for (module, class, wanted) in [
+        ("/Script/BlueprintGraph", "K2Node_Event", true), ("/Script/BlueprintGraph", "K2Node_Composite", true),
+        ("/Script/BlueprintGraph", "K2Node_FunctionTerminator", true), ("/Script/BlueprintGraph", "K2Node_CallFunction", false),
+        ("/Script/BlueprintGraph", "K2Node_Events", false), ("/Script/Example", "K2Node_Event", false),
+    ] {
+        let b = std.bytes.Bytes.new()
+        b.push_u64_le(0)
+        b.push_u32_le(1)
+        put_user_pin(mut b, 1018, 0, "One")
+        let said = node_outcome(mut w, node_draft(1018, module, class).with_data(b.view_of()).view_of())?
+        assert said.starts_with(if wanted { "pins 0 user 1 tail 0" } else { "pins 0 user 0 tail" })
+    }
+}
+
+test "a cast node's last byte belongs to newer packages of UE 5" {
+    let w = test_decoder()
+    for version in [0i32, 1017, 1018] {
+        for main in [84i32, 85] {
+            let d = node_draft(version, "/Script/BlueprintGraph", "K2Node_DynamicCast")
+            d.customs.push(CustomVersion { key: custom.FORTNITE_MAIN, version: main })
+            for state in 0u8..4 {
+                let taken = version != 0 && main == 85 && state <= 2
+                let data: [u8; 9] = [0, 0, 0, 0, 0, 0, 0, 0, state]
+                assert node_outcome(mut w, d.with_data(data).view_of())? == "pins 0 user 0 tail ${if taken { 0u32 } else { 1 }}"
+                assert node_outcome(mut w, d.with_data(data[..8]).view_of())? == "pins 0 user 0 tail 0"
+            }
+        }
+    }
+    // Any other node keeps the byte in its tail.
+    let d = node_draft(1018, "/Script/BlueprintGraph", "K2Node_CallFunction")
+    d.customs.push(CustomVersion { key: custom.FORTNITE_MAIN, version: 85 })
+    assert node_outcome(mut w, d.with_data([0u8; 9]).view_of())? == "pins 0 user 0 tail 1"
+}
+
+test "graphs of unknown versions are refused" {
+    let w = test_decoder()
+    let data: [u8; 8] = [0; 8]
+    for version in 1000i32..1019 {
+        let d = node_draft(version, "/Script/Example", "K2Node_Thing")
+        assert node_outcome(mut w, d.with_data(data).view_of())? == "pins 0 user 0 tail 0"
+        d.customs.clear()
+        let said = node_outcome(mut w, d.with_data(data).view_of())?
+        let is_verified = version == 1012 || version == 1013 || version == 1017 || version == 1018
+        assert said == (if is_verified { "pins 0 user 0 tail 0" } else { "graph pins require the modern Framework and Release custom versions" })
+    }
+    let d = node_draft(1018, "/Script/Example", "K2Node_Thing")
+    d.v.flags = package_flag.FILTER_EDITOR_ONLY
+    assert node_outcome(mut w, d.with_data(data).view_of())?.contains("editor-only")
+}
+
+test "graph nodes are known by their class" {
+    let w = test_decoder()
+    for (module, class, wanted) in [
+        ("/Script/BlueprintGraph", "K2Node_CallFunction", true), ("/Script/UnrealEd", "EdGraphNode_Comment", true),
+        ("/Script/Example", "K2Node", true), ("/Script/Engine", "Blueprint", false), ("/Script/Example", "MyK2Node_Thing", false),
+        ("/Script/Example", "K2NodeThing", false),
+    ] {
+        let file = node_draft(1018, module, class).with_data([])
+        w.pack.read(file.view_of())?
+        w.begin(file.view_of())
+        assert w.is_graph_node(file.view_of(), 0) == wanted
+    }
+}
+
+/// The bytes of a property of type `EdGraphPinType`.
+priv fn type_bytes(map: bool, precision: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_pin_type(mut b, if precision { 1018 } else { 0 }, map)
+    b
+}
+
+/// Whether `payload` reads as a pin type, to its end. A failure is described in `why`.
+priv fn Sample.reads_type(mut s: Sample, payload: [u8], mut why: str) -> bool fails { Failure } {
+    s.input.truncate(s.from)
+    s.input.push_bytes(payload)
+    let input = s.input.view_of()
+    let c = cursor.Cur.over(input)?
+    c.seek(s.from, .Whole)?
+    s.w.doc.trail.push(.Object)
+    let read = try s.w.pin_type(mut c)
+    if read is .Err(f) { why = Scene { input, names: s.w.pack.names, pool: s.w.doc.pool, object: "Pin" }.error(f, s.w.doc.trail.active()) }
+    let is_whole = read is .Ok(true) && c.left() == 0
+    s.w.clear()
+    is_whole
+}
+
+priv fn Sample.for_types(ue5_version: i32, release: Option<i32>) -> Sample fails { Failure } {
+    let s = Sample.new(ue5_version)?
+    s.set_custom(custom.FRAMEWORK, 31)
+    s.set_custom(custom.RELEASE, 32)
+    if release is .Some(version) { s.set_custom(custom.UE5_RELEASE, version) }
+    s
+}
+
+test "a pin type as a property has its last flag from version 36 of UE 5 on" {
+    let why = ""
+    for (version, release, precision) in [(0i32, Option<i32>.None, false), (1009, .Some(35), false), (1009, .Some(36), true), (1018, .Some(50), true)] {
+        let s = Sample.for_types(version, release)?
+        for map in [false, true] {
+            let bytes = type_bytes(map, precision)
+            assert s.reads_type(bytes.view_of(), mut why)?
+            for end in 0..bytes.len() { assert !s.reads_type(bytes.view_of()[..end], mut why)? }
+        }
+    }
+}
+
+test "a pin type as a property refuses names, objects, flags and versions that cannot be" {
+    let why = ""
+    let s = Sample.for_types(1018, .Some(50))?
+    for map in [false, true] {
+        for (at, value, said) in [
+            (0u64, 0x7FFF_FFFFu32, "PinCategory"), (16, 0x7FFF_FFFF, "PinSubCategoryObject"), (if map { 53 } else { 21 }, 2, "archive bool"),
+            (20, 4, "invalid pin container type"),
+        ] {
+            let bad = type_bytes(map, true)
+            if at == 20 { bad.set(at, value.to_u8()) } else { bad.put_u32_le(at, value) }
+            assert !s.reads_type(bad.view_of(), mut why)?
+            assert why.contains(said)
+        }
+    }
+    for at in [21u64, 37, 41] {
+        let bad = type_bytes(true, true)
+        bad.put_u32_le(at, 0x7FFF_FFFF)
+        assert !s.reads_type(bad.view_of(), mut why)?
+    }
+    let bytes = type_bytes(false, true)
+    for missing in 0u64..3 {
+        let old = Sample.for_types(1018, .Some(50))?
+        old.w.pack.summary.drop_custom(missing)
+        assert !old.reads_type(bytes.view_of(), mut why)?
+        assert why.contains("UnsupportedVersion")
+    }
+}
+
+priv const BLUEPRINT: u32 = 9
+priv const GRAPH: u32 = 10
+priv const NODES: u32 = 11
+priv const ARRAY: u32 = 12
+priv const OBJECT: u32 = 13
+priv const STRING: u32 = 14
+
+/// A Blueprint, a graph in it with a string and with `nodes` as its nodes, and an object in the graph whose
+/// class says nothing.
+priv fn graph_file(nodes: [i32], string_type: u32) -> std.bytes.Bytes {
+    let d = node_draft(1018, "/Script/Example", "Thing")
+    for name in ["Blueprint", "EdGraph", "Nodes", "ArrayProperty", "ObjectProperty", "StrProperty"] { d.names.push(name.clone()) }
+    d.imports.push(DraftImport { outer: -1, name: BLUEPRINT })
+    d.imports.push(DraftImport { outer: -1, name: GRAPH })
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    put_name(mut b, TITLE, 0)
+    put_name(mut b, string_type, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(6)
+    b.push_byte(0)
+    b.push_u32_le(2)
+    b.push_bytes([0xE9, 0])
+    put_name(mut b, NODES, 0)
+    put_name(mut b, ARRAY, 0)
+    b.push_u32_le(1)
+    put_name(mut b, OBJECT, 0)
+    b.push_u32_le(0)
+    b.push_u32_le((nodes.len * 4 + 4).to_u32())
+    b.push_byte(0)
+    b.push_u32_le(nodes.len.to_u32())
+    for node in nodes { put_i32(mut b, node) }
+    b.push_u64_le(0)
+    b.push_u32_le(0)
+    d.exports = [
+        DraftExport { class: -3, name: PART, size: 0 }, DraftExport { class: -4, outer: 1, name: GRAPH, size: b.len().to_i64() },
+        DraftExport { class: -2, outer: 2, name: THING, size: 0 },
+    ]
+    let file = d.build()
+    file.truncate(file.len() - 64)
+    file.push_bytes(b.view_of())
+    file
+}
+
+/// A package of `nodes` events, and after them `graphs` graphs that each hold one object. The graphs are in a
+/// Blueprint, the last export, when `in_blueprint`, and list what they hold.
+priv fn crowd(nodes: u32, graphs: u32, in_blueprint: bool) -> Sheet fails { Failure } {
+    let s = Sheet.new(1018)
+    let event = s.class("/Script/BlueprintGraph.K2Node_CustomEvent")
+    let graph = s.class("/Script/Engine.EdGraph")
+    let object = s.class("/Script/Example.Odd")
+    let owner = s.class("/Script/Engine.Blueprint")
+    let empty = no_properties()
+    let pins = no_properties()
+    pins.push_u64_le(0)
+    for _ in 0..nodes { let _ = s.add(event, "Event", pins.view_of()) }
+    let blueprint = (nodes + graphs * 2 + 1).to_i32()
+    for _ in 0..graphs {
+        let b = std.bytes.Bytes.new()
+        b.push_byte(0)
+        let list = std.bytes.Bytes.new()
+        put_u32s(mut list, [1, s.d.exports.len().to_u32() + 2])
+        s.put_tag(mut b, "Nodes", ["ArrayProperty", "ObjectProperty"], list.view_of(), 0)
+        put_name(mut b, NONE, 0)
+        b.push_u32_le(0)
+        let at = s.add(graph, "Graph", b.view_of())
+        if in_blueprint { s.d.exports[at].outer = blueprint }
+        let child = s.add(object, "Odd", pins.view_of())
+        s.d.exports[child].outer = at.to_i32() + 1
+    }
+    let _ = s.add(owner, "Owner", empty.view_of())
+    s.build()?
+    s
+}
+
+test "nodes, and what new graphs hold, decode without allocating once warm" {
+    for in_blueprint in [false, true] {
+        let s = crowd(5, 6, in_blueprint)?
+        let input = s.file.view_of()
+        for turn in 0..3 {
+            // Everything known about the package is forgotten, but not the storage.
+            s.w.begin(input)
+            let before = std.perf.heap_allocs()
+            for i in 0..s.w.pack.exports.len() {
+                let read = s.w.export(input, i)?
+                let is_node = i < 5 || (in_blueprint && i < 17 && i % 2 == 0)
+                assert (read is .Some(.GraphNode(_))) == is_node
+            }
+            if turn > 0 { assert std.perf.heap_allocs() == before }
+        }
+    }
+}
+
+test "an export with the path of a listed node is one too" {
+    let s = crowd(0, 2, true)?
+    // The object of the first graph, saved once more, and once under another name.
+    let twin = s.d.exports[1]
+    s.d.exports.push(twin)
+    s.d.exports.push(DraftExport { name: s.name("Other"), ..twin })
+    s.build()?
+    for (i, wanted) in [(1u32, true), (5, true), (6, false), (3, true), (0, false)] { assert s.w.is_graph_node(s.file.view_of(), i) == wanted }
+}
+
+test "a graph that found no room is asked again, and one that does not read is not" {
+    let file = graph_file([3], STRING)
+    let input = file.view_of()
+    let w = test_decoder()
+    w.pack.read(input)?
+    for lacks_nodes in [true, false] {
+        if lacks_nodes { w.doc.max_nodes = 8 } else { w.doc.pool.limit = 0 }
+        w.begin(input)
+        for _ in 0..6 { w.doc.bool(true) }
+        w.doc.trail.push(.Object)
+        assert !w.is_graph_node(input, 2)
+        // The answer is no good, and whoever finishes the export can see it.
+        assert w.doc.is_full() && w.doc.len() == 6 && w.doc.trail.len() == 1 && w.frames.len() == 0 && w.doc.pool.len() == 0
+        w.doc.max_nodes = MAX_NODES
+        w.doc.pool.limit = MAX_BYTES
+        w.clear()
+        assert w.is_graph_node(input, 2)
+        assert !w.doc.is_full() && w.doc.len() == 0 && w.doc.trail.len() == 0
+    }
+    // The string's type is no name of the package.
+    let broken = graph_file([3], 99)
+    w.pack.read(broken.view_of())?
+    w.begin(broken.view_of())
+    assert !w.is_graph_node(broken.view_of(), 2)
+    assert w.graphs.members[1].is_read && !w.doc.is_full()
+}
+
+test "graphs that share their bytes are each read once and keep no list of their nodes" {
+    let s = Sheet.new(1018)
+    let graph = s.class("/Script/Engine.EdGraph")
+    let object = s.class("/Script/Example.Odd")
+    let owner = s.class("/Script/Engine.Blueprint")
+    let empty = no_properties()
+    let count: u32 = 200
+    // The graphs come first, then an object in each, and every graph lists all objects.
+    let list = words([count.to_i32()])
+    for i in 0..count { put_i32(mut list, (count + i + 1).to_i32()) }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    s.put_tag(mut b, "Nodes", ["ArrayProperty", "ObjectProperty"], list.view_of(), 0)
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(0)
+    for i in 0..count {
+        let at = s.add(graph, "Graph", if i == 0 { b.view_of() } else { empty.view_of() })
+        s.d.exports[at].outer = (count * 2 + 1).to_i32()
+    }
+    for i in 0..count {
+        let at = s.add(object, "Odd$i", empty.view_of())
+        s.d.exports[at].outer = (i + 1).to_i32()
+    }
+    let _ = s.add(owner, "Owner", empty.view_of())
+    s.build()?
+    let first = s.w.pack.exports.serial(s.file.view_of(), 0)
+    for i in 1..count {
+        let row = s.w.pack.summary.exports.offset + i * s.w.pack.exports.layout.size
+        s.file.put_u32_le(row.to_u64() + 28, first.len.to_u32())
+        s.file.put_u32_le(row.to_u64() + 36, first.offset.to_u32())
+    }
+    s.open()?
+    let input = s.file.view_of()
+    for i in count..count * 2 {
+        assert s.w.is_graph_node(input, i)
+        assert s.w.graphs.listed.len() == count.to_u64()
+    }
+    // From now on the list names one object only, but nobody reads it again.
+    let end = first.offset + first.len - 12
+    for i in 0u64..count.to_u64() { s.file.put_u32_le(end - 4 * (i + 1), count + 1) }
+    for i in count..count * 2 { assert s.w.is_graph_node(s.file.view_of(), i) }
+}
+
+test "a graph's nodes are listed once each" {
+    let file = graph_file([3, 3, 1, 3, -2, 1, 3], STRING)
+    let input = file.view_of()
+    let w = test_decoder()
+    w.pack.read(input)?
+    w.begin(input)
+    let c = w.pack.exports.open(input, 1)?
+    w.doc.trail.push(.Object)
+    let stream = w.properties(mut c, 1)?
+    let nodes: Vec<i32> = []
+    w.doc.read(input, w.pack.names, w.types).listed_nodes(stream, mut nodes)
+    assert nodes == [-2, 1, 3]
+    w.clear()
+    assert w.is_graph_node(input, 2)
+}

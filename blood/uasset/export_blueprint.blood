@@ -1,0 +1,130 @@
+/// Classes that Blueprints make.
+namespace uasset
+
+/// The record of a generated class. A probe: a class with a script of its own, or with a field of a
+/// type that is not known, stays in the tail.
+fn Decoder.class_record(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool {
+    if !w.has_class_records() { return false }
+    let m = w.mark()
+    let fields = w.details.fields.len()
+    let probe = c
+    let read = try w.read_class(mut probe, mut guid)
+    // The value has what is wanted of them.
+    w.details.fields.truncate(fields)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+/// The versions since which fields are saved as `FField` and no longer chained by the objects.
+priv fn Decoder.has_class_records(w: Decoder) -> bool {
+    let s: view Summary = w.pack.summary
+    s.versions.has_known_serializers() && s.has_editor_data() && s.has_custom(.CoreObject, 4) && s.has_custom(.Framework, 29)
+}
+
+priv fn Decoder.read_class(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool fails { Failure } {
+    guid = guid_before_data(mut c)?
+    let fields = w.struct_definition(mut c, false)?
+    let open = w.doc.open_fields()
+    w.member("ChildProperties")?
+    w.list_fields(fields)?
+    w.member("FuncMap")?
+    if !w.function_map(mut c)? { return false }
+    w.member("ClassFlags")?
+    let flags = c.u32(.Whole)?
+    w.doc.uint(flags.to_u64())
+    w.member("ClassWithin")?
+    if !w.known_object(mut c)? { return false }
+    w.member("ClassConfigName")?
+    if !w.known_name(mut c)? { return false }
+    w.member("ClassGeneratedBy")?
+    if !w.known_object(mut c)? { return false }
+    w.member("Interfaces")?
+    if !w.interfaces(mut c)? { return false }
+    w.member("DeprecatedForceScriptOrder")?
+    let is_forced = c.bool(.Whole)?
+    w.doc.bool(is_forced)
+    // A name that is always `None`, and whether the class is cooked.
+    let dummy = c.name(.Whole)?
+    if w.pack.names.sym(dummy) != .None_ || c.bool(.Whole)? { return false }
+    w.member("ClassDefaultObject")?
+    if !w.known_object(mut c)? { return false }
+    w.doc.close(open)
+    true
+}
+
+priv fn Decoder.list_fields(mut w: Decoder, fields: Rows) fails { Failure } {
+    let open = w.doc.open_array(fields.len())
+    for i in fields.from..fields.to {
+        let field = w.details.fields[i]
+        let item = w.doc.open_fields()
+        w.member("Name")?
+        w.doc.name(field.name)
+        w.member("Type")?
+        w.doc.name(field.type_name)
+        w.doc.close(item)
+    }
+    w.doc.close(open)
+}
+
+priv fn Decoder.function_map(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, 12, .Whole)?
+    let open = w.doc.open_map(count)
+    for _ in 0..count { if !w.known_name(mut c)? || !w.known_object(mut c)? { return false } }
+    w.doc.close(open)
+    true
+}
+
+priv fn Decoder.interfaces(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, 12, .Whole)?
+    let open = w.doc.open_array(count)
+    for _ in 0..count {
+        let item = w.doc.open_fields()
+        w.member("Class")?
+        if !w.known_object(mut c)? { return false }
+        w.member("PointerOffset")?
+        let offset = c.i32(.Whole)?
+        w.doc.int(offset.to_i64())
+        w.member("ImplementedByK2")?
+        let is_blueprint = c.bool(.Whole)?
+        w.doc.bool(is_blueprint)
+        w.doc.close(item)
+    }
+    w.doc.close(open)
+    true
+}
+
+/// Reads a reference that has to point somewhere.
+priv fn Decoder.known_object(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let raw = c.i32(.Whole)?
+    w.doc.object(raw)
+    w.pack.has_index(PackageIndex { raw })
+}
+
+priv fn Decoder.known_name(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let name = c.name(.Whole)?
+    w.doc.name(name)
+    w.pack.names.has(name)
+}
+
+/// Reads the GUIDs that a generated class keeps for its variables, whose older tag does not say that
+/// the values are GUIDs. `false` leaves nodes behind, as a failure does.
+fn Decoder.property_guids(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let removed = c.i32(.Whole)?
+    if removed < -1 { return false }
+    if removed > 0 {
+        charge.room(c, removed.to_u32(), 8, .Whole)?
+        for _ in 0..removed.to_u32() { if !w.pack.names.has(c.name(.Whole)?) { return false } }
+    }
+    let count = c.count(.Whole)?
+    charge.room(c, count, 24, .Whole)?
+    let open = w.doc.open_map(count)
+    for _ in 0..count {
+        if !w.known_name(mut c)? { return false }
+        let at = c.run(16, .Whole)?
+        w.doc.guid(at)
+    }
+    w.doc.close(open)
+    true
+}

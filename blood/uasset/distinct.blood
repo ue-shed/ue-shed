@@ -1,0 +1,70 @@
+/// Finds the first text that repeats in a group, as the texts are read.
+namespace uasset
+
+/// A group this small, which nearly all are, is compared text by text.
+priv const FEW: u64 = 64
+/// A longer text is always looked up in the index. Without this limit a small file could have long
+/// keys that differ only at the end compared over and over.
+priv const LONG: u32 = 256
+
+/// Something that no other in its group may share its text with.
+trait Labelled { fn label(x: Self) -> Text }
+
+/// An index over groups of labelled things that lie one after the other in one list. It costs nothing
+/// until a group is large or a text is long.
+///
+/// Equal texts are found through a keyed hash and then compared in full, so equal hashes are only slow.
+struct Distinct {
+    key: std.crypto.SipKey
+    /// By hash, the last thing that has it, counted from 1. Earlier groups stay in here, because
+    /// emptying a large map for each group would let a small file take very long.
+    last: std.SecureMap<u64, u32>
+    /// For each thing the one before it with the same hash, counted from 1, or 0.
+    before: Vec<u32>
+}
+
+fn Distinct.new(key: std.crypto.SipKey) -> Distinct {
+    Distinct { key, last: std.SecureMap.with_key(key), before: [] }
+}
+
+/// Forgets the list and keeps the storage.
+fn Distinct.clear(mut d: Distinct) {
+    if d.before.is_empty() { return }
+    d.before.clear()
+    d.last.clear()
+}
+
+/// Whether nothing in the group `all[from..]` has the text `new`. When that is so, the next call must
+/// find the thing with that text at the end of the list, or a new group.
+fn Distinct.admits<T: Labelled>(mut d: Distinct, all: [T], from: u64, new: Text, input: [u8], pool: Pool) -> bool {
+    let bytes = new.bytes(input, pool)
+    if all.len - from < FEW && new.len <= LONG {
+        for i in from..all.len {
+            let label = Labelled.label(all[i])
+            if label.len == new.len && std.bytes.eq(label.bytes(input, pool), bytes) { return false }
+        }
+        return true
+    }
+    while d.before.len() < from { d.before.push(0) }
+    while d.before.len() < all.len {
+        let text = Labelled.label(all[d.before.len()]).bytes(input, pool)
+        let _ = d.link(all, from, text, input, pool)
+    }
+    d.link(all, from, bytes, input, pool)
+}
+
+/// Puts the text of the next thing in the index, unless one of its group has it.
+priv fn Distinct.link<T: Labelled>(mut d: Distinct, all: [T], from: u64, text: [u8], input: [u8], pool: Pool) -> bool {
+    let hash = d.key.hash13(text)
+    let head: u32 = 0
+    if d.last.get_view(hash) is .Some(found) { head = found.to_owned() }
+    if head <= from { head = 0 }
+    let at = head
+    while at != 0 {
+        if std.bytes.eq(Labelled.label(all[at - 1]).bytes(input, pool), text) { return false }
+        at = d.before[at - 1]
+    }
+    d.before.push(head)
+    d.last.insert(hash, d.before.len().to_u32())
+    true
+}

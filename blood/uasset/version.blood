@@ -1,0 +1,183 @@
+/// What a package was saved with, and the named versions that change a format.
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub struct Versions {
+    pub legacy_file: i32 = 0
+    pub legacy_ue3: Option<i32> = .None
+    pub ue4: i32 = 0
+    pub ue5: i32 = 0
+    pub licensee: i32 = 0
+    pub flags: u32 = 0
+}
+
+pub const CURRENT_LEGACY_FILE: i32 = -9
+pub const OLDEST_LEGACY_FILE: i32 = -2
+pub const OLDEST_UE4: i32 = 214
+pub const LATEST_UE4: i32 = 522
+pub const LATEST_UE5: i32 = 1018
+
+/// Tags before `COMPLETE_TYPE_NAME` spell a type out in tag fields of their own.
+@inline
+pub fn Versions.has_legacy_tags(v: Versions) -> bool {
+    v.ue4 == 522 && (v.ue5 == 0 || (v.ue5 >= 1000 && v.ue5 < ue5.COMPLETE_TYPE_NAME))
+}
+
+@inline
+pub fn Versions.is_ue4(v: Versions, version: i32) -> bool { v.ue4 >= version }
+
+@inline
+pub fn Versions.is_ue5(v: Versions, version: i32) -> bool { v.ue5 >= version }
+
+/// Whether this is UE 4 or a UE 5 version up to the latest one known, which the structs with serializers
+/// of their own were checked for.
+@inline
+pub fn Versions.has_known_serializers(v: Versions) -> bool { v.ue5 == 0 || (v.ue5 >= 1000 && v.ue5 <= LATEST_UE5) }
+
+/// Whether every bit of `flag` is set.
+@inline
+pub fn Versions.has_flag(v: Versions, flag: u32) -> bool { (v.flags & flag) == flag }
+
+pub fn Versions.is_unversioned(v: Versions) -> bool { v.ue4 == 0 && v.ue5 == 0 && v.licensee == 0 }
+
+@derive(Copy, Eq, Show)
+pub struct CustomVersion {
+    pub key: Guid
+    pub version: i32
+    pub friendly_name: Option<Text> = .None
+}
+
+/// The custom versions whose value changes how this parser reads something. The keys are in
+/// `uasset.custom`.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Custom {
+    Editor
+    FortniteMain
+    FortniteRelease
+    Mobile
+    Niagara
+    Release
+    Rendering
+    SpecialProject
+    InstancedStruct
+    PropertyBag
+    CoreObject
+    Framework
+    Sequencer
+    Ue5Release
+    Ue5Main
+}
+
+/// By [[Custom]].
+priv const KEYS: [Guid; 15] = [
+    custom.EDITOR, custom.FORTNITE_MAIN, custom.FORTNITE_RELEASE, custom.MOBILE, custom.NIAGARA,
+    custom.RELEASE, custom.RENDERING, custom.SPECIAL_PROJECT, custom.INSTANCED_STRUCT,
+    custom.PROPERTY_BAG, custom.CORE_OBJECT, custom.FRAMEWORK, custom.SEQUENCER, custom.UE5_RELEASE,
+    custom.UE5_MAIN,
+]
+
+pub fn Custom.key(c: Custom) -> Guid { KEYS[std.arena.Ordinal.index(c)] }
+
+/// A package's custom versions in saved order. The ones in [[Custom]] are also kept by themselves,
+/// because decoders ask for them at every value and a package can list thousands.
+pub struct CustomVersions {
+    priv rows: Vec<CustomVersion> = []
+    priv known: [Option<i32>; 15] = [.None; 15]
+}
+
+pub fn CustomVersions.all(v: CustomVersions) -> [CustomVersion] { v.rows.view_of() }
+
+@inline
+pub fn CustomVersions.of(v: CustomVersions, c: Custom) -> Option<i32> { v.known[std.arena.Ordinal.index(c)] }
+
+pub fn CustomVersions.clear(mut v: CustomVersions) {
+    v.rows.clear()
+    v.known = [.None; 15]
+}
+
+pub fn CustomVersions.reserve(mut v: CustomVersions, count: u64) { v.rows.reserve(count) }
+
+/// Of two rows with one key, the first counts.
+pub fn CustomVersions.add(mut v: CustomVersions, row: CustomVersion) {
+    for i in 0..KEYS.len { if KEYS[i] == row.key && v.known[i] is .None { v.known[i] = .Some(row.version) } }
+    v.rows.push(row)
+}
+
+/// The version saved under `key`, for a host's own keys. This scans; [[Summary.custom_version]] does not.
+pub fn custom_version(versions: [CustomVersion], key: Guid) -> Option<i32> {
+    for v in versions { if v.key == key { return .Some(v.version) } }
+    .None
+}
+
+namespace uasset.package_flag
+
+pub const COOKED: u32 = 0x0000_0200
+pub const UNVERSIONED_PROPERTIES: u32 = 0x0000_2000
+pub const REQUIRES_LOCALIZATION_GATHER: u32 = 0x0004_0000
+pub const FILTER_EDITOR_ONLY: u32 = 0x8000_0000
+
+/// `EUnrealEngineObjectUE4Version`, only the versions this parser asks about.
+namespace uasset.ue4
+
+pub const WORLD_LEVEL_INFO: i32 = 224
+pub const CHANGE_SETARRAY_BYTECODE: i32 = 303
+pub const LOCALIZATION_GATHER_FLAGGING: i32 = 320
+pub const CHUNK_ID_ARRAY: i32 = 326
+pub const ENGINE_VERSION_OBJECT: i32 = 336
+pub const LOAD_FOR_EDITOR_GAME: i32 = 365
+pub const STRING_ASSET_REFERENCES_MAP: i32 = 384
+pub const COMPATIBLE_ENGINE_VERSION: i32 = 444
+pub const EVENTGRAPH_FASTCALLS: i32 = 451
+pub const TEXT_IN_PACKAGES: i32 = 459
+pub const COOKED_ASSETS_IN_EDITOR: i32 = 485
+pub const DIALOGUE_WAVE_NAMESPACE: i32 = 486
+pub const NAME_HASHES: i32 = 504
+pub const PRELOAD_DEPENDENCIES: i32 = 507
+pub const TEMPLATE_INDEX: i32 = 508
+pub const SEARCHABLE_NAMES: i32 = 510
+pub const EXPORT_SIZES_64BIT: i32 = 511
+pub const SOFT_OBJECT_PATH: i32 = 514
+pub const LOCALIZATION_ID: i32 = 516
+pub const PACKAGE_OWNER: i32 = 518
+pub const NON_OUTER_PACKAGE_IMPORT: i32 = 520
+pub const DEPENDENCY_FLAGS: i32 = 521
+
+/// `EUnrealEngineObjectUE5Version`, only the versions this parser asks about.
+namespace uasset.ue5
+
+pub const NAMES_FROM_EXPORT_DATA: i32 = 1001
+pub const PAYLOAD_TOC: i32 = 1002
+pub const OPTIONAL_RESOURCES: i32 = 1003
+pub const LARGE_WORLD_COORDINATES: i32 = 1004
+pub const REMOVE_EXPORT_PACKAGE_GUID: i32 = 1005
+pub const EXPORT_IS_INHERITED: i32 = 1006
+pub const TOP_LEVEL_ASSET_PATHS: i32 = 1007
+pub const SOFT_OBJECT_PATH_LIST: i32 = 1008
+pub const DATA_RESOURCES: i32 = 1009
+pub const SCRIPT_SERIALIZATION_OFFSET: i32 = 1010
+pub const TAG_EXTENSIONS: i32 = 1011
+pub const COMPLETE_TYPE_NAME: i32 = 1012
+pub const PACKAGE_BUILD_DEPENDENCIES: i32 = 1013
+pub const METADATA_OFFSET: i32 = 1014
+pub const VERSE_CELLS: i32 = 1015
+pub const PACKAGE_SAVED_HASH: i32 = 1016
+pub const IMPORT_TYPE_HIERARCHIES: i32 = 1018
+
+/// The keys of [[Custom]].
+namespace uasset.custom
+
+pub const EDITOR: uasset.Guid = uasset.Guid { a: 0xE4B0_68ED, b: 0xF494_42E9, c: 0xA231_DA0B, d: 0x2E46_BB41 }
+pub const FORTNITE_MAIN: uasset.Guid = uasset.Guid { a: 0x601D_1886, b: 0xAC64_4F84, c: 0xAA16_D3DE, d: 0x0DEA_C7D6 }
+pub const FORTNITE_RELEASE: uasset.Guid = uasset.Guid { a: 0xE708_6368, b: 0x6B23_4C58, c: 0x8439_1B70, d: 0x1626_5E91 }
+pub const MOBILE: uasset.Guid = uasset.Guid { a: 0xB02B_49B5, b: 0xBB20_44E9, c: 0xA304_32B7, d: 0x52E4_0360 }
+pub const NIAGARA: uasset.Guid = uasset.Guid { a: 0xFCF5_7AFA, b: 0x5076_4283, c: 0xB9A9_E658, d: 0xFFA0_2D32 }
+pub const RELEASE: uasset.Guid = uasset.Guid { a: 0x9C54_D522, b: 0xA826_4FBE, c: 0x9421_0746, d: 0x61B4_82D0 }
+pub const RENDERING: uasset.Guid = uasset.Guid { a: 0x12F8_8B9F, b: 0x8875_4AFC, c: 0xA67C_D90C, d: 0x383A_BD29 }
+pub const SPECIAL_PROJECT: uasset.Guid = uasset.Guid { a: 0x59DA_5D52, b: 0x1232_4948, c: 0xB878_5978, d: 0x70B8_E98B }
+pub const INSTANCED_STRUCT: uasset.Guid = uasset.Guid { a: 0xE21E_1CAA, b: 0xAF47_425E, c: 0x89BF_6AD4, d: 0x4C44_A8BB }
+pub const PROPERTY_BAG: uasset.Guid = uasset.Guid { a: 0x134A_157E, b: 0xD5E2_49A3, c: 0x8D4E_843C, d: 0x98FE_9E31 }
+pub const CORE_OBJECT: uasset.Guid = uasset.Guid { a: 0x375E_C13C, b: 0x06E4_48FB, c: 0xB500_84F0, d: 0x262A_717E }
+pub const FRAMEWORK: uasset.Guid = uasset.Guid { a: 0xCFFC_743F, b: 0x43B0_4480, c: 0x9391_14DF, d: 0x171D_2073 }
+pub const SEQUENCER: uasset.Guid = uasset.Guid { a: 0x7B5A_E74C, b: 0xD270_4C10, c: 0xA958_5798, d: 0x0B21_2A5A }
+pub const UE5_RELEASE: uasset.Guid = uasset.Guid { a: 0xD89B_5E42, b: 0x24BD_4D46, c: 0x8412_ACA8, d: 0xDF64_1779 }
+pub const UE5_MAIN: uasset.Guid = uasset.Guid { a: 0x697D_D581, b: 0xE64F_41AB, c: 0xAA4A_51EC, d: 0xBEB7_B628 }

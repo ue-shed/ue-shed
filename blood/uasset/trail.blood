@@ -1,0 +1,69 @@
+/// Where in a value the decoder is, kept so that a failure can name the place.
+///
+/// Push on the way in and pop on the way out of success. A failure leaves its steps in place, which
+/// is what the report reads, so whoever catches one rewinds to a mark taken before the attempt.
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// The object being decoded. Its path is given when the report is made.
+    Object
+    /// A property, which starts the path again at `Property.<name>`.
+    Record { name: NameRef }
+    /// A fixed name.
+    Field { field: Field }
+    /// `<field>[<index>]<tail>`.
+    Item { field: Field, index: u32, tail: Field }
+    /// `.<text>`, for a name that comes from a schema or a file.
+    Named { text: Text }
+    /// `.Parameters[<index>]` of a type name.
+    TypeParameter { index: u32 }
+    /// `<field>@<at>`, a byte offset.
+    Position { field: Field, at: u32 }
+}
+
+pub struct Trail { priv steps: Vec<Step> }
+
+pub fn Trail.new() -> Trail { Trail { steps: [] } }
+
+@inline
+pub fn Trail.push(mut t: Trail, step: Step) { t.steps.push(step) }
+
+/// Changes the last step, as a loop does for each element. Only change a step you pushed yourself.
+@inline
+pub fn Trail.replace(mut t: Trail, step: Step) {
+    let n = t.steps.len()
+    if n > 0 { t.steps[n - 1] = step }
+}
+
+@inline
+pub fn Trail.pop(mut t: Trail) {
+    let n = t.steps.len()
+    if n > 0 { t.steps.truncate(n - 1) }
+}
+
+/// The last step before `len`, which came from [[Trail.len]].
+@inline
+fn Trail.top(t: Trail, len: u64) -> Option<Step> {
+    if len == 0 || len > t.steps.len() { return .None }
+    .Some(t.steps[len - 1])
+}
+
+@inline
+pub fn Trail.len(t: Trail) -> u64 { t.steps.len() }
+
+/// Drops the steps past `len`, which came from [[Trail.len]].
+@inline
+pub fn Trail.rewind(mut t: Trail, len: u64) { t.steps.truncate(len) }
+
+pub fn Trail.clear(mut t: Trail) { t.steps.clear() }
+
+/// The steps that make up the path: everything from the last one that starts it again.
+pub fn Trail.active(t: Trail) -> [Step] {
+    let from = t.steps.len()
+    while from > 0 {
+        from -= 1
+        if t.steps[from] is .Record(_) || t.steps[from] is .Object { break }
+    }
+    t.steps[from..]
+}

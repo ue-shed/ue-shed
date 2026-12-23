@@ -1,0 +1,468 @@
+namespace uasset
+
+/// A decoder and the start of an input that holds the names "None", "Table" and "Word".
+struct Sample { w: Decoder, input: std.bytes.Bytes, from: u64 }
+
+fn Sample.new(ue5_version: i32) -> Sample fails { Failure } {
+    let w = test_decoder()
+    let input = std.bytes.Bytes.new()
+    for text in ["None", "Table", "Word"] { put_text(mut input, text) }
+    w.pack.summary.versions = Versions { legacy_file: -7, legacy_ue3: .None, ue4: 522, ue5: ue5_version, licensee: 0, flags: 0 }
+    w.pack.names.clear()
+    let c = cursor.Cur.over(input.view_of())?
+    for _ in 0..3 { w.pack.names.read(mut c, .Whole)? }
+    w.begin(input.view_of())
+    let from = input.len()
+    Sample { w, input, from }
+}
+
+fn Sample.set_custom(mut s: Sample, key: Guid, version: i32) {
+    s.w.pack.summary.custom_versions.add(CustomVersion { key, version, friendly_name: .None })
+}
+
+/// What reading `payload` gives: the rendered text and how much of `payload` was left, or the error. A read
+/// that did not succeed must have left nothing once it is undone.
+fn Sample.outcome(mut s: Sample, payload: [u8], saved: bool) -> str fails { Failure } {
+    s.input.truncate(s.from)
+    s.input.push_bytes(payload)
+    let input = s.input.view_of()
+    let whole = cursor.Cur.over(input)?
+    let c = whole.child(s.from, payload.len, .Whole)?
+    s.w.doc.trail.push(.Object)
+    let before = s.w.mark()
+    let nodes = s.w.doc.len()
+    let read = if saved { try s.w.saved_text(mut c) } else { try s.w.text(mut c) }
+    match read {
+        .Ok(_) => {
+            let r = s.w.doc.read(input, s.w.pack.names, s.w.types)
+            let said = if r.value(nodes) is .FText(text) { std.text.from_utf8_lossy(r.text(text.source)) } else { "no text" }
+            s.w.clear()
+            "$said +${c.left()}"
+        }
+        .Err(f) => {
+            let scene = Scene { input, names: s.w.pack.names, pool: s.w.doc.pool, object: "Text" }
+            let said = scene.error(f, s.w.doc.trail.active())
+            s.w.undo(before)
+            assert s.w.doc.len() == nodes && s.w.doc.pool.len() == 0 && s.w.doc.trail.len() == 1
+            s.w.clear()
+            said
+        }
+    }
+}
+
+/// The same for a formatted text of a property, tried again with a budget as the record's reader does.
+fn Sample.rendered(mut s: Sample, payload: [u8], budget: u64) -> str fails { Failure } {
+    s.w.text_budget = .Some(budget)
+    let said = s.outcome(payload, false)?
+    assert s.w.text_budget is .None
+    said
+}
+
+fn put_base_text(mut b: std.bytes.Bytes, source: view str) {
+    b.push_u32_le(0)
+    b.push_byte(0)
+    put_text(mut b, "Fixture")
+    put_text(mut b, "Key")
+    put_text(mut b, source)
+}
+
+fn base_text_of(source: view str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_base_text(mut b, source)
+    b
+}
+
+/// A format with texts as its arguments, which have names when `named`.
+priv fn format_of(named: bool, format: [u8], names: [str], arguments: [str]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0)
+    b.push_byte(if named { 1 } else { 2 })
+    b.push_bytes(format)
+    b.push_u32_le(arguments.len.to_u32())
+    for i in 0..arguments.len {
+        if named { put_text(mut b, names[i]) }
+        b.push_byte(4)
+        put_base_text(mut b, arguments[i])
+    }
+    b
+}
+
+fn ordered(format: view str, arguments: [str]) -> std.bytes.Bytes { format_of(false, base_text_of(format).view_of(), [], arguments) }
+
+test "formats render each placeholder once, and every truncation is refused" {
+    for version in [0i32, 1017, 1018] {
+        let s = Sample.new(version)?
+        for named in [true, false] {
+            let format = base_text_of(if named { "<{A}> {B}" } else { "<{0}> {1}" })
+            let bytes = format_of(named, format.view_of(), ["A", "B"], ["{B}", "second"])
+            assert s.rendered(bytes.view_of(), 1000)? == "<{B}> second +0"
+            for end in 5..bytes.len() { assert s.rendered(bytes.view_of()[..end], 1000)?.contains("unsupported") }
+            assert s.outcome(bytes.view_of(), false)?.contains("unsupported")
+        }
+    }
+}
+
+test "what follows a format is left to the caller" {
+    let s = Sample.new(1018)?
+    let bytes = ordered("Literal", [])
+    bytes.push_byte(7)
+    assert s.rendered(bytes.view_of(), 1000)? == "Literal +1"
+}
+
+test "pipes and escapes follow the token rules of Unreal" {
+    let s = Sample.new(1018)?
+    let accepted: [(str, str); 6] = [
+        ("{0}|{1}", "Left|Right"), ("{0}|Group|{1}", "Left|Group|Right"),
+        ("`{literal`} `{0`} {0} `| ``", "{literal} {0} Left | `"),
+        ("Plain |plural(one=a,other=b) {0}", "Plain |plural(one=a,other=b) Left"), ("{0}|", "Left|"), ("", ""),
+    ]
+    for (format, wanted) in accepted {
+        assert s.rendered(ordered(format, ["Left", "Right"]).view_of(), 1000)? == "$wanted +0"
+    }
+    for format in [
+        "{0}|plural(one=a,other=b)", "{0}|custom(x)", "|gender(a,b,c)", "`x{0}", "{0}`", "{missing}",
+        "{0", "0}", "{}", "{00}", "{2}", "{99999999999}",
+    ] {
+        assert s.rendered(ordered(format, ["Left", "Right"]).view_of(), 1000)?.contains("unsupported")
+    }
+    // The letters of a modifier's name are those of any script.
+    for (letter, is_word) in [(0xE9u16, true), (0x732B, true), (0x2603, false)] {
+        let format = std.bytes.Bytes.new()
+        format.push_bytes([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+        put_i32(mut format, -5)
+        for unit in [124u16, letter, 40, 41, 0] { format.push_u16_le(unit) }
+        assert s.rendered(format_of(false, format.view_of(), [], []).view_of(), 1000)?.contains("unsupported") == is_word
+    }
+}
+
+test "a format refuses numbers, repeated names and texts nested too deep" {
+    let s = Sample.new(1018)?
+    let number = ordered("{0}", [])
+    number.truncate(number.len() - 4)
+    number.push_u32_le(1)
+    number.push_byte(0)
+    number.push_u64_le(42)
+    assert s.rendered(number.view_of(), 1000)?.contains("unsupported")
+    let twice = format_of(true, base_text_of("{A}").view_of(), ["A", "A"], ["first", "second"])
+    assert s.rendered(twice.view_of(), 1000)?.contains("unsupported")
+    for depth in [15u64, 16] {
+        let nested = base_text_of("Leaf")
+        for _ in 0..depth { nested = format_of(false, nested.view_of(), [], []) }
+        assert (s.rendered(nested.view_of(), 1000)? == "Leaf +0") == (depth == 15)
+    }
+}
+
+test "rendering spends the budget and never exceeds it" {
+    let s = Sample.new(1018)?
+    let bytes = ordered("{0}{0}", ["1234"])
+    assert s.rendered(bytes.view_of(), 8)? == "12341234 +0"
+    assert s.rendered(bytes.view_of(), 7)?.contains("unsupported")
+    // What one text spent the next cannot.
+    let input = s.input
+    input.truncate(s.from)
+    input.push_bytes(bytes.view_of())
+    input.push_bytes(bytes.view_of())
+    let c = cursor.Cur.over(input.view_of())?
+    c.seek(s.from, .Whole)?
+    s.w.text_budget = .Some(10)
+    assert s.w.text(mut c)?
+    assert s.w.text_budget == .Some(2)
+    assert (try s.w.text(mut c)) is .Err(_)
+    assert !(s.w.text_budget is .None)
+}
+
+test "a text without a history says whether it has words in newer packages" {
+    for version in [31i32, 32] {
+        let s = Sample.new(0)?
+        s.set_custom(custom.EDITOR, version)
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(0)
+        b.push_byte(255)
+        if version == 32 {
+            b.push_u32_le(1)
+            put_text(mut b, "Words")
+        }
+        assert s.outcome(b.view_of(), false)? == (if version == 32 { "Words +0" } else { " +0" })
+        if version == 32 {
+            b.set(5, 2)
+            assert s.outcome(b.view_of(), false)?.contains("while reading Text.CultureInvariant: serialized bool must be 0 or 1, got 2")
+        }
+    }
+}
+
+test "a text from a string table names it" {
+    let s = Sample.new(1018)?
+    for index in [1u32, 9] {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(0)
+        b.push_byte(11)
+        put_name(mut b, index, 0)
+        put_text(mut b, "Farewell")
+        if index == 1 {
+            assert s.outcome(b.view_of(), false)? == " +0"
+            assert s.outcome(b.view_of(), true)? == " +0"
+        } else {
+            assert !s.outcome(b.view_of(), false)?.ends_with("+0")
+            // A pin reads the key before it looks the table up.
+            assert s.outcome(b.view_of(), true)?.contains("unresolved table ID")
+            assert s.outcome(b.view_of()[..b.len() - 1], true)?.contains("while reading Text.Key.Length")
+        }
+    }
+}
+
+test "translator notes follow the words where the package has them" {
+    for version in [259i32, 260] {
+        let s = Sample.new(1018)?
+        s.set_custom(custom.FORTNITE_MAIN, version)
+        let b = base_text_of("Words")
+        put_text(mut b, "Note")
+        assert s.outcome(b.view_of(), true)? == (if version == 260 { "Words +0" } else { "Words +9" })
+        assert s.outcome(b.view_of(), false)? == (if version == 260 { "Words +0" } else { "Words +9" })
+    }
+}
+
+/// A pin's format with the arguments `(name, kind, bits)`.
+priv fn pin_format(format: view str, map_framing: bool, arguments: [(str, u8, u64)]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0)
+    b.push_byte(1)
+    put_base_text(mut b, format)
+    if map_framing { b.push_u32_le(0) }
+    b.push_u32_le(arguments.len.to_u32())
+    for (name, kind, bits) in arguments {
+        put_text(mut b, name)
+        b.push_byte(kind)
+        if kind == 2 { b.push_u32_le(bits.to_u32()) } else if kind == 4 { put_base_text(mut b, "{Whole}") } else { b.push_u64_le(bits) }
+    }
+    b
+}
+
+test "a pin's format puts in numbers, and later arguments replace inside earlier ones" {
+    let s = Sample.new(1018)?
+    let arguments: [(str, u8, u64); 6] = [
+        ("Text", 4, 0), ("Whole", 0, (-5i64).to_u64()), ("Count", 1, std.u64.MAX), ("Small", 2, 0x3DCC_CCCD),
+        ("Large", 3, 0x4480_0000_0000_0000), ("Gender", 5, 2),
+    ]
+    for map_framing in [false, true] {
+        let b = pin_format("{Text} {Count} {Small} {Large} {Gender} {Text} {Other", map_framing, arguments)
+        assert s.outcome(b.view_of(), true)? == "-5 18446744073709551615 0.1 9444732965739290000000 2 -5 {Other +0"
+        // Cut after the number of keys to remove, it is a format without arguments.
+        let accepted: u32 = 0
+        for end in 0..b.len() { if s.outcome(b.view_of()[..end], true)?.ends_with("+0") { accepted += 1 } }
+        assert accepted == (if map_framing { 1u32 } else { 0 })
+    }
+    let bad = pin_format("{A}", false, [("A", 6, 0)])
+    assert s.outcome(bad.view_of(), true)?.contains("Text.Arguments[0].Value")
+}
+
+test "pin texts nest sixteen deep and no deeper" {
+    let s = Sample.new(1018)?
+    for depth in [15u64, 16, 40] {
+        let b = std.bytes.Bytes.new()
+        for _ in 0..depth { b.push_bytes([0, 0, 0, 0, 1]) }
+        put_base_text(mut b, "Leaf")
+        for _ in 0..depth { b.push_u64_le(0) }
+        assert (s.outcome(b.view_of(), true)? == "Leaf +${depth * 4}") == (depth == 15)
+    }
+}
+
+test "damaged texts never trap or leave anything behind" {
+    let s = Sample.new(1018)?
+    s.set_custom(custom.EDITOR, 40)
+    let samples = [
+        ordered("{0} and {1}", ["One", "Two"]), format_of(true, base_text_of("{A}").view_of(), ["A"], ["One"]),
+        pin_format("{A} {B}", false, [("A", 4, 0), ("B", 3, 7)]), base_text_of("Words"),
+    ]
+    let read: u64 = 0
+    for sample in samples {
+        for i in 0..mutant_count(sample.len(), 1) {
+            let m = mutant(sample.view_of(), 1, i)
+            let _ = s.outcome(m.view_of(), true)?
+            let _ = s.rendered(m.view_of(), 1000)?
+            read += 1
+        }
+    }
+    assert read > 1000
+}
+
+test "a full document stays full without a trap" {
+    let s = Sample.new(1018)?
+    let sample = pin_format("{A} {B}", false, [("A", 4, 0), ("B", 3, 7)])
+    let property = ordered("{0} and {1}", ["One", "Two"])
+    s.w.doc.max_nodes = 3
+    s.w.clear()
+    for payload in [sample.view_of(), property.view_of()] {
+        s.input.truncate(s.from)
+        s.input.push_bytes(payload)
+        let c = cursor.Cur.over(s.input.view_of())?
+        c.seek(s.from, .Whole)?
+        let again = c
+        let _ = try s.w.saved_text(mut c)
+        s.w.text_budget = .Some(1000)
+        let _ = try s.w.text(mut again)
+        assert s.w.doc.is_full() && s.w.doc.len() <= 3
+        s.w.clear()
+    }
+}
+
+@overflow(wrap)
+priv fn next_random(mut state: u64) -> u64 {
+    state += 0x9E37_79B9_7F4A_7C15
+    let z = state
+    z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB
+    z ^ (z >> 31)
+}
+
+/// The digests are of what Rust's `Display` prints for the same numbers.
+test "numbers show as Rust shows them" {
+    let state: u64 = 1
+    let singles = Digest.new()
+    let doubles = Digest.new()
+    let short = Digest.new()
+    // Doubles between 2^40 and 2^64, many of which lie halfway between two shortest forms.
+    let halves = Digest.new()
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..200000 {
+        let bits = next_random(mut state)
+        out.clear()
+        push_f32_plain(mut out, std.f32.from_bits((bits & 0xFFFF_FFFF).to_u32()))
+        singles.add(std.text.from_utf8_lossy(out.view_of()))
+        out.clear()
+        push_f64_plain(mut out, std.f64.from_bits(bits))
+        doubles.add(std.text.from_utf8_lossy(out.view_of()))
+        let half = (bits & 0x800F_FFFF_FFFF_FFFF) | ((1063 + (bits >> 52) % 24) << 52)
+        out.clear()
+        push_f64_plain(mut out, std.f64.from_bits(half))
+        halves.add(std.text.from_utf8_lossy(out.view_of()))
+        let scales: [f64; 4] = [1.0, 10.0, 100.0, 1000.0]
+        let scale = scales[i % 4]
+        let v = ((bits % 2000001).to_f64() - 1000000.0) / scale
+        out.clear()
+        push_f32_plain(mut out, v.to_f32())
+        short.add(std.text.from_utf8_lossy(out.view_of()))
+        out.clear()
+        push_f64_plain(mut out, v)
+        short.add(std.text.from_utf8_lossy(out.view_of()))
+    }
+    assert halves.hash == 0x3843_F926_BD41_ADDA
+    assert singles.hash == 0xC6DE_978F_CEF8_186F
+    assert doubles.hash == 0xDF8A_2644_DDA4_8A04
+    assert short.hash == 0x3087_E74B_CC4F_F4DB
+}
+
+test "extreme numbers show in full" {
+    for (bits, wanted) in [
+        (0u32, "0"), (0x8000_0000, "-0"), (0x3F80_0000, "1"), (0x5015_02F9, "10000000000"), (0x33D6_BF95, "0.0000001"),
+        (0x7F7F_FFFF, "340282350000000000000000000000000000000"), (1, "0.000000000000000000000000000000000000000000001"),
+        (0x7FC0_0000, "NaN"), (0xFFC0_0000, "NaN"), (0x7F80_0000, "inf"), (0xFF80_0000, "-inf"),
+        // Halfway between two shortest forms.
+        (0xC9B0_E82A, "-1449221.3"), (0x480B_A928, "143012.63"),
+    ] {
+        let out = std.bytes.Bytes.new()
+        push_f32_plain(mut out, std.f32.from_bits(bits))
+        assert std.text.from_utf8_lossy(out.view_of()) == wanted
+    }
+}
+
+/// The digest is of every character that `char::is_alphanumeric` of Rust 1.100 accepts.
+test "words of modifiers are made of the same characters as in Rust" {
+    let accepted = Digest.new()
+    for scalar in 0u32..0x11_0000 {
+        if scalar >= 0xD800 && scalar < 0xE000 { continue }
+        if std.text.is_alphanumeric(std.text.Char(scalar)) { accepted.add("$scalar") }
+    }
+    assert accepted.count == 161939
+    assert accepted.hash == 0x3113_BD12_8204_2631
+}
+
+/// Reads `payload` as a pin's text that may write `room` bytes while it is filled in. Gives its source and
+/// what is left of `room`, or the error.
+priv fn Sample.filled(mut s: Sample, payload: [u8], room: u64) -> str fails { Failure } {
+    let left = room
+    let c = cursor.Cur.over(payload)?
+    s.w.doc.trail.push(.Object)
+    let read = try s.w.saved_text_within(mut c, mut left)
+    let said = ""
+    if read is .Err(f) {
+        said = Scene { input: payload, names: s.w.pack.names, pool: s.w.doc.pool, object: "Text" }.error(f, s.w.doc.trail.active())
+    } else {
+        let r = s.w.doc.read(payload, s.w.pack.names, s.w.types)
+        if r.value(0) is .FText(text) { said = "${std.text.from_utf8_lossy(r.text(text.source))} -$left" }
+    }
+    s.w.clear()
+    said
+}
+
+priv const TOO_MUCH: str = "Text writes more than 268435456 bytes while its arguments are filled in"
+
+test "what replacements write is limited, though the last one empties the text" {
+    let s = Sample.new(1018)?
+    // The text is 3 bytes long, then 6, 12, 24 and 48, and then empty.
+    let names: [str; 5] = ["a", "a", "a", "a", "a"]
+    let bytes = format_of(true, base_text_of("{a}").view_of(), names, ["{a}{a}", "{a}{a}", "{a}{a}", "{a}{a}", ""])
+    assert s.filled(bytes.view_of(), 90)? == " -0"
+    for room in [0u64, 5, 89] { assert s.filled(bytes.view_of(), room)? == TOO_MUCH }
+    // The end behind the last replacement counts too, and a text without one costs nothing.
+    let tail = format_of(true, base_text_of("{a}tail").view_of(), ["a"], ["1"])
+    assert s.filled(tail.view_of(), 5)? == "1tail -0"
+    assert s.filled(tail.view_of(), 4)? == TOO_MUCH
+    let plain = format_of(true, base_text_of("{b}tail").view_of(), ["a"], ["1"])
+    assert s.filled(plain.view_of(), 0)? == "{b}tail -0"
+}
+
+test "a text shares its room with the texts inside it" {
+    let s = Sample.new(1018)?
+    let inner = format_of(true, base_text_of("{a}").view_of(), ["a"], ["1234"])
+    let outer = format_of(true, inner.view_of(), ["b"], ["5"])
+    assert s.filled(outer.view_of(), 4)? == "1234 -0"
+    let both = format_of(true, format_of(true, base_text_of("{a}{b}").view_of(), ["a"], ["1234"]).view_of(), ["b"], ["5"])
+    assert s.filled(both.view_of(), 12)? == "12345 -0"
+    assert s.filled(both.view_of(), 11)? == TOO_MUCH
+}
+
+test "only a pin's finished text needs room in the pool" {
+    let s = Sample.new(1018)?
+    let bytes = format_of(true, base_text_of("{a}").view_of(), ["a", "a"], ["{a}{a}", ""])
+    s.w.doc.pool.limit = 0
+    assert s.outcome(bytes.view_of(), true)? == " +0"
+    let kept = format_of(true, base_text_of("{a}").view_of(), ["a", "a"], ["{a}{a}", "xy"])
+    s.w.doc.pool.limit = 3
+    assert s.outcome(kept.view_of(), true)?.contains("decoded text exceeds")
+    s.w.doc.pool.limit = 4
+    assert s.outcome(kept.view_of(), true)? == "xyxy +0"
+}
+
+test "names that are empty, repeated or joined up on the way are replaced in order" {
+    let s = Sample.new(1018)?
+    let cases: [(str, [str; 2], [str; 2], str); 7] = [
+        ("{}}", ["", "x"], ["{x", "1"], "1"), ("{a}", ["a", "a"], ["{a}!", "z"], "z!"), ("{a}", ["b", "a"], ["1", "{b}"], "{b}"),
+        ("x{a}{b}", ["a", "b"], ["", "2"], "x2"), ("{{a}}", ["a", "1"], ["1", "2"], "2"), ("{a{b}", ["b", "a1"], ["1}", "3"], "3"),
+        ("} {a}", ["{a", "a"], ["1", "2"], "} 2"),
+    ]
+    for (format, names, values, wanted) in cases {
+        let bytes = format_of(true, base_text_of(format).view_of(), names, values)
+        assert s.outcome(bytes.view_of(), true)? == "$wanted +0"
+    }
+}
+
+/// Searching the text for each of them would take minutes.
+test "arguments cost nothing in a long text without a placeholder" {
+    let s = Sample.new(1018)?
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    b.push_u32_le(0xFF_0001)
+    let block = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    assert block.len == 128
+    for _ in 0..0xFF_0000u32 / 128 { b.push_str(block) }
+    b.push_byte(0)
+    b.push_u32_le(400000)
+    for _ in 0..400000u32 {
+        put_text(mut b, "a")
+        b.push_byte(0)
+        b.push_u64_le(7)
+    }
+    let c = cursor.Cur.over(b.view_of())?
+    assert s.w.saved_text(mut c)?
+    assert c.left() == 0 && s.w.doc.pool.len() == 0
+}

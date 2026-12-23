@@ -1,0 +1,371 @@
+/// The `header` lines: one for each section of a package that was read, or one for the failure.
+namespace dump
+
+/// Storage for the sections, reused from package to package.
+pub struct Header {
+    priv metadata: uasset.Metadata
+    priv depends: uasset.Dependencies
+    priv gathered: uasset.GatheredTexts
+    /// For paths, which are built when they are written.
+    priv path: std.bytes.Bytes
+}
+
+pub fn Header.new() -> Header {
+    Header {
+        metadata: uasset.Metadata.new(HOST_KEY)
+        depends: uasset.Dependencies.new()
+        gathered: uasset.GatheredTexts.new()
+        path: std.bytes.Bytes.new()
+    }
+}
+
+/// Writes the line of a package that was refused.
+pub fn write_refusal(mut o: Output, p: uasset.Package, index: u64, input: [u8], f: uasset.Failure) {
+    o.value.begin()
+    write_error(mut o.value, p, input, p.names.pool, [], f)
+    o.header_line(index, "parse_error", .Some(f.fault.kind()))
+}
+
+/// Writes the eight lines of a package that was read.
+pub fn Header.write(mut h: Header, mut o: Output, p: uasset.Package, index: u64, input: [u8]) {
+    o.value.begin_ok()
+    write_summary(mut o.value, p.summary, input, p.names.pool)
+    o.value.close()
+    o.header_line(index, "summary", .None)
+
+    o.value.begin_ok()
+    o.value.open()
+    for i in 0..p.names.len() {
+        o.value.string(p.names.base(input, uasset.NameRef { index: i, number: 0 }) ?? b"")
+    }
+    o.value.close()
+    o.value.close()
+    o.header_line(index, "names", .None)
+
+    o.value.begin_ok()
+    o.value.open()
+    for path in p.soft_paths {
+        h.path.clear()
+        p.push_soft_path(input, path, mut h.path)
+        o.value.string(h.path.view_of())
+    }
+    o.value.close()
+    o.value.close()
+    o.header_line(index, "soft_object_paths", .None)
+
+    o.value.begin_ok()
+    o.value.open()
+    for i in 0..p.imports.len() { write_import(mut o.value, p, input, i, mut h.path) }
+    o.value.close()
+    o.value.close()
+    o.header_line(index, "imports", .None)
+
+    o.value.begin_ok()
+    o.value.open()
+    for i in 0..p.exports.len() { write_export(mut o.value, p, input, i, mut h.path) }
+    o.value.close()
+    o.value.close()
+    o.header_line(index, "exports", .None)
+
+    h.write_metadata(mut o, p, index, input)
+    h.write_dependencies(mut o, p, index, input)
+    h.write_gathered(mut o, p, index, input)
+}
+
+priv fn Canon.begin_ok(mut k: Canon) {
+    k.begin()
+    k.open_tag("ok")
+}
+
+priv fn Header.write_metadata(mut h: Header, mut o: Output, p: uasset.Package, index: u64, input: [u8]) {
+    let failure: Option<uasset.Failure> = .None
+    let present = h.metadata.read(p, input) catch { f => { failure = .Some(f); false } }
+    if failure is .Some(f) {
+        o.value.begin()
+        write_error(mut o.value, p, input, h.metadata.pool, [], f)
+        o.header_line(index, "metadata", .Some(f.fault.kind()))
+        return
+    }
+    o.value.begin_ok()
+    if present { write_metadata(mut o.value, h.metadata, input) } else { o.value.null() }
+    o.value.close()
+    o.header_line(index, "metadata", .None)
+}
+
+priv fn write_metadata(mut k: Canon, m: uasset.Metadata, input: [u8]) {
+    k.open()
+    write_notes(mut k, m, m.notes[m.root.to_u64()..], input)
+    k.open()
+    for object in m.objects {
+        k.open()
+        k.string(object.path.bytes(input, m.pool))
+        write_notes(mut k, m, m.notes[object.from.to_u64()..object.to.to_u64()], input)
+        k.close()
+    }
+    k.close()
+    k.close()
+}
+
+priv fn write_notes(mut k: Canon, m: uasset.Metadata, notes: [uasset.Note], input: [u8]) {
+    k.open()
+    for note in notes {
+        k.open()
+        k.string(note.key.bytes(input, m.pool))
+        k.string(note.value.bytes(input, m.pool))
+        k.close()
+    }
+    k.close()
+}
+
+priv fn Header.write_dependencies(mut h: Header, mut o: Output, p: uasset.Package, index: u64, input: [u8]) {
+    h.path.clear()
+    h.path.push_bytes(p.summary.package_name.bytes(input, p.names.pool))
+    let failure: Option<uasset.Failure> = .None
+    h.depends.read(p, input, h.path.view_of()) catch { f => failure = .Some(f) }
+    if failure is .Some(f) {
+        o.value.begin()
+        write_error(mut o.value, p, input, h.depends.pool, [], f)
+        o.header_line(index, "dependencies", .Some(f.fault.kind()))
+        return
+    }
+    o.value.begin_ok()
+    o.value.open()
+    for row in h.depends.rows {
+        o.value.open()
+        o.value.string(row.package.bytes(input, h.depends.pool))
+        o.value.bool(row.hard)
+        o.value.bool(row.game)
+        o.value.bool(row.build)
+        o.value.close()
+    }
+    o.value.close()
+    o.value.close()
+    o.header_line(index, "dependencies", .None)
+}
+
+priv fn Header.write_gathered(mut h: Header, mut o: Output, p: uasset.Package, index: u64, input: [u8]) {
+    let failure: Option<uasset.Failure> = .None
+    let present = h.gathered.read(p.summary, input) catch { f => { failure = .Some(f); false } }
+    if failure is .Some(f) {
+        o.value.begin()
+        write_error(mut o.value, p, input, h.gathered.pool, h.gathered.trail.active(), f)
+        o.header_line(index, "gatherable_text", .Some(f.fault.kind()))
+        return
+    }
+    o.value.begin_ok()
+    if present { write_gathered(mut o.value, h.gathered, input) } else { o.value.null() }
+    o.value.close()
+    o.header_line(index, "gatherable_text", .None)
+}
+
+priv fn write_gathered(mut k: Canon, g: uasset.GatheredTexts, input: [u8]) {
+    k.open()
+    for text in g.texts {
+        k.open()
+        k.string(text.namespace_name.bytes(input, g.pool))
+        k.string(text.source.bytes(input, g.pool))
+        k.open()
+        for site in g.sites[text.from.to_u64()..text.to.to_u64()] {
+            k.open()
+            k.string(site.key.bytes(input, g.pool))
+            k.string(site.place.bytes(input, g.pool))
+            k.bool(site.editor_only)
+            k.bool(site.optional)
+            k.close()
+        }
+        k.close()
+        k.close()
+    }
+    k.close()
+}
+
+priv fn write_summary(mut k: Canon, s: uasset.Summary, input: [u8], pool: uasset.Pool) {
+    k.open()
+    k.open()
+    k.u32(0)
+    k.u32(s.len)
+    k.close()
+    let v = s.versions
+    k.open()
+    k.i32(v.legacy_file)
+    if v.legacy_ue3 is .Some(ue3) { k.i32(ue3) } else { k.null() }
+    k.i32(v.ue4)
+    k.i32(v.ue5)
+    k.i32(v.licensee)
+    k.u32(v.flags)
+    k.close()
+    k.open()
+    for custom in s.custom_versions.all() {
+        k.open()
+        write_guid(mut k, custom.key)
+        k.i32(custom.version)
+        write_text(mut k, custom.friendly_name, input, pool)
+        k.close()
+    }
+    k.close()
+    k.digest(s.saved_hash)
+    k.u32(s.header_size)
+    k.string(s.package_name.bytes(input, pool))
+    write_table(mut k, .Some(s.names))
+    write_table(mut k, s.soft_object_paths)
+    write_text(mut k, s.localization_id, input, pool)
+    write_table(mut k, s.gatherable_text)
+    write_table(mut k, .Some(s.exports))
+    write_table(mut k, .Some(s.imports))
+    write_table(mut k, s.cell_exports)
+    write_table(mut k, s.cell_imports)
+    write_u32(mut k, s.metadata_offset)
+    k.u32(s.depends_offset)
+    write_table(mut k, s.soft_package_references)
+    write_u32(mut k, s.searchable_names_offset)
+    k.u32(s.thumbnail_table_offset)
+    write_table(mut k, s.import_type_hierarchies)
+    if s.persistent_guid is .Some(guid) { write_guid(mut k, guid) } else { k.null() }
+    k.open()
+    for g in s.generations {
+        k.open()
+        k.u32(g.exports)
+        k.u32(g.names)
+        k.close()
+    }
+    k.close()
+    write_engine(mut k, s.saved_by, input, pool)
+    write_engine(mut k, s.compatible_with, input, pool)
+    k.u32(s.compression_flags)
+    k.u32(s.package_source)
+    k.u32(s.asset_registry_offset)
+    k.u64(s.bulk_data_start)
+    write_u32(mut k, s.world_tile_info_offset)
+    k.open()
+    for id in s.chunk_ids { k.i32(id) }
+    k.close()
+    write_table(mut k, s.preload_dependencies)
+    k.u32(s.names_from_export_data)
+    write_u64(mut k, s.payload_toc_offset)
+    write_u32(mut k, s.data_resource_offset)
+    k.close()
+}
+
+priv fn write_engine(mut k: Canon, e: uasset.EngineVersion, input: [u8], pool: uasset.Pool) {
+    k.open()
+    k.u32(e.major.to_u32())
+    k.u32(e.minor.to_u32())
+    k.u32(e.patch.to_u32())
+    k.u32(e.changelist)
+    k.string(e.branch.bytes(input, pool))
+    k.close()
+}
+
+pub fn write_guid(mut k: Canon, g: uasset.Guid) {
+    k.open()
+    k.u32(g.a)
+    k.u32(g.b)
+    k.u32(g.c)
+    k.u32(g.d)
+    k.close()
+}
+
+priv fn write_table(mut k: Canon, place: Option<uasset.TableAt>) {
+    let .Some(t) = place else {
+        k.null()
+        return
+    }
+    k.open()
+    k.u32(t.count)
+    k.u32(t.offset)
+    k.close()
+}
+
+priv fn write_text(mut k: Canon, text: Option<uasset.Text>, input: [u8], pool: uasset.Pool) {
+    if text is .Some(t) { k.string(t.bytes(input, pool)) } else { k.null() }
+}
+
+priv fn write_u32(mut k: Canon, v: Option<u32>) { if v is .Some(n) { k.u32(n) } else { k.null() } }
+
+priv fn write_u64(mut k: Canon, v: Option<u64>) { if v is .Some(n) { k.u64(n) } else { k.null() } }
+
+priv fn write_flag(mut k: Canon, v: Option<bool>) { if v is .Some(b) { k.bool(b) } else { k.null() } }
+
+pub fn write_name(mut k: Canon, name: uasset.NameRef) {
+    k.open()
+    k.u32(name.index)
+    k.u32(name.number)
+    k.close()
+}
+
+pub fn write_index(mut k: Canon, index: uasset.PackageIndex) {
+    match index.target() {
+        .Null => k.open_tag("null"),
+        .Import(i) => {
+            k.open_tag("import")
+            k.u32(i)
+        }
+        .Export(i) => {
+            k.open_tag("export")
+            k.u32(i)
+        }
+    }
+    k.close()
+}
+
+priv fn write_import(mut k: Canon, p: uasset.Package, input: [u8], i: u32, mut path: std.bytes.Bytes) {
+    let row = p.imports.row(input, i)
+    k.open()
+    write_name(mut k, row.class_package)
+    write_name(mut k, row.class_name)
+    write_index(mut k, row.outer)
+    write_name(mut k, row.name)
+    if row.package_name is .Some(name) { write_name(mut k, name) } else { k.null() }
+    write_flag(mut k, row.optional)
+    path.clear()
+    let _ = p.push_path(input, uasset.PackageIndex.of_import(i), mut path)
+    k.string(path.view_of())
+    path.clear()
+    p.push_import_class(input, row, mut path)
+    k.string(path.view_of())
+    k.close()
+}
+
+priv fn write_export(mut k: Canon, p: uasset.Package, input: [u8], i: u32, mut path: std.bytes.Bytes) {
+    let row = p.exports.row(input, i)
+    k.open()
+    write_index(mut k, row.class)
+    write_index(mut k, row.super_class)
+    if row.template is .Some(template) { write_index(mut k, template) } else { k.null() }
+    write_index(mut k, row.outer)
+    write_name(mut k, row.name)
+    k.u32(row.object_flags)
+    k.u64(row.serial.len)
+    k.u64(row.serial.offset)
+    k.bool(row.forced)
+    k.bool(row.not_for_client)
+    k.bool(row.not_for_server)
+    write_flag(mut k, row.inherited)
+    k.u32(row.package_flags)
+    write_flag(mut k, row.not_always_loaded)
+    write_flag(mut k, row.is_asset)
+    write_flag(mut k, row.public_hash)
+    if row.script is .Some(script) {
+        k.u64(script.start)
+        k.u64(script.end)
+    } else {
+        k.null()
+        k.null()
+    }
+    path.clear()
+    let _ = p.push_path(input, uasset.PackageIndex.of_export(i), mut path)
+    k.string(path.view_of())
+    write_class(mut k, p, input, row.class, mut path)
+    k.close()
+}
+
+/// An export's class path, or null when it has no class.
+pub fn write_class(mut k: Canon, p: uasset.Package, input: [u8], class: uasset.PackageIndex, mut path: std.bytes.Bytes) {
+    if class.is_null() {
+        k.null()
+        return
+    }
+    path.clear()
+    let _ = p.push_path(input, class, mut path)
+    k.string(path.view_of())
+}

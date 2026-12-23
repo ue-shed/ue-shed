@@ -1,0 +1,513 @@
+namespace uasset
+
+/// Names a [[Bench]] has after those of [[Draft]].
+priv const BENCH_NAMES: [str; 66] = [
+    "Value", "Count", "BoolProperty", "IntProperty", "TextProperty", "ArrayProperty", "OptionalProperty", "StructProperty",
+    "UnknownProperty", "StrProperty", "NameProperty", "ObjectProperty", "MapProperty", "SetProperty", "Fire", "Fire[bHasPayload]",
+    "UniversalObjectLocatorFragment", "/Script/UniversalObjectLocator", "subobj", "uobj", "actor", "asset", "animinst", "plugin",
+    "NiagaraVariable", "NiagaraVariableBase", "NiagaraVariableWithOffset", "/Script/CoreUObject", "IntPoint", "Guid", "FrameNumber",
+    "InstancedStruct", "InstancedPropertyBag", "/Script/Landscape", "LandscapeComponent", "/Script/Niagara", "NiagaraComponent",
+    "/Script/NiagaraEditor", "NiagaraGraph", "BlueprintGeneratedClass", "LayersData", "NiagaraFunctionSignature", "InputDescriptions",
+    "LevelSequenceBindingReferences", "BindingIdToReferences", "AnimSequenceInstances", "NiagaraParameterStore", "ParameterGuidMapping",
+    "SortedParameterOffsets", "Outputs", "Inputs", "NiagaraVariableAttributeBinding", "ParamMapVariable", "NiagaraNodeOutput",
+    "NiagaraScriptVariable", "Variable", "NiagaraNodeParameterMapGet", "PinOutputToPinDefaultPersistentId", "NiagaraNodeAssignment",
+    "BoundPinNames", "VariableToScriptVariable", "NiagaraUserRedirectionParameterStore", "UserParameterRedirects",
+    "InstanceParameterOverrides", "NiagaraNodeFunctionCall", "LandscapeProxy",
+]
+
+/// A decoder over a small package with a payload behind it.
+struct Bench { w: Decoder, names: Vec<str>, file: std.bytes.Bytes, from: u64 }
+
+/// What a test asks a [[Bench]] to read.
+@derive(Copy)
+enum Ask {
+    Optional { type_id: TypeId, written: Written }
+    Delegate { kind: Sym }
+    FieldPath
+    Locator { type_id: TypeId }
+    Niagara { name: Sym }
+    Instance
+    Bag
+    Declared { tag: Tag, owner: Owner }
+}
+
+fn bench_draft(ue5_version: i32, customs: [CustomVersion]) -> Draft {
+    let d = Draft.new(522, ue5_version)
+    for text in BENCH_NAMES { d.names.push(text.clone()) }
+    for one in customs { d.customs.push(one) }
+    d
+}
+
+fn Bench.of(d: Draft) -> Bench fails { Failure } {
+    let b = Bench { w: test_decoder(), names: [], file: d.build(), from: 0 }
+    for text in d.names { b.names.push(text.clone()) }
+    b.from = b.file.len()
+    b.w.pack.read(b.file.view_of())?
+    b.w.begin(b.file.view_of())
+    b
+}
+
+fn Bench.new(ue5_version: i32, customs: [CustomVersion]) -> Bench fails { Failure } { Bench.of(bench_draft(ue5_version, customs))? }
+
+fn name_index(names: [str], text: view str) -> u32 {
+    for i in 0..names.len { if names[i] == text { return i.to_u32() } }
+    assert false
+    0
+}
+
+fn Bench.id(b: Bench, text: view str) -> u32 { name_index(b.names.view_of(), text) }
+
+fn Bench.type_of(mut b: Bench, name: view str, params: [TypeId]) -> TypeId {
+    let index = b.id(name)
+    b.w.types.of(b.w.pack.names, NameRef { index, number: 0 }, false, params)
+}
+
+fn Bench.put(b: Bench, mut out: std.bytes.Bytes, name: view str) { put_name(mut out, b.id(name), 0) }
+
+/// A tag with a complete type name, and its value.
+fn Bench.put_value(b: Bench, mut out: std.bytes.Bytes, name: view str, kind: view str, payload: [u8]) {
+    b.put(mut out, name)
+    b.put(mut out, kind)
+    put_i32(mut out, 0)
+    put_i32(mut out, payload.len.to_i32())
+    out.push_byte(0)
+    out.push_bytes(payload)
+}
+
+/// A tag as packages had them before, and its value. `type_fields` are what the type adds.
+fn Bench.put_legacy(b: Bench, mut out: std.bytes.Bytes, name: view str, kind: view str, type_fields: [u8], payload: [u8]) {
+    b.put(mut out, name)
+    b.put(mut out, kind)
+    put_i32(mut out, payload.len.to_i32())
+    put_i32(mut out, 0)
+    out.push_bytes(type_fields)
+    out.push_byte(0)
+    if b.w.pack.summary.versions.is_ue5(ue5.TAG_EXTENSIONS) { out.push_byte(0) }
+    out.push_bytes(payload)
+}
+
+fn Bench.load(mut b: Bench, payload: [u8]) {
+    b.file.truncate(b.from)
+    b.file.push_bytes(payload)
+}
+
+/// Reads the first `len` bytes of the payload and says what came of it. Checks what the contract
+/// promises about the document, the trail, the frames and the cursor.
+fn Bench.run_part(mut b: Bench, ask: Ask, scope: Scope, len: u64) -> str {
+    b.w.clear()
+    b.w.doc.trail.push(.Record(NameRef { index: b.id("Value"), number: 0 }))
+    b.w.doc.int(7)
+    let budget = b.w.text_budget
+    let input = b.file.view_of()
+    let made = try {
+        let whole = cursor.Cur.over(input)?
+        let c = whole.child(b.from, len, .Whole)?
+        let read = match ask {
+            .Optional { type_id, written } => b.w.optional(mut c, type_id, written, scope),
+            .Delegate(kind) => b.w.delegate(mut c, kind),
+            .FieldPath => b.w.field_path(mut c),
+            .Locator(type_id) => b.w.locator(mut c, type_id, scope),
+            .Niagara(name) => b.w.niagara_variable(mut c, name, scope)?,
+            .Instance => b.w.instanced_struct(mut c, scope)?,
+            .Bag => b.w.property_bag(mut c, scope)?,
+            .Declared { tag, owner } => b.w.declared(mut c, tag, owner, scope),
+        }
+        (read, c.at())
+    }
+    assert b.w.text_budget == budget
+    let out = ""
+    match made {
+        .Ok((read, at)) => {
+            assert b.w.doc.trail.len() == 1 && b.w.frames.len() == 0
+            if read {
+                assert b.w.doc.next(1) == b.w.doc.len()
+                compound_value(mut out, b.w.doc.read(input, b.w.pack.names, b.w.types), b.w.pack, 1)
+                let left = b.from + len - at.to_u64()
+                if left != 0 { out.push(" and $left left") }
+            } else {
+                assert b.w.doc.len() == 1 && at.to_u64() == b.from
+                assert b.w.mark_of_failure() == .Fails
+                out.push("no")
+            }
+        }
+        .Err(f) => {
+            let scene = Scene { input, names: b.w.pack.names, pool: b.w.doc.pool, object: "" }
+            let text = scene.error(f, b.w.doc.trail.active())
+            // Places count from the start of the payload.
+            let place = f.position() ?? 0
+            out.push(if place < b.from { text } else { std.text.replace(text, " byte $place ", " byte ${place - b.from} ") })
+        }
+    }
+    out
+}
+
+fn Bench.run(mut b: Bench, ask: Ask, payload: [u8]) -> str {
+    b.load(payload)
+    b.run_part(ask, Scope {}, payload.len)
+}
+
+fn Bench.run_at(mut b: Bench, ask: Ask, depth: u8, payload: [u8]) -> str {
+    b.load(payload)
+    b.run_part(ask, Scope { depth, filtered: false }, payload.len)
+}
+
+/// Whether `payload` is read, and nothing shorter is. No change of a byte may trap or break a
+/// promise that [[Bench.run_part]] checks.
+fn Bench.is_bounded(mut b: Bench, ask: Ask, payload: [u8]) -> bool {
+    b.load(payload)
+    for len in 0..payload.len {
+        let said = b.run_part(ask, Scope {}, len)
+        if !is_refusal(said) { return false }
+    }
+    for at in 0..payload.len {
+        let place = b.from + at
+        let was = payload[at]
+        for change in [0x01u8, 0x02, 0x10, 0x80, 0xFF] {
+            b.file.set(place, was ^ change)
+            let _ = b.run_part(ask, Scope {}, payload.len)
+        }
+        b.file.set(place, was)
+    }
+    !is_refusal(b.run_part(ask, Scope {}, payload.len))
+}
+
+fn is_refusal(said: view str) -> bool { said == "no" || std.text.contains(said, " while reading ") }
+
+fn compound_value(mut s: str, r: Read, pack: Package, at: u32) {
+    match r.value(at) {
+        .Bool(v) => s.push("$v"),
+        .Int(v) => s.push("$v"),
+        .UInt(v) => s.push("${v}u"),
+        .Name(name) => show_name(mut s, r, name),
+        .Object(index) => s.push("#$index"),
+        .Str(text) => {
+            s.push("'")
+            s.push(std.text.from_utf8_lossy(r.text(text)))
+            s.push("'")
+        }
+        .Guid(g) => s.push("{${g.a} ${g.b} ${g.c} ${g.d}}"),
+        .IntPoint { x, y } => s.push("($x, $y)"),
+        .Array(items) => {
+            s.push("[")
+            show_items(mut s, r, pack, items)
+            s.push("]")
+        }
+        .Set(items) => {
+            s.push("set[")
+            show_items(mut s, r, pack, items)
+            s.push("]")
+        }
+        .Map(all) => {
+            let entries = all
+            s.push("map[")
+            let first = true
+            while entries.next(r) is .Some(entry) {
+                if !first { s.push(", ") }
+                first = false
+                compound_value(mut s, r, pack, entry.key)
+                s.push(" -> ")
+                compound_value(mut s, r, pack, entry.value)
+            }
+            s.push("]")
+        }
+        .Packed(packed) => {
+            s.push("bytes[")
+            for i in 0..packed.count {
+                if i > 0 { s.push(" ") }
+                if packed.uint(r, i) is .Some(v) { s.push("$v") }
+            }
+            s.push("]")
+        }
+        .Stream(all) => {
+            let stream = all
+            s.push("<")
+            let first = true
+            while stream.next(r) is .Some(record) {
+                if !first { s.push(", ") }
+                first = false
+                show_name(mut s, r, record.tag.name)
+                s.push("=")
+                compound_value(mut s, r, pack, record.value)
+            }
+            s.push(">")
+        }
+        .Fields(all) => {
+            let fields = all
+            s.push("(")
+            let first = true
+            while fields.next(r) is .Some(field) {
+                if !first { s.push(", ") }
+                first = false
+                s.push(std.text.from_utf8_lossy(r.text(field.name)))
+                s.push(": ")
+                compound_value(mut s, r, pack, field.value)
+            }
+            s.push(")")
+        }
+        .Instance(instance) => {
+            s.push("instance of #${instance.object} in ${instance.len}")
+            if instance.value is .Some(value) {
+                s.push(": ")
+                compound_value(mut s, r, pack, value)
+            }
+        }
+        .FText(text) => {
+            s.push("text '")
+            s.push(std.text.from_utf8_lossy(r.text(text.source)))
+            s.push("'")
+        }
+        .Raw(raw) => {
+            let scene = Scene { input: r.input, names: r.names, pool: r.doc.pool, object: "" }
+            s.push("raw: ")
+            s.push(scene.raw_detail(raw, r.doc, pack))
+        }
+        _ => s.push("?"),
+    }
+}
+
+priv fn show_items(mut s: str, r: Read, pack: Package, items: Items) {
+    let it = items
+    let first = true
+    while it.next(r) is .Some(item) {
+        if !first { s.push(", ") }
+        first = false
+        compound_value(mut s, r, pack, item)
+    }
+}
+
+priv fn show_name(mut s: str, r: Read, name: NameRef) {
+    let out = std.bytes.Bytes.new()
+    let _ = r.names.push_to(r.input, name, mut out)
+    s.push(std.text.from_utf8_lossy(out.view_of()))
+}
+
+fn words(values: [i32]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for v in values { put_i32(mut out, v) }
+    out
+}
+
+test "an optional tells unset, false, zero and a nested unset apart" {
+    for version in [1012i32, 1017, 1018] {
+        let b = Bench.new(version, [])?
+        let flag = b.type_of("BoolProperty", [])
+        let number = b.type_of("IntProperty", [])
+        let inner = b.type_of("OptionalProperty", [flag])
+        let unknown = b.type_of("UnknownProperty", [])
+        for written in [Written.Tagged, .Native] {
+            let of_flag = Ask.Optional { type_id: inner, written }
+            let of_number = Ask.Optional { type_id: b.type_of("OptionalProperty", [number]), written }
+            let of_optional = Ask.Optional { type_id: b.type_of("OptionalProperty", [inner]), written }
+            let of_unknown = Ask.Optional { type_id: b.type_of("OptionalProperty", [unknown]), written }
+            assert b.run(of_flag, [0, 0, 0, 0]) == "(IsSet: false)"
+            assert b.run(of_flag, [1, 0, 0, 0, 0]) == "(IsSet: true, Value: false)"
+            assert b.run(of_flag, [1, 0, 0, 0, 1]) == "(IsSet: true, Value: true)"
+            assert b.run(of_flag, [1, 0, 0, 0, 1, 9]) == "(IsSet: true, Value: true) and 1 left"
+            for bad in [[2u8, 0, 0, 0, 0], [1, 0, 0, 0, 2], [1, 0, 0, 1, 0]] { assert b.run(of_flag, bad[..]) == "no" }
+            assert b.run(of_number, [1, 0, 0, 0, 0, 0, 0, 0]) == "(IsSet: true, Value: 0)"
+            assert b.run(of_optional, [1, 0, 0, 0, 0, 0, 0, 0]) == "(IsSet: true, Value: (IsSet: false))"
+            assert b.run(of_unknown, [1, 0, 0, 0]) == "no"
+            assert b.is_bounded(of_flag, [1, 0, 0, 0, 1])
+            assert b.is_bounded(of_optional, [1, 0, 0, 0, 1, 0, 0, 0, 1])
+            assert b.run_at(of_number, 63, [1, 0, 0, 0, 5, 0, 0, 0]) == "(IsSet: true, Value: 5)"
+            assert b.run_at(of_number, 64, [0, 0, 0, 0]) == "no"
+        }
+        let bare = Ask.Optional { type_id: b.type_of("OptionalProperty", []), written: .Tagged }
+        let double = Ask.Optional { type_id: b.type_of("OptionalProperty", [flag, flag]), written: .Tagged }
+        assert b.run(bare, [0, 0, 0, 0]) == "no" && b.run(double, [0, 0, 0, 0]) == "no"
+        let numbered = b.w.types.of(b.w.pack.names, NameRef { index: b.id("IntProperty"), number: 1 }, false, [])
+        let missing = b.w.types.of(b.w.pack.names, NameRef { index: 9999, number: 0 }, false, [])
+        for t in [numbered, missing] {
+            assert b.run(Ask.Optional { type_id: b.type_of("OptionalProperty", [t]), written: .Tagged }, [0, 0, 0, 0]) == "no"
+        }
+    }
+    for version in [0i32, 1011] {
+        let b = Bench.new(version, [])?
+        let flag = b.type_of("BoolProperty", [])
+        assert b.run(Ask.Optional { type_id: b.type_of("OptionalProperty", [flag]), written: .Unknown }, [0, 0, 0, 0]) == "no"
+    }
+}
+
+priv fn put_plain_text(mut out: std.bytes.Bytes, source: view str) {
+    for _ in 0..5 { out.push_byte(0) }
+    put_text(mut out, "Fixture")
+    put_text(mut out, "Key")
+    put_text(mut out, source)
+}
+
+/// An optional's flag, one array element and a text that formats "Start" into "{0}|End".
+priv fn formatted_payload() -> std.bytes.Bytes {
+    let out = words([1, 1, 0])
+    out.push_byte(2)
+    put_plain_text(mut out, "{0}|End")
+    put_i32(mut out, 1)
+    out.push_byte(4)
+    put_plain_text(mut out, "Start")
+    out
+}
+
+test "a formatted text in an array in an optional is read at once" {
+    let b = Bench.new(1018, [])?
+    let text = b.type_of("TextProperty", [])
+    let list = b.type_of("ArrayProperty", [text])
+    let ask = Ask.Optional { type_id: b.type_of("OptionalProperty", [list]), written: .Tagged }
+    let payload = formatted_payload()
+    assert b.w.text_budget is .None
+    assert b.run(ask, payload.view_of()) == "(IsSet: true, Value: [text 'Start|End'])"
+    assert b.w.text_budget is .None
+    // The bench compares the budget before and after each of these, the failed ones included.
+    assert b.is_bounded(ask, payload.view_of())
+    assert b.w.text_budget is .None
+}
+
+test "an optional spends a budget it was given and leaves it in place" {
+    let b = Bench.new(1018, [])?
+    let text = b.type_of("TextProperty", [])
+    let list = b.type_of("ArrayProperty", [text])
+    let t = b.type_of("OptionalProperty", [list])
+    let payload = formatted_payload()
+    b.load(payload.view_of())
+    let whole = cursor.Cur.over(b.file.view_of())?
+    for (given, reads) in [(100u64, true), (3, false)] {
+        b.w.clear()
+        b.w.text_budget = .Some(given)
+        let c = whole.child(b.from, payload.len(), .Whole)?
+        assert b.w.optional(mut c, t, .Tagged, Scope {}) == reads
+        let .Some(left) = b.w.text_budget else {
+            assert false
+            return
+        }
+        assert left <= given
+        if reads { assert left == given - 9 }
+    }
+}
+
+test "an optional keeps a struct whose properties were all declined as an empty stream" {
+    let d = bench_draft(1018, [])
+    let b = Bench.of(d)?
+    b.w.use_filter(Filter { names: ["Value"], omit: true })
+    b.w.begin(b.file.view_of())
+    let identity = b.type_of("LandscapeProxy", [])
+    let inner = b.type_of("StructProperty", [identity])
+    let ask = Ask.Optional { type_id: b.type_of("OptionalProperty", [inner]), written: .Tagged }
+    let payload = words([1])
+    b.put_value(mut payload, "Count", "IntProperty", [5, 0, 0, 0])
+    b.put(mut payload, "None")
+    b.load(payload.view_of())
+    assert b.run_part(ask, Scope { depth: 0, filtered: true }, payload.len()) == "(IsSet: true, Value: <>)"
+    assert b.run_part(ask, Scope {}, payload.len()) == "(IsSet: true, Value: <Count=5>)"
+}
+
+const MULTICASTS: [Sym; 3] = [.MulticastDelegateProperty, .MulticastInlineDelegateProperty, .MulticastSparseDelegateProperty]
+
+/// A binding of nothing to `Fire`, in the form the package's version wants.
+priv fn Bench.put_binding(b: Bench, mut out: std.bytes.Bytes, version: i32, payload: bool) {
+    put_i32(mut out, 0)
+    b.put(mut out, if payload && version >= 263 { "Fire[bHasPayload]" } else { "Fire" })
+    if version == 262 { put_i32(mut out, if payload { 1 } else { 0 }) }
+}
+
+test "delegates follow the two versions that added payloads" {
+    for ue5_version in [0i32, 1000, 1011, 1017, 1018] {
+        for version in [-1i32, 261, 262, 263, 268] {
+            let customs: Vec<CustomVersion> = []
+            if version >= 0 { customs.push(CustomVersion { key: custom.FORTNITE_MAIN, version }) }
+            let b = Bench.new(ue5_version, customs.view_of())?
+            let plain = std.bytes.Bytes.new()
+            b.put_binding(mut plain, version, false)
+            let one = Ask.Delegate(.DelegateProperty)
+            assert b.run(one, plain.view_of()) == "(Object: #0, FunctionName: Fire)"
+            assert b.is_bounded(one, plain.view_of())
+            if version >= 262 {
+                let loaded = std.bytes.Bytes.new()
+                b.put_binding(mut loaded, version, true)
+                assert b.run(one, loaded.view_of()) == "no"
+            }
+            for kind in MULTICASTS {
+                let list = words([2])
+                for _ in 0..2 { b.put_binding(mut list, version, false) }
+                let said = b.run(Ask.Delegate { kind }, list.view_of())
+                assert said == "(InvocationList: [(Object: #0, FunctionName: Fire), (Object: #0, FunctionName: Fire)])"
+                assert b.is_bounded(Ask.Delegate { kind }, list.view_of())
+                assert b.run(Ask.Delegate { kind }, [0, 0, 0, 0]) == "(InvocationList: [])"
+            }
+        }
+    }
+}
+
+test "a delegate with a bad reference, name, count or flag is refused whole" {
+    let b = Bench.new(1018, [CustomVersion { key: custom.FORTNITE_MAIN, version: 262 }])?
+    let fire = b.id("Fire").to_i32()
+    let one = Ask.Delegate(.DelegateProperty)
+    assert b.run(one, words([-2, fire, 0, 0]).view_of()) == "(Object: #-2, FunctionName: Fire)"
+    for bad in [[-3i32, fire, 0, 0], [3, fire, 0, 0], [0, 9999, 0, 0], [0, fire, -1, 0], [0, fire, 0, 2]] {
+        assert b.run(one, words(bad[..]).view_of()) == "no"
+    }
+    for count in [-1i32, std.i32.MAX, 1000001] { assert b.run(Ask.Delegate(.MulticastDelegateProperty), words([count]).view_of()) == "no" }
+    assert b.run(Ask.Delegate(.IntProperty), words([0, fire, 0, 0]).view_of()) == "no"
+    // Only the whole name decides, so a number after the suffix makes it an ordinary name.
+    let later = Bench.new(1018, [CustomVersion { key: custom.FORTNITE_MAIN, version: 263 }])?
+    let loaded = later.id("Fire[bHasPayload]").to_i32()
+    assert later.run(one, words([0, loaded, 0]).view_of()) == "no"
+    assert later.run(one, words([0, loaded, 2]).view_of()) == "(Object: #0, FunctionName: Fire[bHasPayload]_1)"
+}
+
+test "a field path needs either version that added its owner" {
+    for ue5_version in [0i32, 1000, 1011, 1017, 1018] {
+        for fortnite in [-1i32, 32, 33] {
+            for release in [-1i32, 29, 30] {
+                let customs: Vec<CustomVersion> = []
+                if fortnite >= 0 { customs.push(CustomVersion { key: custom.FORTNITE_MAIN, version: fortnite }) }
+                if release >= 0 { customs.push(CustomVersion { key: custom.RELEASE, version: release }) }
+                let b = Bench.new(ue5_version, customs.view_of())?
+                let payload = words([1, b.id("Value").to_i32(), 0, -2])
+                let known = fortnite >= 33 || release >= 30
+                assert b.run(.FieldPath, payload.view_of()) == (if known { "(Path: [Value], Owner: #-2)" } else { "no" })
+                if known { assert b.is_bounded(.FieldPath, payload.view_of()) }
+            }
+        }
+    }
+    let b = Bench.new(1018, [CustomVersion { key: custom.RELEASE, version: 30 }])?
+    for bad in [[-1i32, 1, 0, 0], [std.i32.MAX, 1, 0, 0], [1, 9999, 0, 0], [1, 1, -1, 0], [1, 1, 0, 99]] {
+        assert b.run(.FieldPath, words(bad[..]).view_of()) == "no"
+    }
+}
+
+test "locators read the engine's fragments and no plugin's" {
+    for version in [1012i32, 1017, 1018] {
+        let b = Bench.new(version, [])?
+        let module = b.type_of("/Script/UniversalObjectLocator", [])
+        let identity = b.type_of("UniversalObjectLocatorFragment", [module])
+        let t = b.type_of("StructProperty", [identity])
+        let ask = Ask.Locator(t)
+        assert b.w.has_locator(t)
+        assert b.run(ask, words([0, 0]).view_of()) == "(FragmentTypeID: None)"
+        for id in ["subobj", "uobj", "actor", "asset", "animinst"] {
+            let payload = std.bytes.Bytes.new()
+            b.put(mut payload, id)
+            b.put_value(mut payload, "Count", "IntProperty", [5, 0, 0, 0])
+            b.put(mut payload, "None")
+            assert b.run(ask, payload.view_of()) == "(FragmentTypeID: $id, Payload: <Count=5>)"
+            assert b.is_bounded(ask, payload.view_of())
+            assert b.run_at(ask, 64, payload.view_of()) == "no"
+        }
+        // Eight zero bytes would be an empty stream, but a plugin's payload may be native.
+        assert b.run(ask, words([b.id("plugin").to_i32(), 0, 0, 0]).view_of()) == "no"
+        assert b.run(ask, words([b.id("actor").to_i32(), 1, 0, 0]).view_of()) == "no"
+        assert b.run(ask, words([9999, 0, 0, 0]).view_of()) == "no"
+
+        let foreign = b.type_of("/Script/CoreUObject", [])
+        let other = b.type_of("UniversalObjectLocatorFragment", [foreign])
+        let bare = b.type_of("UniversalObjectLocatorFragment", [])
+        for wrong in [other, bare] {
+            let refused = b.type_of("StructProperty", [wrong])
+            assert !b.w.has_locator(refused)
+            assert b.run(Ask.Locator(refused), words([0, 0]).view_of()) == "no"
+        }
+    }
+    let old = Bench.new(1011, [])?
+    let module = old.type_of("/Script/UniversalObjectLocator", [])
+    let identity = old.type_of("UniversalObjectLocatorFragment", [module])
+    let t = old.type_of("StructProperty", [identity])
+    assert !old.w.has_locator(t)
+}

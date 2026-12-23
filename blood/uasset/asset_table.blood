@@ -1,0 +1,137 @@
+/// Tables of rows: data tables and curve tables.
+namespace uasset
+
+fn Decoder.data_table(mut w: Decoder, mut c: cursor.Cur, i: u32, composite: bool) -> DataTable fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let guid = guid_before_data(mut c)?
+    let rows = w.table_rows(mut c)?
+    check_end(c)?
+    let row_struct: Option<PackageIndex> = .None
+    if w.saved_value(c.input(), properties, .RowStruct) is .Some(.Object(raw)) { row_struct = w.pack.present(raw) }
+    let parents = w.parent_tables(c.input(), properties)
+    DataTable { composite, guid, row_struct, parents, properties, rows }
+}
+
+priv fn Decoder.table_rows(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { Failure } {
+    let count = amount(mut c, .TableRows, .RowsCount)?
+    charge.room(c, count, 8, .RowsCount)?
+    let scope = w.root_scope()
+    let from = w.details.table_rows.len().to_u32()
+    w.doc.trail.push(.Item { field: .Rows, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Rows, index, tail: .Whole })
+        let name = c.name(.Name)?
+        w.doc.trail.replace(.Item { field: .Rows, index, tail: .Value })
+        let properties = w.doc.len()
+        let _ = of_property(try w.stream(mut c, .Other, scope))?
+        w.details.table_rows.push(TableRow { name, properties })
+    }
+    w.doc.trail.pop()
+    Rows { from, to: w.details.table_rows.len().to_u32() }
+}
+
+/// The tables a composite one is made of. References that point nowhere are left out.
+priv fn Decoder.parent_tables(mut w: Decoder, input: [u8], properties: u32) -> Rows {
+    let from = w.details.parents.len().to_u32()
+    match w.saved_value(input, properties, .ParentTables) {
+        .Some(.Packed(items)) => {
+            for i in 0..items.count {
+                let item = items.get(w.doc.read(input, w.pack.names, w.types), i)
+                if item is .Some(.Object(raw)) { w.keep_parent(raw) }
+            }
+        }
+        .Some(.Array(array)) => {
+            let items = array
+            for _ in 0..items.count {
+                let raw: i32 = 0
+                let r = w.doc.read(input, w.pack.names, w.types)
+                if items.next(r) is .Some(at) && r.value(at) is .Object(index) { raw = index }
+                w.keep_parent(raw)
+            }
+        }
+        _ => {}
+    }
+    Rows { from, to: w.details.parents.len().to_u32() }
+}
+
+priv fn Decoder.keep_parent(mut w: Decoder, raw: i32) {
+    if w.pack.present(raw) is .Some(index) { w.details.parents.push(index) }
+}
+
+/// The import or export a saved reference means, or `.None` when it is null or points nowhere.
+priv fn Package.present(p: Package, raw: i32) -> Option<PackageIndex> {
+    let index = PackageIndex { raw }
+    if !index.is_null() && p.has_index(index) { .Some(index) } else { .None }
+}
+
+fn Decoder.curve_table(mut w: Decoder, mut c: cursor.Cur, i: u32) -> CurveTable fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let _ = guid_before_data(mut c)?
+    let count = amount(mut c, .CurveRows, .RowsCount)?
+    let mode: CurveMode = match c.u8(.Mode)? {
+        0 => .Empty,
+        1 => .Simple,
+        2 => .Rich,
+        value => { fail c.fault(.UnknownCurveMode(value), .Whole) }
+    }
+    charge.room(c, count, 16, .RowsCount)?
+    let from = w.details.curves.len().to_u32()
+    w.doc.trail.push(.Item { field: .Rows, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Rows, index, tail: .Whole })
+        let name = c.name(.Name)?
+        let keys = w.curve(mut c, index, mode)?
+        w.details.curves.push(Curve { name, keys })
+    }
+    w.doc.trail.pop()
+    check_end(c)?
+    CurveTable { mode, properties, rows: Rows { from, to: w.details.curves.len().to_u32() } }
+}
+
+/// Reads the properties of one curve, of which only the keys matter.
+priv fn Decoder.curve(mut w: Decoder, mut c: cursor.Cur, index: u32, mode: CurveMode) -> Rows fails { Failure } {
+    w.doc.trail.replace(.Item { field: .Rows, index, tail: .CurveProperties })
+    let framed = of_property(try w.frames.read(mut c, w.pack.summary.versions, w.pack.names, mut w.types, mut w.doc.trail))?
+    w.doc.trail.replace(.Item { field: .Rows, index, tail: .Whole })
+    let from = w.details.keys.len().to_u32()
+    if mode != .Empty {
+        for at in framed.first..framed.last {
+            let tag = w.frames.tag(at)
+            if w.pack.names.sym(tag.name) == .Keys {
+                w.curve_keys(c.input(), tag, mode == .Rich)?
+                break
+            }
+        }
+    }
+    w.frames.close(framed)
+    Rows { from, to: w.details.keys.len().to_u32() }
+}
+
+priv const SIMPLE_KEY: u32 = 8
+priv const RICH_KEY: u32 = 27
+
+priv fn Decoder.curve_keys(mut w: Decoder, input: [u8], tag: Tag, is_rich: bool) fails { Failure } {
+    let c = cursor.Cur.within(input, tag.at.to_u64(), tag.len.to_u64(), .CurveKeys)?
+    if w.types.sym(tag.type_id) != .ArrayProperty { fail c.fault(.CurveKeysType, .CurveKeys) }
+    let size = if is_rich { RICH_KEY } else { SIMPLE_KEY }
+    let count = amount(mut c, if is_rich { .RichKeys } else { .SimpleKeys }, .CurveKeysCount)?
+    charge.room(c, count, size.to_u64(), .CurveKeysCount)?
+    let at = c.run(count.to_u64() * size.to_u64(), .CurveKeys)?
+    for i in 0..count { w.details.keys.push(if is_rich { rich_key(input, at + i * size) } else { simple_key(input, at + i * size) }) }
+    if c.left() != 0 { fail c.fault(.TrailingCurveKeys { left: c.left(), is_rich }, .CurveKeys) }
+}
+
+priv fn simple_key(input: [u8], at: u32) -> CurveKey {
+    let from = at.to_u64()
+    .Simple { time: std.bytes.load_u32_le(input, from), value: std.bytes.load_u32_le(input, from + 4) }
+}
+
+priv fn rich_key(input: [u8], at: u32) -> CurveKey {
+    let from = at.to_u64()
+    .Rich(RichKey {
+        interp: input[from], tangent: input[from + 1], weight: input[from + 2],
+        time: std.bytes.load_u32_le(input, from + 3), value: std.bytes.load_u32_le(input, from + 7),
+        arrive: std.bytes.load_u32_le(input, from + 11), arrive_weight: std.bytes.load_u32_le(input, from + 15),
+        leave: std.bytes.load_u32_le(input, from + 19), leave_weight: std.bytes.load_u32_le(input, from + 23),
+    })
+}

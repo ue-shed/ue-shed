@@ -1,0 +1,175 @@
+/// Which exports are graph nodes. A plugin may call its node classes anything, so an export is also a
+/// node when the graph around it lists it as one.
+namespace uasset
+
+/// Which exports of one package the graphs around them list as nodes.
+///
+/// A graph is read once, when somebody first asks about an export in it, and answers for all of them. An
+/// export is in one graph at most, so the answers take no more room than the exports, whatever graphs list.
+struct Graphs {
+    priv key: std.crypto.SipKey
+    /// By export. Empty until somebody asks.
+    priv members: Vec<Membership>
+    /// Scratch for the references in one graph, and for their paths sorted by hash.
+    priv found: Vec<i32>
+    priv listed: Vec<ListedNode>
+    /// Scratch for two paths that are compared.
+    priv path: std.bytes.Bytes
+    priv other: std.bytes.Bytes
+}
+
+@derive(Copy)
+priv struct Membership {
+    /// The first export in this one and the next one beside it, counted from 1.
+    first: u32 = 0
+    next: u32 = 0
+    /// Whether the exports in it have their answer.
+    is_read: bool = false
+    is_listed: bool = false
+}
+
+/// `hash` is that of the path. What a graph lists is a node by its path, whichever index has it.
+@derive(Copy)
+priv struct ListedNode { hash: u64, index: PackageIndex }
+
+fn Graphs.new(key: std.crypto.SipKey) -> Graphs {
+    Graphs { key, members: [], found: [], listed: [], path: std.bytes.Bytes.new(), other: std.bytes.Bytes.new() }
+}
+
+fn Graphs.clear(mut g: Graphs) { g.members.clear() }
+
+/// Finds out what is in each export.
+priv fn Graphs.relate(mut g: Graphs, exports: Exports) {
+    for _ in 0..exports.len() { g.members.push(Membership {}) }
+    for i in 0..exports.len() {
+        let .Export(outer) = exports.links[i].outer.target() else { continue }
+        if outer >= exports.len() { continue }
+        g.members[i].next = g.members[outer].first
+        g.members[outer].first = i + 1
+    }
+}
+
+/// Whether export `i` is a node of a saved graph.
+pub fn Decoder.is_graph_node(mut w: Decoder, input: [u8], i: u32) -> bool {
+    w.class_facts(input, w.pack.exports.links[i].class).is_node || w.is_listed_node(input, i)
+}
+
+/// Whether the graph around export `i` lists it. Only asked when its class doesn't tell.
+fn Decoder.is_listed_node(mut w: Decoder, input: [u8], i: u32) -> bool {
+    let .Export(graph) = w.pack.exports.links[i].outer.target() else { return false }
+    if graph >= w.pack.exports.len() { return false }
+    if w.graphs.members.is_empty() { w.graphs.relate(w.pack.exports) }
+    if !w.graphs.members[graph].is_read {
+        // Set first: reading the graph may ask about its nodes.
+        w.graphs.members[graph].is_read = true
+        if w.is_in_blueprint(input, graph) { w.list_nodes(input, graph) }
+    }
+    w.graphs.members[i].is_listed
+}
+
+/// Whether `listed` has the path of `index`.
+priv fn Graphs.lists(mut g: Graphs, p: Package, input: [u8], index: PackageIndex) -> bool {
+    let hash = g.hash_path(p, input, index) ?? 0
+    let from: u64 = 0
+    let to = g.listed.len()
+    while from < to {
+        let middle = from + (to - from) / 2
+        if g.listed[middle].hash < hash { from = middle + 1 } else { to = middle }
+    }
+    while from < g.listed.len() && g.listed[from].hash == hash {
+        g.other.clear()
+        let _ = p.push_path(input, g.listed[from].index, mut g.other)
+        if std.bytes.eq(g.path.view_of(), g.other.view_of()) { return true }
+        from += 1
+    }
+    false
+}
+
+/// Writes the path of `index` to `path` and gives its hash. `.None` when the index points nowhere.
+priv fn Graphs.hash_path(mut g: Graphs, p: Package, input: [u8], index: PackageIndex) -> Option<u64> {
+    g.path.clear()
+    if !p.push_path(input, index, mut g.path) { return .None }
+    .Some(g.key.hash13(g.path.view_of()))
+}
+
+/// Whether export `i` or something around it is a Blueprint. This spares other exports from having
+/// the properties around them read.
+priv fn Decoder.is_in_blueprint(mut w: Decoder, input: [u8], i: u32) -> bool {
+    let index = PackageIndex.of_export(i)
+    for _ in 0..MAX_OUTER_DEPTH {
+        let .Export(at) = index.target() else { return false }
+        if at >= w.pack.exports.len() { return false }
+        let link = w.pack.exports.links[at]
+        if w.class_facts(input, link.class).is_blueprint_asset { return true }
+        index = link.outer
+    }
+    false
+}
+
+/// Reads the properties of `graph` and marks the exports in it that its `Nodes` refer to. A graph that does
+/// not read lists nothing. One that only found no room is asked again later, and the document counts as
+/// full, so that the answer given without it does not pass for the truth.
+priv fn Decoder.list_nodes(mut w: Decoder, input: [u8], graph: u32) {
+    let before = w.mark()
+    let read = try w.graph_properties(input, graph)
+    if read is .Err(failure) { w.swallow(failure) }
+    if w.doc.is_full() {
+        w.graphs.members[graph].is_read = false
+    } else if read is .Ok(stream) {
+        w.doc.read(input, w.pack.names, w.types).listed_nodes(stream, mut w.graphs.found)
+        w.mark_nodes(input, graph)
+    }
+    w.undo(before)
+}
+
+/// Marks the exports in `graph` that were found. One whose class says that it is a node needs no mark.
+priv fn Decoder.mark_nodes(mut w: Decoder, input: [u8], graph: u32) {
+    w.graphs.list(w.pack, input)
+    if w.graphs.listed.is_empty() { return }
+    let next = w.graphs.members[graph].first
+    while next != 0 {
+        let i = next - 1
+        next = w.graphs.members[i].next
+        if w.class_facts(input, w.pack.exports.links[i].class).is_node { continue }
+        w.graphs.members[i].is_listed = w.graphs.lists(w.pack, input, PackageIndex.of_export(i))
+    }
+}
+
+/// Lists the paths of what was found in one graph.
+priv fn Graphs.list(mut g: Graphs, p: Package, input: [u8]) {
+    g.listed.clear()
+    for i in 0..g.found.len() {
+        let index = PackageIndex { raw: g.found[i] }
+        if g.hash_path(p, input, index) is .Some(hash) { g.listed.push(ListedNode { hash, index }) }
+    }
+    g.listed.sort_unstable_by(|a: ListedNode, b: ListedNode| -> std.Ordering { std.Ord.cmp(a.hash, b.hash) })
+}
+
+priv fn Decoder.graph_properties(mut w: Decoder, input: [u8], graph: u32) -> u32 fails { Failure } {
+    let c = w.pack.exports.open(input, graph)?
+    w.doc.trail.push(.Object)
+    w.properties(mut c, graph)?
+}
+
+/// Puts every object in the arrays named `Nodes` of a stream in `out`, each once: a path is long, and an
+/// array can repeat one object at four bytes a time.
+fn Read.listed_nodes(r: Read, stream: u32, mut out: Vec<i32>) {
+    out.clear()
+    if r.value(stream) is .Stream(records) {
+        while records.next(r) is .Some(record) {
+            if r.names.sym(record.tag.name) != .Nodes { continue }
+            match r.value(record.value) {
+                .Array(array) => {
+                    let items = array
+                    while items.next(r) is .Some(at) { if r.value(at) is .Object(raw) { out.push(raw) } }
+                }
+                .Packed(items) => {
+                    for i in 0..items.count { if items.get(r, i) is .Some(.Object(raw)) { out.push(raw) } }
+                }
+                _ => {}
+            }
+        }
+    }
+    out.sort_unstable()
+    out.dedup()
+}

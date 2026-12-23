@@ -1,0 +1,21 @@
+namespace uasset
+
+test "offset and row are each optional" {
+    let bare = Failure.unplaced(.TypeDepth, .Whole)
+    assert bare.position() is .None && bare.row_index() is .None
+    let zero = Failure.at(0, .TypeDepth, .Whole)
+    assert zero.position() == .Some(0) && zero != bare
+    let far = Failure.at(std.u64.MAX - 1, .TypeDepth, .Whole)
+    assert far.position() == .Some(std.u64.MAX - 1)
+}
+
+test "kinds" {
+    assert (Fault.AllocationLimit(1)).kind() == .ResourceLimit
+    assert (Fault.CountLimit(1)).kind() == .MalformedData
+    assert Fault.TagVersion.kind() == .UnsupportedVersion
+    assert Fault.ReservedTagExtension.kind() == .UnsupportedCapability
+    assert Fault.AnsiTerminator.archive_kind() == .Some(.MissingNullTerminator)
+    assert Fault.TagVersion.archive_kind() is .None
+    // Rust checks a tag's saved bool itself, so no archive error is underneath.
+    assert (Fault.InvalidSavedBool(2)).archive_kind() is .None
+}

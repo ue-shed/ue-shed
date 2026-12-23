@@ -1,0 +1,145 @@
+/// The package metadata section: what editors and tools note about a package and its objects.
+namespace uasset
+
+/// One note. Both texts resolve against the input and the [[Metadata]]'s pool.
+@derive(Copy)
+pub struct Note {
+    pub key: Text
+    pub value: Text
+}
+
+/// An object's notes, `notes[from..to]`.
+@derive(Copy)
+pub struct NotedObject {
+    pub path: Text
+    pub from: u32
+    pub to: u32
+}
+
+impl Labelled for Note { @inline fn label(x: Self) -> Text { x.key } }
+impl Labelled for NotedObject { @inline fn label(x: Self) -> Text { x.path } }
+
+/// Objects are sorted by path, and notes by key within the root and within each object. Reading
+/// again keeps the storage.
+pub struct Metadata {
+    pub objects: Vec<NotedObject>
+    pub notes: Vec<Note>
+    /// The package's own notes are `notes[root..]`.
+    pub root: u32
+    pub pool: Pool
+    priv paths: Distinct
+    priv keys: Distinct
+}
+
+/// File content decides what is hashed, so the host supplies a random key.
+pub fn Metadata.new(key: std.crypto.SipKey) -> Metadata {
+    Metadata { objects: [], notes: [], root: 0, pool: Pool.new(), paths: Distinct.new(key), keys: Distinct.new(key) }
+}
+
+/// Reads the section of `p`, from the complete file. Returns false when the package has none.
+/// Objects are saved as soft object paths, which the package of an [[Index]] lacks.
+pub fn Metadata.read(mut m: Metadata, p: Package, input: [u8]) -> bool fails { Failure }
+    requires p.keeps_soft_paths() {
+    m.objects.clear()
+    m.notes.clear()
+    m.pool.clear()
+    m.paths.clear()
+    m.keys.clear()
+    m.root = 0
+    let offset = p.summary.metadata_offset ?? 0
+    if offset == 0 { return false }
+    let whole = cursor.Cur.over(input)?
+    whole.set_table(.PackageMetadata)
+    let end = p.metadata_end(input, offset)
+    if end == 0 { fail misplaced(offset, .MetadataOutside) }
+    let c = whole.child(offset.to_u64(), end - offset.to_u64(), .Whole)?
+    let objects = c.i32(.ObjectCount)?
+    let root = c.i32(.RootCount)?
+    if (objects | root) < 0 { fail misplaced(offset, .NegativeMetadataCount) }
+    charge.room(c, objects.to_u32(), 8, .Objects)?
+    charge.room(c, root.to_u32(), 12, .Root)?
+
+    m.read_objects(p, mut c, objects.to_u32())?
+    m.root = m.notes.len().to_u32()
+    m.read_notes(p, mut c, root.to_u32(), true)?
+    true
+}
+
+@cold
+priv fn misplaced(offset: u32, fault: Fault) -> Failure {
+    Failure { fault, offset: std.NonMaxU64.new(offset.to_u64()), row: .None, table: .PackageMetadata, field: .Whole }
+}
+
+/// The section has no size of its own: it ends where the next known one starts. 0 when it starts
+/// past the end of the input.
+priv fn Package.metadata_end(p: Package, input: [u8], offset: u32) -> u64 {
+    let end: u64 = 0
+    let places: [u64; 11] = [
+        input.len, p.summary.header_size.to_u64(), p.summary.asset_registry_offset.to_u64(), p.summary.bulk_data_start,
+        p.summary.thumbnail_table_offset.to_u64(), p.summary.depends_offset.to_u64(),
+        (p.summary.world_tile_info_offset ?? 0).to_u64(), p.summary.payload_toc_offset ?? 0,
+        (p.summary.data_resource_offset ?? 0).to_u64(), (p.summary.searchable_names_offset ?? 0).to_u64(), p.exports.metadata_end,
+    ]
+    for at in places { end = nearer(end, at, offset, input.len) }
+    end
+}
+
+@inline
+priv fn nearer(best: u64, at: u64, offset: u32, len: u64) -> u64 {
+    if at <= offset || at > len || (best != 0 && best <= at) { return best }
+    at
+}
+
+priv fn Metadata.read_objects(mut m: Metadata, p: Package, mut c: cursor.Cur, count: u32) fails { Failure } {
+    for _ in 0..count {
+        c.set_table(.PackageMetadata)
+        let at = c.at()
+        let index = c.i32(.Object)?.to_u32()
+        // A negative index wraps past every table.
+        if index >= p.soft_paths.len() { fail misplaced(at, .UnknownMetadataObject) }
+        let entries = c.count(.Count)?
+        charge.room(c, entries, 12, .Whole)?
+        let from = m.notes.len().to_u32()
+        m.read_notes(p, mut c, entries, false)?
+        let path = m.object_path(p, c.input(), index)?
+        if !m.paths.admits(m.objects.view_of(), 0, path, c.input(), m.pool) { fail misplaced(c.at(), .DuplicateMetadataObject) }
+        m.objects.push(NotedObject { path, from, to: m.notes.len().to_u32() })
+    }
+    sort_objects(mut m.objects, c.input(), m.pool)
+}
+
+priv fn Metadata.object_path(mut m: Metadata, p: Package, input: [u8], index: u32) -> Text fails { Failure } {
+    let from = m.pool.len()
+    p.push_soft_path(input, p.soft_paths[index], mut m.pool.bytes)
+    if m.pool.len() > MAX_BYTES { fail Failure.unplaced(.TextPoolFull, .Whole) }
+    m.pool.tail(from)
+}
+
+/// Reads the notes of an object or, with `root`, of the package, and sorts them by key.
+priv fn Metadata.read_notes(mut m: Metadata, p: Package, mut c: cursor.Cur, count: u32, root: bool) fails { Failure } {
+    c.set_table(.PackageMetadata)
+    let from = m.notes.len()
+    for i in 0..count {
+        if !root { c.set_row(i) }
+        let name = c.name(if root { .Name } else { .Key })?
+        let value = m.pool.read(mut c, .Value)?
+        let .Some(key) = p.name_text(c.input(), name, mut m.pool)? else {
+            fail misplaced(c.at(), if root { .UnknownRootMetadataName } else { .UnknownMetadataName })
+        }
+        if !m.keys.admits(m.notes.view_of(), from, key, c.input(), m.pool) {
+            fail misplaced(c.at(), if root { .DuplicateRootMetadataKey } else { .DuplicateMetadataKey })
+        }
+        m.notes.push(Note { key, value })
+    }
+    sort_notes(mut m.notes, from, c.input(), m.pool)
+}
+
+priv fn sort_objects(mut all: Vec<NotedObject>, input: [u8], pool: Pool) {
+    all.sort_unstable_by { a, b => std.bytes.cmp(a.path.bytes(input, pool), b.path.bytes(input, pool)) }
+}
+
+/// Sorts the notes from `from` on.
+priv fn sort_notes(mut all: Vec<Note>, from: u64, input: [u8], pool: Pool) {
+    let n = all.len()
+    std.slice.sort_unstable_by(mut all[from..n]) { a, b => std.bytes.cmp(a.key.bytes(input, pool), b.key.bytes(input, pool)) }
+}

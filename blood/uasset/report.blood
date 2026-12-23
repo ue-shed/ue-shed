@@ -1,0 +1,738 @@
+/// Every word a person reads about a failure, matching the Rust parser's text exactly.
+namespace uasset
+
+/// What names and text in a failure are resolved against.
+@derive(Copy)
+pub struct Scene {
+    pub input: [u8]
+    pub names: view Names
+    /// The pool of the document whose trail is rendered.
+    pub pool: view Pool
+    /// The path that [[Step.Object]] stands for.
+    pub object: view str
+}
+
+/// The path, such as `Property.Speed.Tag.Size`.
+pub fn Scene.path(s: Scene, f: Failure, steps: [Step]) -> str { s.join_path(f, outer_steps(f, steps)) }
+
+priv fn Scene.join_path(s: Scene, f: Failure, steps: [Step]) -> str {
+    let field = f.field.text()
+    let part = f.part.text()
+    let out = std.bytes.Bytes.new()
+    let replaces = field.len > 0 && field.byte(0) != '.'
+    if !replaces {
+        if f.table == .Trail || f.in_property() {
+            for step in steps { s.push_step(mut out, step) }
+        } else {
+            out.push_str(f.table.text())
+            if f.row_index() is .Some(row) { push_index(mut out, row) }
+        }
+    }
+    out.push_str(field)
+    out.push_str(part)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn Scene.push_step(s: Scene, mut out: std.bytes.Bytes, step: Step) {
+    match step {
+        .Object => {
+            out.clear()
+            out.push_str(s.object)
+        }
+        .Record(name) => {
+            out.clear()
+            out.push_str("Property.")
+            if !s.names.push_to(s.input, name, mut out) { out.push_str("Property") }
+        }
+        .Field(field) => out.push_str(field.text()),
+        .Item { field, index, tail } => {
+            out.push_str(field.text())
+            push_index(mut out, index)
+            out.push_str(tail.text())
+        }
+        .Named(text) => {
+            out.push_byte('.')
+            out.push_bytes(text.bytes(s.input, s.pool))
+        }
+        .TypeParameter(index) => {
+            out.push_str(".Parameters")
+            push_index(mut out, index)
+        }
+        .Position { field, at } => {
+            out.push_str(field.text())
+            out.push_byte('@')
+            out.push_u64(at.to_u64())
+        }
+    }
+}
+
+priv fn push_index(mut out: std.bytes.Bytes, index: u32) {
+    out.push_byte('[')
+    out.push_u64(index.to_u64())
+    out.push_byte(']')
+}
+
+/// What went wrong. Only some messages name the place.
+pub fn Scene.detail(s: Scene, f: Failure, steps: [Step]) -> str {
+    let place = s.join_path(f, steps)
+    let at = f.position() ?? 0
+    match f.fault {
+        .OutOfBounds { need, left } => "requested $need bytes with only $left remaining",
+        .ChildOutOfBounds { end, from, to } => "child span $at..$end is outside parent span $from..$to",
+        .TooFewBytes { need, left } => "minimum serialized size $need exceeds remaining bytes $left",
+        .InvalidSeek { target, from, to } => "target $target is outside bounded span $from..$to",
+        .NegativeCount(count) => "count must be non-negative, got $count",
+        .CountLimit(count) => "count $count exceeds element limit $MAX_ELEMENTS",
+        .TextLength(units) => "string code-unit count $units is outside 1..=$MAX_TEXT_UNITS",
+        .WideTextLength => "wide string length cannot be i32::MIN",
+        .InvalidBool(value) => "archive bool must be 0 or 1, got $value",
+        .AllocationLimit(bytes) => "minimum allocation $bytes exceeds byte limit $MAX_ALLOCATION",
+        .AnsiTerminator => "ANSI FString does not end in a null byte",
+        .WideTerminator => "wide FString does not end in a null code unit",
+        .AnsiPayload => "non-empty ANSI FString has no payload",
+        .WidePayload => "non-empty wide FString has no payload",
+        .InvalidUtf16 => "wide FString is invalid UTF-16: invalid utf-16: lone surrogate found",
+        .NegativeNameIndex(index) => "name index must be non-negative, got $index",
+        .NegativeNameNumber(number) => "name number must be non-negative, got $number",
+        .SpanOverflow(len) => "span length $len overflows its start offset",
+        .ReadOverflow(len) => "read length $len overflows the cursor",
+        .SkipOverflow(len) => "skip length $len overflows the cursor",
+        .AllocationOverflow { count, size } => "allocation for $count elements of $size bytes overflows",
+        .SizeOverflow { count, size } => "serialized size for $count elements of $size bytes overflows",
+        .SizeTooWide => "minimum serialized size does not fit in u64",
+        .TextLengthTooWide => "string length does not fit in usize",
+        .UnknownName(index) => "name index $index is outside name map",
+        .TagVersion => "unsupported tagged-property version; resave the package in UE 4.27 or later",
+        .NegativePayload(size) => "property payload size must be non-negative, got $size",
+        .NegativeLegacyPayload => "legacy property payload size must be non-negative",
+        .ReservedClassExtension => "future class serialization-control extension groups are not supported",
+        .ReservedTagExtension => "future property-tag extension groups are not supported",
+        .EarlyTagExtension => "property tag has extension flag before extension serialization is supported",
+        .TypeDepth => "property type-name nesting exceeds depth limit $MAX_TYPE_DEPTH",
+        .NegativeTypeCount(count) => "type-name inner count must be non-negative, got $count",
+        .InvalidSavedBool(value) => "serialized bool must be 0 or 1, got $value",
+        .SkippedSerialization => "property serialization was skipped",
+        .UnresolvedType => "unresolved property type name",
+        .TrailingBytes { left, type_name } => {
+            let out = std.bytes.Bytes.new()
+            out.push_u64(left.to_u64())
+            out.push_str(" trailing bytes left in decoded ")
+            let _ = s.names.push_to(s.input, type_name, mut out)
+            out.push_str(" payload")
+            std.text.from_utf8_lossy(out.view_of())
+        }
+        .InputTooLarge(len) => "input of $len bytes exceeds the supported $MAX_BYTES",
+        .TextPoolFull => "decoded text exceeds the supported $MAX_BYTES bytes",
+        .DocumentFull => "the decoded document exceeds its limit",
+
+        // Package headers.
+        .SwappedTag => "big-endian package byte swapping is not implemented",
+        .BadTag(tag) => {
+            let out = std.bytes.Bytes.new()
+            out.push_str("expected package tag 0x9E2A83C1, got 0x")
+            out.push_hex(tag.to_u64(), 8, .Upper)
+            std.text.from_utf8_lossy(out.view_of())
+        }
+        .OldPackageFormat => "UE3-style package versions are not supported",
+        .FutureLegacyVersion(version) => "future legacy package version $version is not safely parseable",
+        .AncientLegacyVersion(version) => "legacy package version $version predates custom-version support",
+        .UnversionedPackage => "unversioned package summaries cannot be interpreted safely",
+        .AncientUe4Version(version) => "UE4 version $version is too old",
+        .VersionOutOfRange { ue4, ue5 } => "package version UE4=$ue4 UE5=$ue5 is outside supported UE4=$LATEST_UE4 UE5=0 or 1000..=$LATEST_UE5",
+        .CookedPackage => "cooked packages are outside the current parser contract",
+        .UnversionedProperties => "unversioned property serialization is outside the current parser contract",
+        .DuplicateCustomVersion => "duplicate custom-version GUID",
+        .NegativeOffset(offset) => "offset must be non-negative, got $offset",
+        .NegativeOptionalOffset(offset) => "optional offset must be -1 or non-negative, got $offset",
+        .NegativeOptionalCount(count) => "optional table count must be -1 or non-negative, got $count",
+        .NegativeValue(value) => "value must be non-negative, got $value",
+        .CompressedPackage => "package-level compression is not supported",
+        .TextureAllocations => "legacy texture allocation data is not supported",
+        .HeaderSize { size, file } => "header size $size is outside file length $file",
+        .TableStart { start, file } => "non-empty table starts at $start, outside file length $file",
+        .SummaryPastHeader => "the package summary extends past the header bytes",
+        .SerialPastEnd { end, file } => "export span ends at $end, outside file length $file",
+        .UnknownImport(index) => "import index $index is outside import map",
+        .UnknownExport(index) => "export index $index is outside export map",
+        .ImportCycle(index) => "package index outer chain contains a cycle at import $index",
+        .ExportCycle(index) => "package index outer chain contains a cycle at export $index",
+        .OuterDepth => "package index outer chain exceeds depth limit $MAX_OUTER_DEPTH",
+        .UnknownSoftReference => "soft package reference is outside the name map",
+        .RegistryNotRead => "asset registry data lies before the bytes that were read",
+        .NegativeDependencyOffset(offset) => "negative dependency data offset $offset",
+        .UnknownBuildDependency => "build dependency is outside the name map",
+        .DependencyFlagCounts { imports, soft, has_imports, has_soft } => "dependency flags cover $imports imports and $soft soft references, the header has $has_imports and $has_soft",
+        .MetadataOutside => "metadata offset is outside the package",
+        .NegativeMetadataCount => "negative package metadata count",
+        .UnknownMetadataObject => "invalid metadata soft-object-path index",
+        .UnknownMetadataName => "unresolved metadata name",
+        .DuplicateMetadataKey => "duplicate metadata key",
+        .DuplicateMetadataObject => "duplicate metadata object",
+        .UnknownRootMetadataName => "unresolved root metadata name",
+        .DuplicateRootMetadataKey => "duplicate root metadata key",
+        .LocalizationDepth => "localization metadata nests deeper than $MAX_LOCALIZATION_DEPTH",
+        .LocalizationType(value) => "unknown localization metadata type $value",
+
+        // Niagara variables, instanced structs and property bags.
+        .NiagaraDepth => "Niagara nesting limit",
+        .UnknownNiagaraName => "unresolved Niagara variable name",
+        .InstanceDepth => "instanced struct nesting exceeds property depth limit",
+        .InstanceVersion => "InstancedStruct currently requires the verified UE 5.7 package revision",
+        .InstanceCustomVersion => "unsupported InstancedStruct custom version",
+        .NegativeInstanceSize => "negative InstancedStruct payload size",
+        .UnknownInstanceType => "unresolved InstancedStruct type reference",
+        .TrailingInstanceBytes => "InstancedStruct has trailing bytes after its decoded value",
+        .BagDepth => "property bag nesting exceeds limit",
+        .BagVersion => "property bags require verified custom version 3 (UE 5.7) or 5 (UE 5.8)",
+        .BagName => "invalid or duplicate property-bag field name",
+        .BagContainerDepth => "property-bag container nesting exceeds two",
+        .BagContainer => "unknown property-bag container type",
+        .BagMetadataName => "invalid property-bag metadata name",
+        .BagReference => "invalid property-bag type reference",
+        .BagValueType => "unknown property-bag value type",
+        .NegativeBagSize => "negative property-bag value size",
+        .TrailingBagBytes => "trailing bytes in property-bag value",
+
+        // Structs without tags.
+        .StructSize { name, size } => "unsupported F${name.text()} payload size $size",
+        .RangeBoundType(value) => "invalid range-bound type $value",
+        .BoxValidity => "box validity must be 0 or 1",
+        .UnverifiedLayout => "generated native properties require the verified UE 5.7 package revision",
+        .UnverifiedChannel => "native numeric channels require a verified package and channel custom version",
+        .ElementSize { size, expected, .. } => "${s.join_path(f, steps)}: unsupported native array element size $size, expected $expected",
+        .ChannelCounts => "channel key times and values have different counts",
+        .ChannelOrder => "channel key times are not ordered",
+        .ChannelTicks => "channel tick denominator must be positive",
+        .UnknownGameplayTag => "gameplay tag has an invalid name reference",
+
+        // Texts, graphs and scripts.
+        .SavedBool(value) => "invalid archive bool $value at byte $at while reading $place",
+        .UnknownTextHistory(history) => "unsupported text history $history",
+        .UnknownTextTable => "string-table text has an unresolved table ID",
+        .SavedTextHistory(history) => "$place uses unsupported FText history $history",
+        .SavedTextTable => "$place is a String Table reference with an unresolved table ID",
+        .TextDepth => "$place exceeds FText history depth limit $MAX_TEXT_DEPTH",
+        .TextArgument(kind) => "$place uses unsupported FText format argument type $kind",
+        .GraphVersion { ue4, ue5 } => "Blueprint graph pin decoding supports UE 4.27 and the source-verified UE 5.6–5.8 saved package revisions (UE4 $LATEST_UE4, UE5 1000..=$LATEST_UE5); $place uses UE4 $ue4, UE5 $ue5",
+        .GraphCustomVersions => "graph pins require the modern Framework and Release custom versions",
+        .FilteredGraph => "Blueprint graph pins are editor-only and were filtered from $place",
+        .PinIdentity => "$place owner reference and serialized pin identity disagree",
+        .PinEnum(value) => "$place has invalid UE 5.7 value $value",
+        .PinTypeVersions => "pin type requires the verified modern editor custom versions",
+        .PinTypeContainer => "invalid pin container type",
+        .PinTypeReference(field) => { let name = field.text(); "invalid pin type reference in ${name[1..]}" },
+        .FunctionFooter(value) => "expected zero function UObject footer at byte $at, got $value",
+        .FunctionTail(left) => "function export $place left $left trailing bytes",
+        .NegativeFieldCount(count) => "negative struct field count $count at byte $at",
+        .NegativeFieldMetadata(count) => "negative struct field metadata count $count",
+        .FieldDepth => "struct field nesting exceeds depth limit $MAX_FIELD_DEPTH at $place",
+        .UnknownFieldType(type_name) => "struct field property type ${s.name(type_name)} is not supported yet",
+        .NegativeScriptSize(size) => "negative script storage size $size at byte $at",
+        .ScriptEnd => "$place.Script at byte $at: script does not end in EX_EndOfScript",
+        .ScriptDepth => "$place.Script at byte $at: expressions nest deeper than $MAX_SCRIPT_DEPTH",
+        .ScriptFieldPath(count) => "$place.Script at byte $at: field path has $count names",
+        .ScriptOperand(token) => "$place.Script at byte $at: text literal operand is bytecode 0x${hex_byte(token)}, not a string constant",
+        .ScriptText(kind) => "$place.Script at byte $at: unknown text literal type $kind",
+        .ScriptUtf16 => "$place.Script at byte $at: unicode string constant is invalid UTF-16: invalid utf-16: lone surrogate found",
+        .ScriptToken(token) => "$place.Script at byte $at: unsupported bytecode 0x${hex_byte(token)}",
+        .TextExpansion => "$place writes more than $MAX_ALLOCATION bytes while its arguments are filled in",
+        // Values and containers.
+        .MissingElementType(slot) => match slot {
+            .Array => "ArrayProperty is missing its inner type parameter",
+            .Set => "SetProperty is missing its inner type parameter",
+            .Key => "MapProperty is missing its key type parameter",
+            .Value => "MapProperty is missing its value type parameter",
+        },
+        .UnsupportedElement { slot, type_name } => {
+            let role: view str = match slot { .Array => "array element", .Set => "set element", .Key => "map key", .Value => "map value" }
+            "unsupported $role type ${s.name(type_name)}"
+        }
+        .ArrayTagType => "unsupported array inner tag type non-struct",
+        .TrailingElements => "unsupported array inner payload type trailing bytes",
+        .NegativeRemovedElements(count) => "set ElementsToRemove count must be non-negative, got $count",
+        .RemovedKeyCount(count) => "unexpected map KeysToRemove count $count",
+        .ValueDepth => "property value nesting exceeds depth limit $MAX_VALUE_DEPTH",
+        .UnknownLayout(name) => "struct ${s.name(name)} has no known binary or native layout",
+        .HandleTable => "FDataTableRowHandle.DataTable is not an object reference",
+        .HandleRow => "FDataTableRowHandle.RowName is not a name",
+        .SoftPathSize(left) => "table-backed soft object path payload must be exactly 4 bytes, got $left",
+        .NegativeSoftPath(index) => "soft object path index must be non-negative, got $index",
+        .UnknownSoftPath { index, len } => "soft object path index $index is out of range (table size $len)",
+        .UnknownSoftPathAsset => "unsupported soft path type unresolved asset name",
+        .UnknownSoftPathName => "unsupported soft path type unresolved name",
+        .ObjectGuidMarker { at, marker } => "unexpected object-guid footer marker $marker at byte $at",
+        .LastObjectGuidMarker { at, marker } => "expected UObject export footer object-guid marker 1 at byte $at, got $marker",
+        .FooterNotZero { at, value } => "expected zero UObject export footer at byte $at, got $value",
+        .TrailingExportBytes(left) => "UObject export ${s.object} left $left trailing bytes",
+
+        // Whole exports.
+        .NegativeAmount { of, count } => match of {
+            .TableRows => "negative DataTable row count $count at byte $at",
+            .CurveRows => "negative CurveTable row count $count at byte $at",
+            .SimpleKeys => "negative SimpleCurve key count $count",
+            .RichKeys => "negative RichCurve key count $count",
+            .Bones => "negative reference-skeleton bone count $count at byte $at",
+            .AnimTracks => "negative legacy animation track count $count",
+        },
+        .UnknownCurveMode(value) => "unsupported CurveTable mode $value",
+        .CurveKeysType => "$place is not an ArrayProperty",
+        .TrailingCurveKeys { left, is_rich } => {
+            let kind: view str = if is_rich { "RichCurve" } else { "SimpleCurve" }
+            "$place left $left trailing bytes after $kind key decode"
+        }
+        .TrailingAssetBytes(left) => "source-modeled export ${s.object} left $left trailing bytes",
+        .TrailingAnimBytes(left) => "AnimSequence export ${s.object} left $left trailing bytes",
+        .UnknownNoteName(name) => "${s.object}.MetaData: unresolved metadata name NameRef { index: NameIndex(${name.index}), number: ${name.number} }",
+        .UnknownEnumForm(value) => "unsupported Enum CppForm $value at byte $at",
+        .UnknownEnumType(value) => "unsupported Enum UnderlyingType $value at byte $at",
+        .StructScript(size) => "struct ${s.object} carries $size bytes of script bytecode (unsupported)",
+        .SkeletonVersion => "Skeleton native serialization requires a verified UE 5.7/5.8 package revision",
+        .PoseCounts => "${s.object}: reference pose, bone and lookup counts disagree",
+        .PoseNames => "${s.object}: invalid reference skeleton name-to-index map",
+        .AnimVersion { ue4, ue5 } => "AnimSequence native serialization is verified only for UE 5.7 package versions (ue4=$ue4, ue5=$ue5)",
+        .FilteredAnim => "cooked or editor-data-stripped AnimSequence packages are outside the supported boundary",
+        .OldAnimTracks(count) => "legacy raw animation tracks are not supported yet (found $count)",
+        .SavedCompression(value) => "invalid archive bool for compressed animation data: $value",
+        .CompressedAnim => "serialized compressed animation data is outside the uncooked editor-package boundary",
+        .ObjectGuidValue(marker) => "${s.object}: invalid object GUID marker $marker",
+        .CookedActor => "${s.object}: AActor.CookedLabel contains cooked data in an uncooked package",
+        .CookedBounds => "${s.object}: USceneComponent.StaticBoundsCooked contains cooked data in an uncooked package",
+        .ModifiedParent => "${s.object}: modified member parent is outside the package tables",
+        .ModifiedName => "${s.object}: modified member name is outside the name table",
+        .BoundsFlag => "${s.object}: bComputeBoundsOnceForGame is not a saved boolean",
+    }
+}
+
+/// The failure's whole text.
+pub fn Scene.error(s: Scene, f: Failure, steps: [Step]) -> str {
+    if f.fault.is_sentence() { return s.detail(f, steps) }
+    s.line(f.fault.kind().text(), f, steps)
+}
+
+/// The text of the byte-level error underneath, when there is one.
+pub fn Scene.source(s: Scene, f: Failure, steps: [Step]) -> Option<str> {
+    let Some(kind) = f.fault.archive_kind() else { return .None }
+    .Some(s.line(kind.text(), f, steps))
+}
+
+priv fn Scene.line(s: Scene, kind: view str, f: Failure, steps: [Step]) -> str {
+    let place = s.path(f, steps)
+    let detail = s.detail(f, steps)
+    if f.position() is .Some(at) { return "$kind at byte $at while reading $place: $detail" }
+    "$kind while reading $place: $detail"
+}
+
+/// The steps to the failure's own place. A wrong element size is reported at the whole struct, and only
+/// its message names the array inside.
+priv fn outer_steps(f: Failure, steps: [Step]) -> [Step] {
+    if f.fault is .ElementSize { inner, .. } && inner <= steps.len { return steps[..steps.len - inner.to_u64()] }
+    steps
+}
+
+priv fn Scene.name(s: Scene, name: NameRef) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = s.names.push_to(s.input, name, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Why the payload of an instanced struct of this type stayed raw.
+pub fn Package.instance_detail(p: Package, input: [u8], type_index: PackageIndex) -> str {
+    if type_index.is_null() { return "InstancedStruct has no type for its saved payload" }
+    let path = std.bytes.Bytes.new()
+    let _ = p.push_path(input, type_index, mut path)
+    "unsupported InstancedStruct payload for ${std.text.from_utf8_lossy(path.view_of())}"
+}
+
+/// Why a value stayed raw. `pack` is the package it is from.
+pub fn Scene.raw_detail(s: Scene, raw: Raw, doc: Doc, pack: Package) -> str {
+    match raw.reason {
+        .NotRequested => "not requested by the decode filter",
+        .UnsupportedType => "unsupported type",
+        .LegacyElementWithoutType => "legacy container struct element has no type information",
+        .UnsupportedTextHistory => "unsupported text history ${raw.history}",
+        .Rejected | .LegacyRejected | .FeatureUnavailable => {
+            if raw.instance is .Some(type_index) { return pack.instance_detail(s.input, type_index) }
+            let Some(kept) = doc.kept(raw) else { return "" }
+            match kept.wording {
+                .Whole => s.error(kept.failure, doc.kept_steps(kept)),
+                .Detail => s.detail(kept.failure, doc.kept_steps(kept)),
+                .NoLayout(name) => "skipped: struct ${s.name(name)} in a container is binary or native serialized and has no known layout",
+                .NotTagged(name) => {
+                    let error = s.error(kept.failure, doc.kept_steps(kept))
+                    "skipped: struct ${s.name(name)} in a container has no known layout and did not decode as a tagged stream ($error)"
+                }
+            }
+        }
+    }
+}
+
+pub fn Kind.text(k: Kind) -> view str {
+    match k {
+        .MalformedData => "MalformedData",
+        .ResourceLimit => "ResourceLimit",
+        .UnsupportedFormat => "UnsupportedFormat",
+        .UnsupportedVersion => "UnsupportedVersion",
+        .UnsupportedCapability => "UnsupportedCapability",
+    }
+}
+
+pub fn ArchiveKind.text(k: ArchiveKind) -> view str {
+    match k {
+        .OutOfBounds => "OutOfBounds",
+        .InvalidSeek => "InvalidSeek",
+        .InvalidCount => "InvalidCount",
+        .InvalidBoolean => "InvalidBoolean",
+        .AllocationLimit => "AllocationLimit",
+        .MissingNullTerminator => "MissingNullTerminator",
+        .InvalidString => "InvalidString",
+        .InvalidNameReference => "InvalidNameReference",
+        .IntegerOverflow => "IntegerOverflow",
+    }
+}
+
+/// Where a table's paths start; a row adds `[row]`.
+pub fn Table.text(t: Table) -> view str {
+    match t {
+        .Trail | .Property => "",
+        .Summary => "Summary",
+        .CustomVersions => "Summary.CustomVersions",
+        .Names => "Names",
+        .Imports => "Imports",
+        .Exports => "Exports",
+
+        // Package headers.
+        .SavedByEngineVersion => "Summary.SavedByEngineVersion",
+        .CompatibleWithEngineVersion => "Summary.CompatibleWithEngineVersion",
+        .NameTable => "Summary.Names",
+        .SoftObjectPaths => "Summary.SoftObjectPaths",
+        .GatherableTextTable => "Summary.GatherableTextData",
+        .ExportTable => "Summary.Exports",
+        .ImportTable => "Summary.Imports",
+        .CellExportTable => "Summary.CellExports",
+        .CellImportTable => "Summary.CellImports",
+        .SoftPackageReferenceTable => "Summary.SoftPackageReferences",
+        .ImportTypeHierarchyTable => "Summary.ImportTypeHierarchies",
+        .PreloadDependencyTable => "Summary.PreloadDependencies",
+        .Generations => "Summary.Generations",
+        .CompressedChunks => "Summary.CompressedChunks",
+        .AdditionalPackagesToCook => "Summary.AdditionalPackagesToCook",
+        .ChunkIds => "Summary.ChunkIDs",
+        .SoftPackageReferences => "SoftPackageReferences",
+        .AssetRegistryData => "AssetRegistryData",
+        .AssetRegistryDependencyData => "AssetRegistryDependencyData",
+        .ExtraPackageDependencies => "AssetRegistryDependencyData.ExtraPackageDependencies",
+        .PackageMetadata => "Package.MetaData",
+    }
+}
+
+/// Text that starts with a dot extends the path; other text replaces it.
+pub fn Field.text(f: Field) -> view str {
+    match f {
+        .Whole | .LegacyTagExtensions => "",
+        .Span => "span",
+        .PropertyPayload => "Property.Payload",
+        .TagName => ".Tag.Name",
+        .TagType => ".Tag.Type",
+        .TagSize => ".Tag.Size",
+        .TagFlags => ".Tag.Flags",
+        .TagArrayIndex => ".Tag.ArrayIndex",
+        .TagPropertyGuid => ".Tag.PropertyGuid",
+        .TagStructGuid => ".Tag.StructGuid",
+        .TagTypeParameter => ".Tag.TypeParameter",
+        .TagBoolVal => ".Tag.BoolVal",
+        .TagHasPropertyGuid => ".Tag.HasPropertyGuid",
+        .TagPayload => ".Tag.Payload",
+        .TagExtensions => ".Tag.PropertyExtensions",
+        .TagOverrideOperation => ".Tag.PropertyExtensions.OverriddenPropertyOperation",
+        .TagOverridableLogic => ".Tag.PropertyExtensions.ExperimentalOverridableLogic",
+        .OverrideOperation => ".OverriddenPropertyOperation",
+        .OverridableLogic => ".ExperimentalOverridableLogic",
+        .ClassExtensions => ".SerializationControlExtensions",
+        .ClassOverridableOperation => ".SerializationControlExtensions.OverridableOperation",
+        .Name => ".Name",
+        .InnerCount => ".InnerCount",
+        .Value => ".Value",
+        .Key => ".Key",
+        .Count => ".Count",
+        .Elements => ".Elements",
+        .ElementsCount => ".Elements.Count",
+        .ElementsToRemove => ".ElementsToRemove",
+        .ElementsToRemoveCount => ".ElementsToRemove.Count",
+        .KeysToRemove => ".KeysToRemove",
+        .KeysToRemoveCount => ".KeysToRemove.Count",
+        .Entries => ".Entries",
+        .EntriesCount => ".Entries.Count",
+        .String => ".String",
+        .Int32 => ".Int32",
+        .Hashes => ".Hashes",
+        .Rows => ".Rows",
+
+        // Package headers.
+        .Tag => ".Tag",
+        .LegacyFileVersion => ".LegacyFileVersion",
+        .LegacyUe3Version => ".LegacyUE3Version",
+        .FileVersionUe4 => ".FileVersionUE4",
+        .FileVersionUe5 => ".FileVersionUE5",
+        .FileVersionLicensee => ".FileVersionLicenseeUE",
+        .Version => ".Version",
+        .SavedHash => ".SavedHash",
+        .TotalHeaderSize => ".TotalHeaderSize",
+        .PackageName => ".PackageName",
+        .PackageFlags => ".PackageFlags",
+        .LocalizationId => ".LocalizationId",
+        .MetadataOffset => ".MetaDataOffset",
+        .DependsOffset => ".DependsOffset",
+        .SearchableNamesOffset => ".SearchableNamesOffset",
+        .ThumbnailTableOffset => ".ThumbnailTableOffset",
+        .LegacyGuid => ".LegacyGuid",
+        .PersistentGuid => ".PersistentGuid",
+        .OwnerPersistentGuid => ".OwnerPersistentGuid",
+        .EngineChangelist => ".EngineChangelist",
+        .CompressionFlags => ".CompressionFlags",
+        .PackageSource => ".PackageSource",
+        .NumTextureAllocations => ".NumTextureAllocations",
+        .AssetRegistryDataOffset => ".AssetRegistryDataOffset",
+        .BulkDataStartOffset => ".BulkDataStartOffset",
+        .WorldTileInfoDataOffset => ".WorldTileInfoDataOffset",
+        .NamesFromExportDataCount => ".NamesReferencedFromExportDataCount",
+        .PayloadTocOffset => ".PayloadTocOffset",
+        .DataResourceOffset => ".DataResourceOffset",
+        .Offset => ".Offset",
+        .FriendlyName => ".FriendlyName",
+        .ExportCount => ".ExportCount",
+        .NameCount => ".NameCount",
+        .Major => ".Major",
+        .Minor => ".Minor",
+        .Patch => ".Patch",
+        .Changelist => ".Changelist",
+        .Branch => ".Branch",
+        .AssetName => ".AssetName",
+        .SubPath => ".SubPath",
+        .ClassPackage => ".ClassPackage",
+        .ClassName => ".ClassName",
+        .OuterIndex => ".OuterIndex",
+        .ObjectName => ".ObjectName",
+        .ImportOptional => ".bImportOptional",
+        .ClassIndex => ".ClassIndex",
+        .SuperIndex => ".SuperIndex",
+        .TemplateIndex => ".TemplateIndex",
+        .ObjectFlags => ".ObjectFlags",
+        .SerialSize => ".SerialSize",
+        .SerialOffset => ".SerialOffset",
+        .ForcedExport => ".bForcedExport",
+        .NotForClient => ".bNotForClient",
+        .NotForServer => ".bNotForServer",
+        .PackageGuid => ".PackageGuid",
+        .InheritedInstance => ".bIsInheritedInstance",
+        .NotAlwaysLoaded => ".bNotAlwaysLoadedForEditorGame",
+        .IsAsset => ".bIsAsset",
+        .PublicHash => ".bGeneratePublicHash",
+        .PreloadDependencies => ".PreloadDependencies",
+        .ScriptStart => ".ScriptSerializationStartOffset",
+        .ScriptEnd => ".ScriptSerializationEndOffset",
+        .DependencyDataOffset => ".DependencyDataOffset",
+        .ImportUsedInGame => ".ImportUsedInGame",
+        .SoftPackageUsedInGame => ".SoftPackageUsedInGame",
+        .ObjectCount => ".ObjectCount",
+        .RootCount => ".RootCount",
+        .Objects => ".Objects",
+        .Root => ".Root",
+        .Object => ".Object",
+        .GatherableText => "GatherableTextData",
+        .GatherableTextCount => "GatherableTextData.Count",
+        .NamespaceName => ".NamespaceName",
+        .SourceString => ".SourceData.SourceString",
+        .SourceMetadata => ".SourceData.SourceStringMetaData",
+        .Sites => ".SourceSiteContexts",
+        .SitesCount => ".SourceSiteContexts.Count",
+        .KeyName => ".KeyName",
+        .SiteDescription => ".SiteDescription",
+        .IsEditorOnly => ".IsEditorOnly",
+        .IsOptional => ".IsOptional",
+        .DevNotes => ".DevNotes",
+        .InfoMetadata => ".InfoMetaData",
+        .KeyMetadata => ".KeyMetaData",
+        .Values => ".Values",
+        .ValueCount => ".ValueCount",
+        .ValueType => ".Type",
+        .ItemCount => ".Value.Count",
+
+        // Niagara variables, instanced structs and property bags.
+        .StructType => ".StructType",
+        .Descriptors => ".Descriptors",
+        .BagTypeObject => ".ValueTypeObject",
+        .BagId => ".ID",
+        .BagValueKind => ".ValueType",
+        .BagPropertyFlags => ".PropertyFlags",
+        .BagKeyType => ".KeyType",
+        .BagKeyTypeObject => ".KeyTypeObject",
+
+        // Structs without tags.
+        .ElementSize => ".ElementSize",
+        .X => ".X",
+        .Y => ".Y",
+        .Z => ".Z",
+        .W => ".W",
+        .Pitch => ".Pitch",
+        .Yaw => ".Yaw",
+        .Roll => ".Roll",
+        .BoxValid => ".IsValid",
+        .FlatBoxValid => ".bIsValid",
+        .LowerBound => ".LowerBound",
+        .UpperBound => ".UpperBound",
+
+        // Texts, graphs and scripts.
+        .Flags => ".Flags",
+        .HistoryType => ".HistoryType",
+        .CultureInvariant => ".CultureInvariant",
+        .CultureInvariantString => ".CultureInvariantString",
+        .TextNamespace => ".Namespace",
+        .TextSource => ".SourceString",
+        .TableId => ".TableId",
+        .FormatText => ".FormatText",
+        .Arguments => ".Arguments",
+        .Int => ".Int",
+        .UInt => ".UInt",
+        .Float => ".Float",
+        .Double => ".Double",
+        .Text => ".Text",
+        .Gender => ".Gender",
+        .Pins => ".Pins",
+        .UserDefinedPins => ".UserDefinedPins",
+        .Reference => ".Reference",
+        .IsNull => ".IsNull",
+        .OwningNode => ".OwningNode",
+        .PinId => ".PinId",
+        .PinName => ".PinName",
+        .PinFriendlyName => ".PinFriendlyName",
+        .SourceIndex => ".SourceIndex",
+        .PinToolTip => ".PinToolTip",
+        .Encoding => ".Encoding",
+        .Direction => ".Direction",
+        .PinType => ".PinType",
+        .DefaultValue => ".DefaultValue",
+        .AutogeneratedDefaultValue => ".AutogeneratedDefaultValue",
+        .DefaultObject => ".DefaultObject",
+        .DefaultTextValue => ".DefaultTextValue",
+        .LinkedTo => ".LinkedTo",
+        .SubPins => ".SubPins",
+        .ParentPin => ".ParentPin",
+        .ReferencePassThroughConnection => ".ReferencePassThroughConnection",
+        .DesiredPinDirection => ".DesiredPinDirection",
+        .PinDefaultValue => ".PinDefaultValue",
+        .PinCategory => ".PinCategory",
+        .PinSubCategory => ".PinSubCategory",
+        .PinSubCategoryObject => ".PinSubCategoryObject",
+        .ContainerType => ".ContainerType",
+        .PinValueType => ".PinValueType",
+        .TerminalCategory => ".TerminalCategory",
+        .TerminalSubCategory => ".TerminalSubCategory",
+        .TerminalSubCategoryObject => ".TerminalSubCategoryObject",
+        .IsConst => ".IsConst",
+        .IsWeakPointer => ".IsWeakPointer",
+        .IsUObjectWrapper => ".IsUObjectWrapper",
+        .IsReference => ".IsReference",
+        .SerializeAsSinglePrecisionFloat => ".SerializeAsSinglePrecisionFloat",
+        .PinMemberParent => ".PinSubCategoryMemberReference.MemberParent",
+        .PinMemberName => ".PinSubCategoryMemberReference.MemberName",
+        .PinMemberGuid => ".PinSubCategoryMemberReference.MemberGuid",
+        .SavedIsConst => ".bIsConst",
+        .SavedIsWeakPointer => ".bIsWeakPointer",
+        .SavedIsUObjectWrapper => ".bIsUObjectWrapper",
+        .SavedIsReference => ".bIsReference",
+        .SavedSinglePrecision => ".bSerializeAsSinglePrecisionFloat",
+        .TerminalIsConst => ".bTerminalIsConst",
+        .TerminalIsWeakPointer => ".bTerminalIsWeakPointer",
+        .TerminalIsUObjectWrapper => ".bTerminalIsUObjectWrapper",
+        .MemberParent => ".MemberParent",
+        .MemberName => ".MemberName",
+        .MemberGuid => ".MemberGuid",
+        .ExportFooter => ".ExportFooter",
+        .SuperStruct => ".SuperStruct",
+        .Children => ".Children",
+        .ChildProperties => ".ChildProperties",
+        .FieldType => ".Type",
+        .HasMetaData => ".HasMetaData",
+        .FieldMetadata => ".MetaData",
+        .ArrayDim => ".ArrayDim",
+        .ElementSizeOfField => ".ElementSize",
+        .PropertyFlags => ".PropertyFlags",
+        .RepIndex => ".RepIndex",
+        .RepNotifyFunc => ".RepNotifyFunc",
+        .BlueprintReplicationCondition => ".BlueprintReplicationCondition",
+        .BoolLayout => ".BoolLayout",
+        .EnumRef => ".Enum",
+        .UnderlyingProp => ".UnderlyingProp",
+        .StructRef => ".Struct",
+        .PropertyClass => ".PropertyClass",
+        .MetaClass => ".MetaClass",
+        .InterfaceClass => ".InterfaceClass",
+        .SignatureFunction => ".SignatureFunction",
+        .Inner => ".Inner",
+        .Element => ".Element",
+        .ScriptBytecodeSize => ".ScriptBytecodeSize",
+        .ScriptStorageSize => ".ScriptStorageSize",
+        .Script => ".Script",
+        .FunctionFlags => ".FunctionFlags",
+        .RepOffset => ".RepOffset",
+        .EventGraphFunction => ".EventGraphFunction",
+        .EventGraphCallOffset => ".EventGraphCallOffset",
+        // Values and containers.
+        .Int8 => ".Int8",
+        .Int16 => ".Int16",
+        .Int64 => ".Int64",
+        .UInt8 => ".UInt8",
+        .UInt16 => ".UInt16",
+        .UInt32 => ".UInt32",
+        .UInt64 => ".UInt64",
+        .Enum => ".Enum",
+        .ObjectRef => ".ObjectRef",
+        .Guid => ".Guid",
+        .InnerTagName => ".InnerTag.Name",
+        .SoftPathIndex => ".SoftObjectPathIndex",
+        .AssetPathName => ".AssetPathName",
+        .ImportDataJson => ".AssetImportData.Json",
+        .ExportFooterMarker => ".ExportFooter.HasObjectGuid",
+        .ExportFooterGuid => ".ExportFooter.ObjectGuid",
+
+        // Whole exports.
+        .RowsCount => ".Rows.Count",
+        .Mode => ".Mode",
+        .CurveProperties => ".Curve",
+        .CurveKeys => ".Keys",
+        .CurveKeysCount => ".Keys.Count",
+        .FieldMetadataCount => ".MetaData.Count",
+        .Names => ".Names",
+        .NamesCount => ".Names.Count",
+        .CppForm => ".CppForm",
+        .UnderlyingType => ".UnderlyingType",
+        .StructFlags => ".StructFlags",
+        .DefaultInstance => ".DefaultInstance",
+        .BoneCount => ".ReferenceSkeleton.Num",
+        .Bones => ".ReferenceSkeleton.Bones",
+        .ParentIndex => ".ParentIndex",
+        .BoneExportName => ".ExportName",
+        .SkeletonGuid => ".SkeletonGuid",
+        .GlobalStrip => ".StripFlags.Global",
+        .ClassStrip => ".StripFlags.Class",
+        .RawTrackCount => ".RawAnimationData.Num",
+        .CompressedFlag => ".SerializeCompressedData",
+        .OwnGuidPresent => ".ObjectGuid.Present",
+        .OwnGuid => ".ObjectGuid",
+        .LodCount => ".LODData.Count",
+    }
+}
+
+pub fn Part.text(p: Part) -> view str {
+    match p {
+        .Whole => "",
+        .A => ".A",
+        .B => ".B",
+        .C => ".C",
+        .D => ".D",
+        .NameIndex => ".NameIndex",
+        .Number => ".Number",
+        .Length => ".Length",
+        .Data => ".Data",
+    }
+}

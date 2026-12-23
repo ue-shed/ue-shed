@@ -1,0 +1,97 @@
+namespace uasset
+
+test "classes come once each, imports before exports" {
+    let d = Draft.new(522, 1018)
+    d.imports.push(DraftImport { outer: -1, name: PART })
+    d.exports = [
+        DraftExport { class: 2, name: THING }, DraftExport { class: -3, name: PART }, DraftExport { name: PART },
+        DraftExport { class: -2, name: PART }, DraftExport { class: -3, name: PART }, DraftExport { class: 1, name: PART },
+    ]
+    let file = d.build()
+    let x = Index.new()
+    x.read(file.view_of(), file.len())?
+    let raw: Vec<i32> = []
+    for class in x.classes() { raw.push(class.raw) }
+    assert raw == [-2, -3, 1, 2]
+}
+
+test "an index checks soft object paths and keeps none" {
+    let d = Draft.new(522, 1018)
+    let file = d.build()
+    let x = Index.new()
+    x.read(file.view_of(), file.len())?
+    assert x.package.soft_paths.len() == 0
+    let .Some(table) = x.package.summary.soft_object_paths else { fail Failure.unplaced(.SummaryPastHeader, .Whole) }
+    file.put_u32_le(table.offset.to_u64() + 16, 0x7FFF_FFFF)
+    let p = Package.new()
+    assert package_outcome(mut p, file.view_of(), file.len()).contains("Summary.SoftObjectPaths[0].SubPath.Length: string code-unit count 2147483647")
+    let whole = try p.read(file.view_of())
+    let part = try x.read(file.view_of(), file.len())
+    assert whole is .Err(_) && part is .Err(_)
+    if whole is .Err(a) { if part is .Err(b) { assert a == b } }
+}
+
+test "an index reads around bytes that were never loaded" {
+    let d = Draft.new(522, 1018)
+    let file = d.build()
+    let input = file.view_of()
+    let len = input.len
+    let x = Index.new()
+    x.package.read_summary(input, len)?
+    let registry = x.package.summary.asset_registry_offset
+    let .Some(refs) = x.package.summary.soft_package_references else { fail Failure.unplaced(.SummaryPastHeader, .Whole) }
+    // Nothing lies between the tables and the registry data here, so the span is empty.
+    x.read_leading(input, registry, len)?
+    let whole = Dependencies.new()
+    whole.read(x.package, input, "/Game/Example")?
+    let around = Dependencies.new()
+    around.read_around(x.package, input, (registry, registry), "/Game/Example")?
+    assert whole.rows == around.rows && whole.rows.len() == 2
+    // The registry data itself was not loaded.
+    let missed = try around.read_around(x.package, input, (registry, registry + 1), "/Game/Example")
+    assert missed is .Err(_)
+    if missed is .Err(f) { assert f.fault == .RegistryNotRead && f.position() == .Some(registry.to_u64()) }
+    // Neither were the soft references, nor the exports.
+    assert (try around.read_around(x.package, input, (refs.offset, registry), "/Game/Example")) is .Err(_)
+    x.package.read_summary(input, len)?
+    assert (try x.read_leading(input, x.package.summary.exports.offset + 8, len)) is .Err(_)
+}
+
+test "tables read again after a failure start from the summary" {
+    let d = Draft.new(522, 1018)
+    d.names.push("\u{e9}")
+    // One past the names, which a second copy of them would reach.
+    d.exports.push(DraftExport { name: 10 })
+    let bad = d.build()
+    d.exports[2].name = 9
+    let good = d.build()
+    let x = Index.new()
+    let p = Package.new()
+    for (file, refused) in [(bad, true), (good, false)] {
+        let input = file.view_of()
+        let said = package_outcome(mut p, input, input.len)
+        assert said.contains("name index 10 is outside name map") == refused && (said == "ok") == !refused
+        x.package.read_summary(input, input.len)?
+        let kept = x.package.names.pool.len()
+        for _ in 0..3 {
+            assert (try x.read_leading(input, p.summary.imports.offset + 8, input.len)) is .Err(_)
+            assert x.package.names.len() == 10
+        }
+        assert x.package.names.pool.len() == kept + 4
+        assert (try x.read_tables(input, input.len)) is .Err(_) == refused
+        assert x.package.names.len() == 10 && x.package.names.pool.len() == kept + 4
+        // A whole package keeps its soft paths once.
+        p.read_summary(input, input.len)?
+        for _ in 0..2 { assert (try p.read_tables(input, input.len)) is .Err(_) == refused }
+        assert p.names.len() == 10 && p.soft_paths.len() == 1
+    }
+}
+
+test "metadata needs the soft object paths that an index leaves out" {
+    let file = noted([0], [THING], []).build()
+    let x = Index.new()
+    x.read(file.view_of(), file.len())?
+    assert !x.package.keeps_soft_paths()
+    x.package.read(file.view_of())?
+    assert x.package.keeps_soft_paths() && note_outcome(x.package, file.view_of()) == "/Game/Other.Thing:Part{Thing=about 3;}"
+}

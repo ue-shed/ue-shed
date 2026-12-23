@@ -1,0 +1,280 @@
+/// The engine model: which classes the parser knows, how each saves itself, and the layouts of the
+/// values that Unreal writes without property tags.
+///
+/// The model is that of UE 5.7, with a few layouts of UE 5.8. It is read from constant tables in
+/// `schema_table.blood`: nothing is parsed or built at run time and nothing here allocates. A model
+/// supplied by the caller is out of scope; the ids below mean positions in these tables only.
+///
+/// Paths and names are compared exactly, case included.
+namespace uasset.schema
+
+/// The engine the classes and layouts come from.
+pub const ENGINE: str = "5.7"
+/// The engine of the layouts [[Layout.find_ue58]] gives.
+pub const PROPERTY_BAG_ENGINE: str = "5.8"
+
+/// Enough for every engine class; it also ends the walk should a model ever hold a cycle.
+priv const MAX_ANCESTRY: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub struct ClassId { priv at: u8 }
+
+/// One thing a class writes, in the order it writes them.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum SaveStep {
+    TaggedProperties
+    ObjectGuid
+    /// The rows of a data table; [[ClassId.row_struct_property]] names the property with their type.
+    DataTableRows
+    CurveTableRows
+    EnumData
+    StructDefinition
+    StructFlags
+    StructDefaultInstance
+    SkeletonReferenceBones
+    AnimationSkeletonGuid
+    AnimSequenceUncookedData
+    StringTableData
+}
+
+/// The class with this path, like `/Script/Engine.Texture2D`.
+pub fn ClassId.find(path: [u8]) -> Option<ClassId> {
+    let at: u8 = CLASS_SLOTS[slot(uasset.name_key(path), CLASS_SEED, CLASS_SHIFT)]
+    if at == 0 { return .None }
+    let class: ClassId = ClassId { at: at - 1 }
+    if same(class.path(), path) { .Some(class) } else { .None }
+}
+
+/// The class with this path, which has to be in the model. For constants.
+fn ClassId.known(path: view str) -> ClassId {
+    let found = ClassId.find(path)
+    assert found is .Some(_)
+    found ?? ClassId { at: 0 }
+}
+
+/// Class `i` of the model, for `i` below [[class_count]].
+pub fn ClassId.at(i: u64) -> Option<ClassId> {
+    if i < CLASS_COUNT { .Some(ClassId { at: i.to_u8() }) } else { .None }
+}
+
+pub fn class_count() -> u64 { CLASS_COUNT }
+
+pub fn ClassId.path(c: ClassId) -> view str { name_text(CLASS_PATHS[c.at.to_u64()]) }
+
+pub fn ClassId.super(c: ClassId) -> Option<ClassId> {
+    let at: u8 = CLASS_SUPERS[c.at.to_u64()]
+    if at == 0 { .None } else { .Some(ClassId { at: at - 1 }) }
+}
+
+pub fn ClassId.step_count(c: ClassId) -> u64 {
+    let i: u64 = c.at.to_u64()
+    (CLASS_STEPS[i + 1] - CLASS_STEPS[i]).to_u64()
+}
+
+/// Step `i` of saving this class, `.None` past the last one.
+pub fn ClassId.step(c: ClassId, i: u64) -> Option<SaveStep> {
+    if i >= c.step_count() { return .None }
+    let at: u64 = CLASS_STEPS[c.at.to_u64()].to_u64() + i
+    .Some(std.arena.Ordinal.of(STEPS[at].to_u64()))
+}
+
+/// The property that names the row struct of [[SaveStep]]`.DataTableRows`; empty for a class
+/// without that step.
+pub fn ClassId.row_struct_property(c: ClassId) -> view str {
+    name_text(CLASS_ROW_STRUCTS[c.at.to_u64()])
+}
+
+/// Whether this class is `base` or inherits from it.
+pub fn ClassId.is_a(c: ClassId, base: ClassId) -> bool {
+    let class: ClassId = c
+    for _ in 0..MAX_ANCESTRY {
+        if class == base { return true }
+        match class.super() {
+            .Some { value } => class = value,
+            .None => return false,
+        }
+    }
+    false
+}
+
+/// Whether the class at `path` is the one at `base` or inherits from it. A path the model does not
+/// know is still itself.
+pub fn class_is_a(path: [u8], base: [u8]) -> bool {
+    if path.eq(base) { return true }
+    match (ClassId.find(path), ClassId.find(base)) {
+        (.Some { value: class }, .Some { value: ancestor }) => class.is_a(ancestor),
+        _ => false,
+    }
+}
+
+/// What a [[Layout]] describes, and how it is written:
+///
+/// | Kind | In the file |
+/// | --- | --- |
+/// | `String` | an FString |
+/// | `Name` | a name index and number, 8 bytes |
+/// | `Int64`, `Int32`, `Float`, `Double`, `UInt8` | the number |
+/// | `Bool` | 4 bytes, 0 or 1 |
+/// | `Padding` | `min_size` bytes to skip; it is not a value |
+/// | `Record` | its fields in order |
+/// | `Array` | an `int32` count, then the elements |
+/// | `SizedArray` | a `uint32` element size, an `int32` count, then the elements |
+/// | `Map` | an `int32` count, then a key and a value for each entry |
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum LayoutKind {
+    String
+    Name
+    Int64
+    Int32
+    Float
+    Double
+    Bool
+    UInt8
+    Padding
+    Record
+    Array
+    SizedArray
+    Map
+}
+
+/// A record that Rust reads as one value where its caller asks for that (`RecordShapes::Core`), and
+/// as named fields everywhere else. A reader looks at the shape only in the first case.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum RecordShape {
+    Fields
+    /// `int32` A, B, C, D.
+    Guid
+    /// Bytes B, G, R, A.
+    Color
+    /// Doubles X, Y, Z.
+    Vector
+}
+
+/// How Unreal writes a value without property tags: one node of a tree, and with it everything
+/// below. The generator has checked every layout, so a reader never meets a record without fields,
+/// padding without bytes, or nesting deeper than 32.
+///
+/// A record's children are its fields, an array has its element as only child, and a map has its
+/// key and then its value. Read them in order from [[Layout.child]] with [[Layout.next]],
+/// [[Layout.child_count]] times:
+///
+/// ```
+/// let field: Layout = record.child()
+/// for _ in 0..record.child_count() {
+///     read(field, field.name())
+///     field = field.next()
+/// }
+/// ```
+///
+/// A layout only says what the bytes are. Choosing between layouts, checking an array's count
+/// against another's, and naming the place of an error (`.ElementSize`, `.Count`, `[i]`,
+/// `[i].Key`, `[i].Value`, and the names of fields) are the reader's job.
+///
+/// In the tables a layout is a run of nodes, each directly followed by its children, so the first
+/// child is the next node and the next sibling lies behind the node's whole subtree. `NODES` packs,
+/// from the lowest bit: kind (4 bits), fixed size (1), accepts any bytes (1), shape (2), smallest
+/// size (12), nodes in the subtree with the node itself (12).
+@derive(Copy, Eq, Show)
+pub struct Layout { priv node: u16 }
+
+/// The UE 5.7 layout with this name: a C++ type like `FStringTable`, part of one like
+/// `UEnum`, or a struct path like `/Script/CoreUObject.Box`.
+pub fn Layout.find(name: [u8]) -> Option<Layout> {
+    let at: u8 = LAYOUT_SLOTS[slot(uasset.name_key(name), LAYOUT_SEED, LAYOUT_SHIFT)]
+    if at == 0 { return .None }
+    let layout: Layout = Layout { node: LAYOUTS[at.to_u64() - 1] }
+    if same(layout.name(), name) { .Some(layout) } else { .None }
+}
+
+/// The same for a struct type given as its package and its name, `/Script/CoreUObject` and `Box`,
+/// so that nobody joins the two for every struct value only to learn that it has no layout.
+///
+/// Look the type up by its bytes, whatever its symbols are: many of these names are not symbols, so
+/// a caller that skips the call for `Sym.Other` misses layouts. As in Rust, every layout name with a
+/// dot is split at the first one, so the package `AActor` with the name `CookedLabel` matches too.
+pub fn Layout.find_type(module: [u8], name: [u8]) -> Option<Layout> {
+    let key: u64 = uasset.name_key(name) ^ uasset.name_key(module).rotate_left(32)
+    let at: u8 = TYPED_SLOTS[slot(key, TYPED_SEED, TYPED_SHIFT)]
+    if at == 0 { return .None }
+    let layout: Layout = Layout { node: LAYOUTS[TYPED[at.to_u64() - 1].to_u64()] }
+    let path: [u8] = layout.name()
+    if path.len != module.len + 1 + name.len { return .None }
+    let dot: u64 = module.len
+    if path[dot] == 46 && path[..dot].eq(module) && path[dot + 1..].eq(name) {
+        .Some(layout)
+    } else {
+        .None
+    }
+}
+
+/// A UE 5.7 record as packages wrote it before it had the field `missing`. Known for the pairs that
+/// occur: `FEdGraphPinTypeSuffix` without `bSerializeAsSinglePrecisionFloat`, and
+/// `FMovieSceneFloatChannel` and `FMovieSceneDoubleChannel` without `ShowCurve`.
+pub fn Layout.find_without(name: [u8], missing: [u8]) -> Option<Layout> {
+    for i in 0..REDUCED_FIELDS.len {
+        let layout: Layout = Layout { node: LAYOUTS[LAYOUT_COUNT + i] }
+        if same(layout.name(), name) && same(name_text(REDUCED_FIELDS[i]), missing) {
+            return .Some(layout)
+        }
+    }
+    .None
+}
+
+/// The UE 5.8 layout with this name, of the few whose framing differs from UE 5.7.
+pub fn Layout.find_ue58(name: [u8]) -> Option<Layout> {
+    for i in LAYOUT_COUNT + REDUCED_FIELDS.len..LAYOUTS.len {
+        let layout: Layout = Layout { node: LAYOUTS[i] }
+        if same(layout.name(), name) { return .Some(layout) }
+    }
+    .None
+}
+
+pub fn Layout.kind(l: Layout) -> LayoutKind { std.arena.Ordinal.of((l.bits() & 0xF).to_u64()) }
+
+/// The name of a record's field, or the one a whole layout is found by. Empty for elements, keys
+/// and values.
+pub fn Layout.name(l: Layout) -> view str { name_text(NODE_NAMES[l.node.to_u64()]) }
+
+/// The fewest bytes a value can take. It bounds how many elements the remaining bytes can hold:
+/// for an array take the child's, for a map the sum of both children's. For a sized array the
+/// child's is also the element size the file must state.
+pub fn Layout.min_size(l: Layout) -> u64 { (l.bits() >> 8 & 0xFFF).to_u64() }
+
+/// Every value takes exactly [[Layout.min_size]] bytes.
+pub fn Layout.is_fixed_size(l: Layout) -> bool { l.bits() & 0x10 != 0 }
+
+/// Nothing in a value can be wrong, whatever its bytes: it holds only numbers and padding.
+pub fn Layout.accepts_any_bytes(l: Layout) -> bool { l.bits() & 0x20 != 0 }
+
+pub fn Layout.shape(l: Layout) -> RecordShape {
+    std.arena.Ordinal.of((l.bits() >> 6 & 3).to_u64())
+}
+
+/// How many fields a record has, padding included; 1 for arrays, 2 for maps, 0 for the rest.
+pub fn Layout.child_count(l: Layout) -> u64 { NODE_CHILDREN[l.node.to_u64()].to_u64() }
+
+/// How many of a record's fields are values, that is, not padding.
+pub fn Layout.value_count(l: Layout) -> u64 { NODE_VALUES[l.node.to_u64()].to_u64() }
+
+/// The first child. Only a layout with children has one; any other gives itself.
+pub fn Layout.child(l: Layout) -> Layout {
+    if l.bits() >> 20 > 1 { Layout { node: l.node + 1 } } else { l }
+}
+
+/// The sibling after this one. After the last child it is no longer part of the parent.
+pub fn Layout.next(l: Layout) -> Layout {
+    let node: u64 = l.node.to_u64() + (l.bits() >> 20).to_u64()
+    if node < NODES.len { Layout { node: node.to_u16() } } else { l }
+}
+
+@inline
+priv fn Layout.bits(l: Layout) -> u32 { NODES[l.node.to_u64()] }
+
+@inline
+priv fn slot(key: u64, seed: u64, shift: u64) -> u64 { key.wrapping_mul(seed) >> shift }
+
+@inline
+priv fn same(text: view str, bytes: [u8]) -> bool {
+    let known: [u8] = text
+    known.eq(bytes)
+}

@@ -1,0 +1,22 @@
+namespace uasset
+
+test "the active part starts at the last record or object" {
+    assert std.mem.size_of<Step>() <= 16
+    let t = Trail.new()
+    assert t.active().len == 0
+    t.push(.Object)
+    t.push(.Field(.Value))
+    assert t.active().len == 2
+    t.push(.Record(test_name(9, 0)))
+    t.push(.Item { field: .Elements, index: 0, tail: .Whole })
+    assert t.active().len == 2 && t.len() == 4
+    t.replace(.Item { field: .Elements, index: 7, tail: .Whole })
+    assert t.active()[1] == .Item { field: .Elements, index: 7, tail: .Whole }
+    t.rewind(2)
+    assert t.active()[0] == .Object
+    t.pop()
+    t.pop()
+    t.pop()
+    t.replace(.Object)
+    assert t.len() == 0
+}

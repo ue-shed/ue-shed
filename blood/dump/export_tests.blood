@@ -1,0 +1,514 @@
+namespace dump
+
+/// A package with one export, `/Game/Fixture/Package.Asset` of class `/Script/Fixture.ItemDataAsset`.
+const PACKAGE: [str; 15] = [
+    "c1832a9ef9ffffff600300000a020000000000000a0000003cc15e37fb48e406f08400b57e712a2604000000ed68b0e4e94294f40bda31a241bb",
+    "462e28000000dd75e5292746a3e076d2109deadc2c231100000086181d60844f64acded316aad6c7ea0d2f0000003f74fccf8044b043df149193",
+    "73201d1725000000b5492bb0e94420bbb73204a36003e452030000004ce75a7b104c70d2985758a95a2a210b0d000000fa7af5fc8342765058e6",
+    "a9b9322da0ff4400000022d5549cbe4f26a846072194d082b4612b0000009f8bf812fc4a75880cd97ca629bd3a382d0000003403000016000000",
+    "2f47616d652f466978747572652f5061636b616765000000040007000000e5010000110000003031323334353637383941424344454600000000",
+    "000000000001000000b0020000020000006802000018030000000000000000000000000000000000000001000001010000020100000301000000",
+    "02000001020000020200000302000001000000010000000700000004001b000200188a1701130000002b2b5545342b52656c656173652d342e32",
+    "370004001b000200188a1701130000002b2b5545342b52656c656173652d342e323700000000000000000078563412000000001c0300003c0300",
+    "00000000000000000000000000ffffffff00000000050000004e6f6e650000000000140000002f5363726970742f436f7265554f626a65637400",
+    "00000000080000005061636b6167650000000000100000002f5363726970742f46697874757265000000000006000000436c6173730000000000",
+    "0e0000004974656d4461746141737365740000000000060000004173736574000000000001000000000000000200000000000000000000000300",
+    "000000000000000000000000000001000000000000000400000000000000ffffffff05000000000000000000000000000000feffffff00000000",
+    "00000000000000000600000000000000080000000800000000000000340300000000000000000000000000000000000000040000010400000204",
+    "000003040000000000000000000001000000ffffffff000000000000000000000000000000000000000028030000000000000000000002000000",
+    "00000000000000000000000000000000c1832a9e",
+]
+
+/// The package, then the bytes that tests add for values which stay in the input.
+struct Page { w: uasset.Decoder, input: std.bytes.Bytes }
+
+priv fn nibble(b: u8) -> u8 { if b <= '9' { b - '0' } else { b - 'a' + 10 } }
+
+fn Page.new() -> Page fails { uasset.Failure } {
+    let input = std.bytes.Bytes.new()
+    for row in PACKAGE {
+        let text: [u8] = row
+        for i in 0..text.len / 2 { input.push_byte((nibble(text[i * 2]) << 4) | nibble(text[i * 2 + 1])) }
+    }
+    let w = uasset.Decoder.new(std.crypto.SipKey.from_bytes([1; 16]))
+    w.pack.read(input.view_of())?
+    w.begin(input.view_of())
+    Page { w, input }
+}
+
+/// Adds words to the input and says where they are.
+fn Page.words(mut p: Page, words: [u32]) -> u32 {
+    let at = p.input.len().to_u32()
+    for word in words { p.input.push_u32_le(word) }
+    at
+}
+
+fn Page.pooled(mut p: Page, text: view str) -> uasset.Text fails { uasset.Failure } { p.w.doc.pool.add(text)? }
+
+/// The value at `at`, after which the document is empty again.
+fn Page.said(mut p: Page, at: u32) -> str {
+    let k = Canon.new(true)
+    k.begin()
+    write_value(mut k, Source.of(p.w, p.input.view_of(), 0), at)
+    p.w.clear()
+    text_of(k)
+}
+
+fn Page.asset(mut p: Page, asset: uasset.Asset) -> str {
+    let k = Canon.new(true)
+    let path = std.bytes.Bytes.new()
+    k.begin()
+    write_asset(mut k, Source.of(p.w, p.input.view_of(), 0), asset, mut path)
+    p.w.clear()
+    text_of(k)
+}
+
+fn Page.error(mut p: Page, f: uasset.Failure) -> str {
+    let k = Canon.new(true)
+    k.begin()
+    write_asset_error(mut k, Source.of(p.w, p.input.view_of(), 0), f)
+    p.w.clear()
+    text_of(k)
+}
+
+fn name(index: u32) -> uasset.NameRef { uasset.NameRef { index, number: 0 } }
+
+/// Frames an empty stream: the index of a name `None` and its number, added to the input.
+fn Page.framed(mut p: Page) -> uasset.Framed fails { uasset.Failure } {
+    let none: u32 = 0
+    while p.w.pack.names.sym(name(none)) != .None_ { none += 1 }
+    let at = p.words([none, 0][..])
+    let whole = uasset.cursor.Cur.over(p.input.view_of())?
+    let c = whole.child(at.to_u64(), 8, .Whole)?
+    p.w.frames.read(mut c, p.w.pack.summary.versions, p.w.pack.names, mut p.w.types, mut p.w.doc.trail)?
+}
+
+/// An empty stream, whose terminator is at the returned offset.
+fn Page.stream(mut p: Page) -> (u32, u32) fails { uasset.Failure } {
+    let framed = p.framed()?
+    let at = p.w.doc.open_stream(framed)
+    p.w.doc.close(at)
+    (at, framed.terminator)
+}
+
+test "single values are written like Rust's" {
+    let p = Page.new()?
+    p.w.doc.bool(true)
+    assert p.said(0) == "[\"bool\",true]"
+    p.w.doc.int(-2147483648)
+    assert p.said(0) == "[\"int\",-2147483648]"
+    p.w.doc.uint(std.u64.MAX)
+    assert p.said(0) == "[\"uint\",18446744073709551615]"
+    p.w.doc.float(0x3F80_0000)
+    assert p.said(0) == "[\"float\",\"3f800000\"]"
+    p.w.doc.double(0x8000_0000_0000_0000)
+    assert p.said(0) == "[\"double\",\"8000000000000000\"]"
+    p.w.doc.date_time(637134336000000000)
+    assert p.said(0) == "[\"date_time\",637134336000000000]"
+    p.w.doc.name(uasset.NameRef { index: 4, number: 7 })
+    assert p.said(0) == "[\"name\",[4,7]]"
+    p.w.doc.enum_value(name(1))
+    assert p.said(0) == "[\"enum\",[1,0]]"
+    for (raw, said) in [(0i32, "[\"null\"]"), (-2, "[\"import\",1]"), (1, "[\"export\",0]"), (std.i32.MIN, "[\"import\",2147483647]")] {
+        p.w.doc.object(raw)
+        assert p.said(0) == "[\"object_ref\",$said]"
+    }
+    let text = p.pooled("a\"é")?
+    p.w.doc.string(text)
+    assert p.said(0) == "[\"string\",\"a\\\"\\u00e9\"]"
+    text = p.pooled("/Game/A.A_C")?
+    p.w.doc.soft_path(text)
+    assert p.said(0) == "[\"soft_object_path\",\"/Game/A.A_C\"]"
+    let part = p.w.pack.names.pool.add("Part")?
+    let entry = uasset.SoftPath { package: name(3), asset: name(4), sub_path: part }
+    p.w.pack.soft_paths.push(entry)
+    p.w.doc.listed_path(0)
+    let spelled = std.bytes.Bytes.new()
+    p.w.pack.push_soft_path(p.input.view_of(), entry, mut spelled)
+    assert p.said(0) == "[\"soft_object_path\",\"${std.text.from_utf8_lossy(spelled.view_of())}\"]"
+    p.w.doc.color(0x0403_0201)
+    assert p.said(0) == "[\"color\",[3,2,1,4]]"
+    p.w.doc.int_point(3, -4)
+    assert p.said(0) == "[\"int_point\",[3,-4]]"
+    p.w.doc.frame_range(uasset.Bound { kind: .Open, value: 5 }, uasset.Bound { kind: .Inclusive, value: -6 })
+    assert p.said(0) == "[\"frame_range\",[[\"open\",5],[\"inclusive\",-6]]]"
+    p.w.doc.frame_range(uasset.Bound { kind: .Exclusive, value: 1 }, uasset.Bound { kind: .Open, value: 0 })
+    assert p.said(0) == "[\"frame_range\",[[\"exclusive\",1],[\"open\",0]]]"
+    p.w.doc.row_handle(1, name(3))
+    assert p.said(0) == "[\"data_table_row_handle\",[[\"export\",0],[3,0]]]"
+}
+
+test "values that stay in the input are written like Rust's" {
+    let p = Page.new()?
+    let at = p.words([1u32, 2, 3, 4][..])
+    p.w.doc.guid(at)
+    assert p.said(0) == "[\"guid\",[1,2,3,4]]"
+    at = p.words([0u32, 0x3F00_0000, 0x3F80_0000, 0x4000_0000][..])
+    p.w.doc.linear_color(at)
+    assert p.said(0) == "[\"linear_color\",[\"00000000\",\"3f000000\",\"3f800000\",\"40000000\"]]"
+    at = p.words([0x3F80_0000u32, 0x8000_0000, 0x4040_0000][..])
+    p.w.doc.vector(at, false)
+    assert p.said(0) == "[\"vector\",[\"3ff0000000000000\",\"8000000000000000\",\"4008000000000000\"]]"
+    at = p.words([0u32, 0x3FF0_0000, 0, 0x4000_0000, 0, 0x4008_0000][..])
+    p.w.doc.rotator(at, true)
+    assert p.said(0) == "[\"rotator\",[\"3ff0000000000000\",\"4000000000000000\",\"4008000000000000\"]]"
+}
+
+test "a packed array reads as an array of its elements" {
+    let p = Page.new()?
+    let at = p.words([0xFFFF_FFFEu32, 0x8000_0000, 1, 2][..])
+    let small = "[\"array\",[[\"int\",-2],[\"int\",-1]]]"
+    for (elem, count, said) in [
+        (uasset.Elem.Int8, 2u32, small.clone()), (.Int16, 2, small), (.Int32, 2, "[\"array\",[[\"int\",-2],[\"int\",-2147483648]]]"),
+        (.Int64, 1, "[\"array\",[[\"int\",-9223372032559808514]]]"), (.UInt8, 2, "[\"array\",[[\"uint\",254],[\"uint\",255]]]"),
+        (.UInt16, 2, "[\"array\",[[\"uint\",65534],[\"uint\",65535]]]"), (.UInt32, 2, "[\"array\",[[\"uint\",4294967294],[\"uint\",2147483648]]]"),
+        (.UInt64, 1, "[\"array\",[[\"uint\",9223372041149743102]]]"), (.Float, 2, "[\"array\",[[\"float\",\"fffffffe\"],[\"float\",\"80000000\"]]]"),
+        (.Double, 1, "[\"array\",[[\"double\",\"80000000fffffffe\"]]]"),
+        (.Object, 2, "[\"array\",[[\"object_ref\",[\"import\",1]],[\"object_ref\",[\"import\",2147483647]]]]"),
+        (.Guid, 1, "[\"array\",[[\"guid\",[4294967294,2147483648,1,2]]]]"), (.Guid, 0, "[\"array\",[]]"),
+    ] {
+        p.w.doc.packed(elem, at, count)
+        assert p.said(0) == said
+    }
+}
+
+test "containers and structs are written like Rust's" {
+    let p = Page.new()?
+    let at = p.w.doc.open_array(2)
+    p.w.doc.bool(true)
+    p.w.doc.raw(.NotRequested)
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"array\",[[\"bool\",true],[\"raw\",[\"not_requested\"]]]]"
+    at = p.w.doc.open_map(2)
+    for i in 1u32..3 {
+        p.w.doc.name(name(i))
+        p.w.doc.int(i.to_i64())
+    }
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"map\",[[[\"name\",[1,0]],[\"int\",1]],[[\"name\",[2,0]],[\"int\",2]]]]"
+    at = p.w.doc.open_set(1)
+    let fields = p.w.doc.open_fields()
+    for (label, v) in [("X", 8i64), ("Y", 9)] {
+        let text = p.w.doc.label(label)?
+        p.w.doc.field(text)
+        p.w.doc.int(v)
+    }
+    p.w.doc.close(fields)
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"set\",[[\"native_struct\",[[\"X\",[\"int\",8]],[\"Y\",[\"int\",9]]]]]]"
+    at = p.w.doc.open_instance(-2, 1241, 8)
+    p.w.doc.int_point(3, 4)
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"instanced_struct\",[[\"import\",1],[1241,8],[\"int_point\",[3,4]]]]"
+    at = p.w.doc.open_instance(0, 1241, 0)
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"instanced_struct\",[[\"null\"],[1241,0],null]]"
+}
+
+test "a stream has every field of its records" {
+    let p = Page.new()?
+    let framed = p.framed()?
+    framed.class = .Some(uasset.ClassExtensions { flags: 2, operation: .Some(3) })
+    let inner = p.w.types.of(p.w.pack.names, name(2), false, [])
+    let outer = p.w.types.of(p.w.pack.names, uasset.NameRef { index: 1, number: 5 }, false, [inner, inner][..])
+    let at = p.w.doc.open_stream(framed)
+    let plain = uasset.Tag { name: name(1), type_id: inner, at: 989, len: 4, extra: 0, flags: 0 }
+    let record = p.w.doc.open_record(plain, uasset.Extra {})
+    p.w.doc.int(5)
+    p.w.doc.close(record)
+    let extra = uasset.Extra {
+        array_index: -7, property_guid: .Some(uasset.Guid { a: 1, b: 2, c: 3, d: 4 }), struct_guid: .Some(uasset.Guid { a: 5, b: 6, c: 7, d: 8 })
+        extensions: .Some(uasset.TagExtensions { flags: 2, operation: .Some(9), logic: .Some(false) })
+    }
+    record = p.w.doc.open_record(uasset.Tag { type_id: outer, flags: 255, ..plain }, extra)
+    p.w.doc.bool(false)
+    p.w.doc.close(record)
+    record = p.w.doc.open_record(plain, uasset.Extra { extensions: .Some(uasset.TagExtensions { flags: 0 }) })
+    p.w.doc.bool(false)
+    p.w.doc.close(record)
+    p.w.doc.close(at)
+    let end = framed.terminator
+    assert p.said(at) == "[\"struct\",[[2,3],[[[1,0],[[2,0],[]],0,0,null,null,null,[989,4],[\"int\",5]],[[1,0],[[1,5],[[[2,0],[]],[[2,0],[]]]],-7,255,[1,2,3,4],[5,6,7,8],[2,9,false],[989,4],[\"bool\",false]],[[1,0],[[2,0],[]],0,0,null,null,[0,null,null],[989,4],[\"bool\",false]]],[$end,8]]]"
+    let (bare, bare_end) = p.stream()?
+    assert p.said(bare) == "[\"struct\",[null,[],[$bare_end,8]]]"
+}
+
+/// Appends `["none"]` or `["base",...]` texts.
+fn Page.base_text(mut p: Page, source: view str, parts: [str]) -> u32 fails { uasset.Failure } {
+    let text = p.pooled(source)?
+    let at = p.w.doc.open_text(if parts.len == 0 { .None } else if parts.len == 3 { .Base } else { .StringTableEntry }, text)
+    for part in parts {
+        let t = p.pooled(part)?
+        p.w.doc.string(t)
+    }
+    p.w.doc.close(at)
+    at
+}
+
+test "texts are written like Rust's" {
+    let p = Page.new()?
+    let at = p.base_text("fixed", [])?
+    assert p.said(at) == "[\"text\",[\"fixed\",[\"none\"]]]"
+    at = p.base_text("after", ["Space", "Key", "Note"][..])?
+    assert p.said(at) == "[\"text\",[\"after\",[\"base\",\"Space\",\"Key\",\"Note\"]]]"
+    at = p.base_text("", ["/Game/T.T", "Key"][..])?
+    assert p.said(at) == "[\"text\",[\"\",[\"string_table_entry\",\"/Game/T.T\",\"Key\"]]]"
+
+    let source = p.pooled("[fixed]")?
+    at = p.w.doc.open_text(.OrderedFormat, source)
+    let _ = p.base_text("[{0}]", ["N", "K", ""][..])?
+    p.w.doc.arg(.Text, .None)
+    let _ = p.base_text("fixed", [])?
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"text\",[\"[fixed]\",[\"ordered_format\",[\"[{0}]\",[\"base\",\"N\",\"K\",\"\"]],[[\"text\",[\"fixed\",[\"none\"]]]]]]]"
+
+    source = p.pooled("8")?
+    at = p.w.doc.open_text(.NamedFormat, source)
+    let _ = p.base_text("{A}", ["", "", ""][..])?
+    let label = p.pooled("A")?
+    p.w.doc.arg(.Int, .Some(label))
+    p.w.doc.int(-8)
+    p.w.doc.arg(.UInt, .Some(label))
+    p.w.doc.uint(8)
+    p.w.doc.arg(.Gender, .Some(label))
+    p.w.doc.uint(1)
+    p.w.doc.arg(.Float, .Some(label))
+    p.w.doc.float(0x3F80_0000)
+    p.w.doc.arg(.Double, .Some(label))
+    p.w.doc.double(0)
+    p.w.doc.close(at)
+    assert p.said(at) == "[\"text\",[\"8\",[\"named_format\",[\"{A}\",[\"base\",\"\",\"\",\"\"]],[[\"A\",[\"int\",-8]],[\"A\",[\"uint\",8]],[\"A\",[\"gender\",1]],[\"A\",[\"float\",\"3f800000\"]],[\"A\",[\"double\",\"0000000000000000\"]]]]]]"
+}
+
+test "raw values give Rust's reasons" {
+    let p = Page.new()?
+    p.w.doc.raw(.UnsupportedType)
+    assert p.said(0) == "[\"raw\",[\"unsupported_type\"]]"
+    p.w.doc.raw(.LegacyElementWithoutType)
+    assert p.said(0) == "[\"raw\",[\"legacy_container_element_without_type_information\"]]"
+    p.w.doc.raw_text(-4)
+    assert p.said(0) == "[\"raw\",[\"unsupported_text_history\",-4]]"
+    for (reason, tag) in [(uasset.RawReason.Rejected, "decoder_rejected"), (.LegacyRejected, "legacy_decoder_rejected"), (.FeatureUnavailable, "feature_unavailable_for_engine_version")] {
+        let m = p.w.doc.mark()
+        p.w.doc.trail.push(.Object)
+        p.w.doc.raw_failure(m, reason, uasset.Failure.at(9, .UnknownName(99), .TagName), .Whole)
+        assert p.said(0) == "[\"raw\",[\"$tag\",\"MalformedData at byte 9 while reading /Game/Fixture/Package.Asset.Tag.Name: name index 99 is outside name map\"]]"
+    }
+}
+
+const ASSET: str = "\"/Game/Fixture/Package.Asset\""
+const CLASS: str = "\"/Script/Fixture.ItemDataAsset\""
+
+test "tables, enums and structs are written like Rust's" {
+    let p = Page.new()?
+    // Rows of another asset come first, so that a wrong range shows.
+    let (at, end) = p.stream()?
+    let (row, row_end) = p.stream()?
+    let class = p.w.pack.exports.links[0].class
+    for index in [uasset.PackageIndex.of_export(0), class] { p.w.details.parents.push(index) }
+    for i in 9u32..11 { p.w.details.table_rows.push(uasset.TableRow { name: name(i), properties: row }) }
+    let one = uasset.Rows { from: 1, to: 2 }
+    let table = uasset.DataTable { composite: true, guid: .None, row_struct: .Some(class), parents: one, properties: at, rows: one }
+    assert p.asset(.DataTable(table)) == "[\"data_table\",[\"composite\",$ASSET,null,$CLASS,[$CLASS],[null,[],[$end,8]],[[[10,0],[null,[],[$row_end,8]]]]]]"
+
+    let (at, end) = p.stream()?
+    p.w.details.keys.push(.Simple { time: 0, value: 0x3F80_0000 })
+    p.w.details.keys.push(.Rich(uasset.RichKey {
+        interp: 2, tangent: 1, weight: 3, time: 0, value: 0x3F80_0000, arrive: 0x3F00_0000, arrive_weight: 0x3E80_0000, leave: 0xBF00_0000, leave_weight: 0x3F40_0000
+    }))
+    p.w.details.curves.push(uasset.Curve { name: name(1), keys: uasset.Rows { from: 0, to: 2 } })
+    p.w.details.curves.push(uasset.Curve { name: name(2), keys: uasset.Rows { from: 2, to: 2 } })
+    let curves = uasset.CurveTable { mode: .Simple, properties: at, rows: uasset.Rows { from: 0, to: 2 } }
+    assert p.asset(.CurveTable(curves)) == "[\"curve_table\",[$ASSET,\"simple_curves\",[null,[],[$end,8]],[[[1,0],[[\"simple\",[\"00000000\",\"3f800000\"]],[\"rich\",[2,1,3,\"00000000\",\"3f800000\",\"3f000000\",\"3e800000\",\"bf000000\",\"3f400000\"]]]],[[2,0],[]]]]]"
+    for (mode, word) in [(uasset.CurveMode.Empty, "empty"), (.Rich, "rich_curves")] {
+        let (at, end) = p.stream()?
+        assert p.asset(.CurveTable(uasset.CurveTable { mode, properties: at, rows: uasset.Rows {} })) == "[\"curve_table\",[$ASSET,\"$word\",[null,[],[$end,8]],[]]]"
+    }
+
+    let space = p.pooled("Fixture")?
+    let key = p.pooled("A")?
+    let first = p.pooled("First")?
+    let note = p.pooled("Speaker")?
+    p.w.details.strings.push(uasset.StringEntry { key, source: first, dev_notes: note })
+    p.w.details.notes.push(uasset.StringNote { name: name(1), value: first })
+    p.w.details.noted.push(uasset.NotedString { key, notes: uasset.Rows { from: 0, to: 1 } })
+    let strings = uasset.StringTable { namespace_name: space, entries: uasset.Rows { from: 0, to: 1 }, notes: uasset.Rows { from: 0, to: 1 } }
+    assert p.asset(.StringTable(strings)) == "[\"string_table\",[$ASSET,\"Fixture\",[[\"A\",\"First\",\"Speaker\"]],[[\"A\",[[\"/Script/CoreUObject\",\"First\"]]]]]]"
+
+    for (form, word) in [(uasset.EnumForm.Regular, "regular"), (.Namespaced, "namespaced"), (.EnumClass, "enum_class")] {
+        let (at, end) = p.stream()?
+        let shown = p.pooled("Shown 0")?
+        p.w.details.enumerators.push(uasset.Enumerator { name: name(1), value: 0, display_name: .Some(shown) })
+        p.w.details.enumerators.push(uasset.Enumerator { name: name(3), value: -99, display_name: .None })
+        assert p.asset(.Enum(uasset.EnumAsset { form, properties: at, entries: uasset.Rows { from: 0, to: 2 } })) == "[\"enum\",[$ASSET,\"$word\",[null,[],[$end,8]],[[[1,0],0,\"Shown 0\"],[[3,0],-99,null]]]]"
+    }
+
+    let (at, end) = p.stream()?
+    let (defaults, defaults_end) = p.stream()?
+    for refers_to in [Option.Some(uasset.PackageIndex.of_export(0)), .Some(uasset.PackageIndex { raw: 99 }), .None] {
+        p.w.details.fields.push(uasset.StructField { name: name(2), type_name: name(1), refers_to, display_name: .None })
+    }
+    let fields = uasset.StructAsset { flags: 7, properties: at, fields: uasset.Rows { from: 0, to: 3 }, defaults }
+    assert p.asset(.Struct(fields)) == "[\"struct\",[$ASSET,7,[null,[],[$end,8]],[[[2,0],[1,0],$ASSET,null],[[2,0],[1,0],null,null],[[2,0],[1,0],null,null]],[null,[],[$defaults_end,8]]]]"
+}
+
+test "objects are written like Rust's" {
+    let p = Page.new()?
+    let guid = uasset.Guid { a: 1, b: 2, c: 3, d: 4 }
+    let (at, end) = p.stream()?
+    assert p.asset(.DataAsset(uasset.DataAsset { guid: .Some(guid), properties: at })) == "[\"data_asset\",[$ASSET,$CLASS,[1,2,3,4],[null,[],[$end,8]]]]"
+
+    let (at, end) = p.stream()?
+    let native = p.w.doc.len()
+    p.w.doc.bool(true)
+    let object = uasset.Object { guid: .None, properties: at, native: .Some(native), tail: uasset.Span { at: 809, len: 75 } }
+    let said = "[[\"bool\",true],$ASSET,$CLASS,null,[null,[],[$end,8]],[809,75]]"
+    assert p.asset(.Object(object)) == "[\"u_object\",$said]"
+
+    let (at, end) = p.stream()?
+    let text = p.base_text("after", ["Space", "Key", ""][..])?
+    p.w.details.texts.push(text)
+    object = uasset.Object { guid: .None, properties: at, native: .None, tail: uasset.Span { at: 809, len: 75 } }
+    assert p.asset(.Function(uasset.Function { object, texts: uasset.Rows { from: 0, to: 1 } })) == "[\"function\",[[null,$ASSET,$CLASS,null,[null,[],[$end,8]],[809,75]],[[\"after\",[\"base\",\"Space\",\"Key\",\"\"]]]]]"
+
+    let (at, end) = p.stream()?
+    p.w.details.bones.push(uasset.Bone { name: name(1), parent: -1 })
+    let pose = p.w.doc.len()
+    p.w.doc.int(5)
+    let skeleton = uasset.Skeleton { guid: .None, properties: at, bones: uasset.Rows { from: 0, to: 1 }, reference_pose: .Some(pose), tail: uasset.Span { at: 960, len: 0 } }
+    assert p.asset(.Skeleton(skeleton)) == "[\"skeleton\",[$ASSET,null,[null,[],[$end,8]],[[[1,0],-1]],[\"int\",5],[960,0]]]"
+
+    let (at, end) = p.stream()?
+    let sequence = uasset.AnimSequence { guid: .None, properties: at, skeleton: guid, global_strip: 1, class_strip: 2, raw_tracks: 3, has_compressed_data: true }
+    assert p.asset(.AnimSequence(sequence)) == "[\"anim_sequence\",[$ASSET,null,[null,[],[$end,8]],[1,2,3,4],1,2,3,true]]"
+}
+
+priv fn terminal(category: u32, set: u32) -> uasset.PinTerminal {
+    uasset.PinTerminal { category: name(category), subcategory: name(0), object: uasset.PackageIndex.null(), is_const: set == 0, is_weak: set == 1, is_wrapper: set == 2 }
+}
+
+test "every part of a graph node has its place" {
+    let p = Page.new()?
+    let none = uasset.PackageIndex.null()
+    for (container, word) in [(uasset.PinContainer.None, "none"), (.Array, "array"), (.Set, "set"), (.Map, "map")] {
+        let (at, end) = p.stream()?
+        let friendly_name = p.base_text("F", [])?
+        let default_text = p.base_text("D", [])?
+        let tooltip = p.pooled("tip")?
+        let default_value = p.pooled("0")?
+        let generated_default = p.pooled("1")?
+        let id = uasset.Guid { a: 16, b: 17, c: 18, d: 19 }
+        let link = uasset.PinRef { owner: uasset.PackageIndex.of_import(4), id }
+        p.w.details.links.push(.None)
+        p.w.details.links.push(.Some(link))
+        let kind = uasset.PinType {
+            terminal: terminal(2, 1), container, value: .Some(terminal(5, 0)), is_reference: false, member_parent: uasset.PackageIndex.of_export(0)
+            member_name: name(6), member_id: id, is_single_precision: true
+        }
+        p.w.details.pins.push(.None)
+        p.w.details.pins.push(.Some(uasset.Pin {
+            owner: uasset.PackageIndex.of_export(0), id, name: name(1), friendly_name, source_index: -1, tooltip, direction: .Output, kind
+            default_value, generated_default, default_object: none, default_text, linked_to: uasset.Rows { from: 0, to: 2 }, sub_pins: uasset.Rows { from: 0, to: 1 }
+            parent: .Some(link), pass_through: .None, persistent_id: uasset.Guid { a: 1, b: 2, c: 3, d: 4 }, flags: 5
+        }))
+        p.w.details.user_pins.push(uasset.UserPin { name: name(3), kind: uasset.PinType { terminal: terminal(2, 2), value: .None, is_reference: true, is_single_precision: false, ..kind }, direction: 1, default_value: tooltip })
+        let node = uasset.GraphNode { guid: .None, properties: at, pins: uasset.Rows { from: 0, to: 2 }, user_pins: uasset.Rows { from: 0, to: 1 }, tail: uasset.Span { at: 1502, len: 3 } }
+        let member = "[[\"export\",0],[6,0],[16,17,18,19]]"
+        let linked = "[[\"import\",4],[16,17,18,19]]"
+        let first = "[[2,0],[0,0],[\"null\"],\"$word\",[[5,0],[0,0],[\"null\"],true,false,false],false,true,$member,false,false,true]"
+        let second = "[[2,0],[0,0],[\"null\"],\"$word\",null,true,false,$member,false,true,false]"
+        let pin = "[[\"export\",0],[16,17,18,19],[1,0],[\"F\",[\"none\"]],-1,\"tip\",\"output\",$first,\"0\",\"1\",[\"null\"],[\"D\",[\"none\"]],[null,$linked],[null],$linked,null,[1,2,3,4],5]"
+        assert p.asset(.GraphNode(node)) == "[\"blueprint_graph_node\",[$ASSET,$CLASS,null,[null,[],[$end,8]],[null,$pin],[[[3,0],$second,1,\"tip\"]],[1502,3]]]"
+    }
+}
+
+test "an error says which layer refused the bytes" {
+    let p = Page.new()?
+    let place = "/Game/Fixture/Package.Asset"
+    let detail = "requested 4 bytes with only 0 remaining"
+    // The object's own data.
+    p.w.doc.trail.push(.Object)
+    p.w.doc.trail.push(.Item { field: .Rows, index: 1, tail: .Name })
+    let short: uasset.Fault = .OutOfBounds { need: 4, left: 0 }
+    let f = uasset.Failure { part: .NameIndex, ..uasset.Failure.at(1036, short, .Whole) }
+    assert p.error(f) == "[\"error\",[\"asset_error\",\"malformed_data\",\"OutOfBounds at byte 1036 while reading $place.Rows[1].Name.NameIndex: $detail\",1036,\"$place.Rows[1].Name.NameIndex\",[\"archive_error\",\"out_of_bounds\",1036,\"$place.Rows[1].Name.NameIndex\",\"$detail\"]]]"
+    // A tag, although it is read at the object's path.
+    p.w.doc.trail.push(.Object)
+    f = uasset.Failure { table: .Property, ..uasset.Failure.at(981, short, .TagSize) }
+    assert p.error(f) == "[\"error\",[\"asset_error\",\"malformed_data\",\"MalformedData at byte 981 while reading $place.Tag.Size: $detail\",981,\"$place.Tag.Size\",[\"property_error\",\"malformed_data\",981,\"$place.Tag.Size\",\"$detail\",[\"archive_error\",\"out_of_bounds\",981,\"$place.Tag.Size\",\"$detail\"]]]]"
+    // An error without an offset or bytes underneath.
+    p.w.doc.trail.push(.Object)
+    f = uasset.Failure.unplaced(.UnknownName(9999), .Whole)
+    assert p.error(f) == "[\"error\",[\"asset_error\",\"malformed_data\",\"MalformedData while reading $place: name index 9999 is outside name map\",null,\"$place\",[\"property_error\",\"malformed_data\",null,\"$place\",\"name index 9999 is outside name map\",null]]]"
+}
+
+priv fn put_text(mut b: std.bytes.Bytes, s: view str) {
+    b.push_u32_le(s.len.to_u32() + 1)
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+test "the text filter keeps what can hold text" {
+    let words = text_words()
+    assert words[TYPES_END - 1] == "FieldPathProperty" && words[PLAIN_END - 1] == "UintVector4"
+    assert words[CHANNELS_END - 1] == "MovieSceneDoubleChannel" && words[PIN_END - 1] == "EdGraphPinType"
+    assert words[NIAGARA_END - 1] == "NiagaraTypeDefinitionHandle" && words[MOVIE_SCENE] == "/Script/MovieScene"
+    assert words[ENGINE] == "/Script/Engine" && words[NIAGARA] == "/Script/Niagara" && words[CORE] == "/Script/CoreUObject"
+
+    let w = uasset.Decoder.new(std.crypto.SipKey.from_bytes([1; 16]))
+    w.use_filter(text_filter())
+    let input = std.bytes.Bytes.new()
+    let texts = [
+        "Speed", "Nodes", "IntProperty", "TextProperty", "ArrayProperty", "MapProperty", "StructProperty", "Vector", "Row",
+        "/Script/CoreUObject", "/Script/Engine", "EdGraphPinType", "SetProperty", "/Script/Niagara", "NiagaraVariable", "GeneratedClass",
+    ]
+    for text in texts { put_text(mut input, text) }
+    w.pack.names.clear()
+    let c = uasset.cursor.Cur.over(input.view_of())?
+    for _ in 0..texts.len { w.pack.names.read(mut c, .Whole)? }
+    w.begin(input.view_of())
+    let number = w.types.of(w.pack.names, name(2), false, [])
+    let text = w.types.of(w.pack.names, name(3), false, [])
+    let core = w.types.of(w.pack.names, name(9), false, [])
+    let engine = w.types.of(w.pack.names, name(10), false, [])
+    let niagara = w.types.of(w.pack.names, name(13), false, [])
+    let vector = w.types.of(w.pack.names, name(7), false, [])
+    let cases: Vec<(uasset.TypeId, bool)> = [(number, false), (text, true)]
+    let row = w.types.of(w.pack.names, name(8), false, [core][..])
+    let core_vector = w.types.of(w.pack.names, name(7), false, [core][..])
+    let engine_vector = w.types.of(w.pack.names, name(7), false, [engine][..])
+    let pin = w.types.of(w.pack.names, name(11), false, [engine][..])
+    let other_pin = w.types.of(w.pack.names, name(11), false, [core][..])
+    let variable = w.types.of(w.pack.names, name(14), false, [niagara][..])
+    let numbered = w.types.of(w.pack.names, uasset.NameRef { index: 7, number: 1 }, false, [])
+    for (inner, kept) in [(vector, false), (row, true), (core_vector, false), (engine_vector, true), (pin, false), (other_pin, true), (variable, false), (numbered, true), (number, true)] {
+        cases.push((w.types.of(w.pack.names, name(6), false, [inner][..]), kept))
+    }
+    cases.push((w.types.of(w.pack.names, name(6), false, []), true))
+    cases.push((w.types.of(w.pack.names, name(4), false, []), true))
+    cases.push((w.types.of(w.pack.names, name(4), false, [number][..]), false))
+    cases.push((w.types.of(w.pack.names, name(12), false, [text][..]), true))
+    cases.push((w.types.of(w.pack.names, name(5), false, [number, number][..]), false))
+    cases.push((w.types.of(w.pack.names, name(5), false, [number, text][..]), true))
+    cases.push((w.types.of(w.pack.names, name(5), false, [number][..]), true))
+    for (type_id, kept) in cases {
+        let tag = uasset.Tag { name: name(0), type_id, at: 0, len: 0, extra: 0, flags: 0 }
+        assert w.wants(input.view_of(), tag, uasset.Extra {}, w.root_scope()) == kept
+        assert w.wants(input.view_of(), uasset.Tag { name: name(1), ..tag }, uasset.Extra {}, w.root_scope())
+        assert w.wants(input.view_of(), uasset.Tag { name: name(15), ..tag }, uasset.Extra {}, w.root_scope())
+        let own = uasset.Extra { struct_guid: .Some(uasset.Guid { a: 0, b: 0, c: 0, d: 1 }) }
+        assert w.wants(input.view_of(), tag, own, w.root_scope())
+        let zero = uasset.Extra { struct_guid: .Some(uasset.Guid { a: 0, b: 0, c: 0, d: 0 }) }
+        assert w.wants(input.view_of(), tag, zero, w.root_scope()) == kept
+    }
+}
+
+test "nesting far past the reader's limit is written" {
+    let p = Page.new()?
+    let open: Vec<u32> = []
+    for i in 0u32..500 { open.push(if i % 2 == 0 { p.w.doc.open_array(1) } else { p.w.doc.open_instance(-1, 0, 0) }) }
+    p.w.doc.bool(true)
+    for at in open { p.w.doc.close(at) }
+    let said = p.said(0)
+    assert said.starts_with("[\"array\",[[\"instanced_struct\",[[\"import\",0],[0,0],[\"array\",[") && said.contains("[\"bool\",true]")
+}

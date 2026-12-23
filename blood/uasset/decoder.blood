@@ -1,0 +1,410 @@
+/// Decoding property values: the state every decoder shares and the rules they keep.
+///
+/// A decoder is a method `fn Decoder.x(mut w: Decoder, mut c: cursor.Cur, ..) -> bool fails { Failure }`:
+///
+/// - `true`: it appended exactly one value to `w.doc` and moved `c` past it.
+/// - `false`: the value is not of its kind. It appended nothing and left `c` where it was.
+/// - a failure: it may leave nodes, frames and trail steps behind, which are the failure's place, and
+///   `c` anywhere. Whoever handles the failure takes a mark first, calls [[Decoder.undo]] after, and
+///   goes on from its own copy of the cursor.
+///
+/// A probe is a decoder that never fails: it reads from a copy of the cursor, which [[Cur.follow]]
+/// commits, undoes its own failures and answers `false`.
+///
+/// Whoever holds a mark only changes what came after it: it neither closes an earlier node nor pops or
+/// replaces an earlier trail step.
+///
+/// An element of a container takes at least one byte or fails, because counts are checked against the
+/// bytes that are left. `KeyHandleMap` is the one type that is saved as nothing, and only a container
+/// whose own tag says binary or native reads it so. A container inside another never does, so what a
+/// file can ask for stays in proportion to its size.
+namespace uasset
+
+/// Structs, containers and optionals nest at most this deep.
+pub const MAX_VALUE_DEPTH: u8 = 64
+
+/// Reused from export to export and from package to package. A host reads a file into `pack`, calls
+/// [[Decoder.begin]], and then decodes exports one by one with [[Decoder.export]].
+///
+/// Results are added to `doc` and `details`. A host that is done with them calls [[Decoder.clear]]
+/// now and then; one that keeps them can decode a whole package first, and swap both out.
+pub struct Decoder {
+    pub pack: Package
+    pub types: Types
+    pub frames: Frames
+    pub doc: Doc
+    pub details: Details
+    priv filter: Filter
+    /// The filter for the next package, if that is another one.
+    priv next_filter: Filter
+    priv is_filter_new: bool
+    /// The filter's names and words, sorted by key.
+    priv known: Vec<FilterText>
+    /// By name index, while there is a filter.
+    priv asked: Vec<Asked>
+    /// What the record around a failure keeps instead of failing.
+    priv raw_as: RawAs
+    /// How many bytes formatted text may still render. Set while a record is tried again and inside an
+    /// optional. Whoever finds it unset and sets it clears it again on every way out; charges stay.
+    priv text_budget: Option<u64>
+    /// Which exports the graphs of this package name as their nodes.
+    priv graphs: Graphs
+    /// By type index: what the types of structs decide.
+    priv struct_kinds: Vec<StructKind>
+    /// By import, then by export: what the types of instanced structs decide.
+    priv instance_types: Vec<Option<InstanceType>>
+    /// Containers whose members are containers, the outermost first.
+    priv runs: Vec<Run>
+    /// By class, imports first and then exports: what a class decides about its exports.
+    priv classes: Vec<ClassFacts>
+    /// Scratch for the path of a class.
+    priv class_path: std.bytes.Bytes
+    /// Scratch for the shown names of an enum.
+    priv shown: Vec<Shown>
+    /// Scratch for the bones that a pose has named.
+    priv seen: Vec<bool>
+    /// How the records of an older package turned out that were tried in more than one way.
+    priv met: std.SecureMap<Meeting, Way>
+}
+
+pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
+    Decoder {
+        pack: Package.new(), types: Types.new(key), frames: Frames.new(), doc: Doc.new(),
+        details: Details.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], asked: [], raw_as: .Fails, text_budget: .None,
+        graphs: Graphs.new(key),
+        struct_kinds: [], instance_types: [], runs: [],
+        classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),
+    }
+}
+
+/// Uses `filter` from the next [[Decoder.begin]] on. Until then the last one stays in force.
+pub fn Decoder.use_filter(mut w: Decoder, move filter: Filter) {
+    w.next_filter = filter
+    w.is_filter_new = true
+}
+
+priv fn Decoder.adopt(mut w: Decoder) {
+    let filter = move w.next_filter
+    w.next_filter = Filter {}
+    w.is_filter_new = false
+    w.known.clear()
+    for i in 0..filter.names.len() { w.known.push(FilterText { key: name_key(filter.names[i]), listed: true, at: i.to_u32() }) }
+    for i in 0..filter.words.len() { w.known.push(FilterText { key: name_key(filter.words[i]), listed: false, at: i.to_u32() }) }
+    w.known.sort_by(|a: FilterText, b: FilterText| -> std.Ordering { std.Ord.cmp(a.key, b.key) })
+    w.filter = filter
+}
+
+/// Prepares for the package just read into `pack`. Ids and documents of the last one become void.
+pub fn Decoder.begin(mut w: Decoder, input: [u8]) {
+    if w.is_filter_new { w.adopt() }
+    w.pack.names.classify(input)
+    w.types.clear()
+    w.frames.clear()
+    w.graphs.clear()
+    w.classes.clear()
+    w.clear()
+    w.struct_kinds.clear()
+    w.instance_types.clear()
+    w.runs.clear()
+    w.asked.clear()
+    if w.filter.is_all() { return }
+    for i in 0..w.pack.names.len() {
+        let name = NameRef { index: i, number: 0 }
+        let asked = Asked { listed: is_read_by_parser(w.pack.names.sym(name)), word: 0 }
+        if w.pack.names.base(input, name) is .Some(text) { w.recognize(text, mut asked) }
+        w.asked.push(asked)
+    }
+}
+
+/// Looks `text` up among the filter's names and words.
+priv fn Decoder.recognize(w: Decoder, text: [u8], mut asked: Asked) {
+    let key = name_key(text)
+    let from: u64 = 0
+    let to = w.known.len()
+    while from < to {
+        let middle = from + (to - from) / 2
+        if w.known[middle].key < key { from = middle + 1 } else { to = middle }
+    }
+    // Different texts can share a key, and a text can be both a name and a word.
+    while from < w.known.len() && w.known[from].key == key {
+        let k = w.known[from]
+        let at = k.at.to_u64()
+        if k.listed {
+            if std.bytes.eq(w.filter.names[at], text) { asked.listed = true }
+        } else if std.bytes.eq(w.filter.words[at], text) { asked.word = k.at + 1 }
+        from += 1
+    }
+}
+
+@derive(Copy)
+priv struct FilterText { key: u64, listed: bool, at: u32 }
+
+/// What is known about a package's name: whether its properties are always decoded, and which of the
+/// filter's words it is, counted from 1.
+@derive(Copy)
+priv struct Asked { listed: bool, word: u32 }
+
+/// Forgets every result, and whatever a failed export left.
+pub fn Decoder.clear(mut w: Decoder) {
+    w.frames.rewind(0)
+    w.doc.clear()
+    w.details.clear()
+    w.forget_meetings()
+    w.raw_as = .Fails
+    w.text_budget = .None
+}
+
+/// Which properties a host wants. The default wants all of them, and so does any filter without `names` and `keep`.
+///
+/// It is data and plain functions, because the parser asks about every tag. A function that has to
+/// recognize names lists them as `words`: the parser looks every name of a package up once, and from
+/// then on [[Question.word]] is a table lookup.
+///
+/// An answer may be remembered and used again for any tag with the same header. So it may only depend on
+/// what the header says: the name, the type with its parameters, the flags and the rare parts. How many
+/// types the table holds so far, and how often or in which order the parser asks, must not matter.
+///
+/// The parser always decodes the properties it reads itself. Of one that is left out it only checks the tag and
+/// that the value fits, so damage inside the value goes unnoticed.
+pub struct Filter {
+    /// Properties to decode whatever `keep` says. They are plain names: `Rock_2`, which is `Rock`
+    /// with a number, is a matter for `keep`.
+    pub names: Vec<str> = []
+    pub words: Vec<str> = []
+    pub keep: Option<fn(Question) -> bool> = .None
+    /// Whether `keep` could accept a tag with this name and outermost type, whatever else it holds. `false`
+    /// promises that `keep` declines all of them. With `omit`, such a tag is checked and stepped over.
+    pub may_keep: Option<fn(Glance) -> bool> = .None
+    /// Leave declined records out instead of keeping them as `Raw(NotRequested)`.
+    pub omit: bool = false
+    /// Judge the members of structs and containers too, and not only an object's own properties.
+    pub nested: bool = true
+    /// Read only the texts of graph pins. Their strings and links are checked and left empty.
+    pub pin_texts_only: bool = false
+    /// Check the bulk arrays of mesh components and leave them empty.
+    pub omit_bulk: bool = false
+}
+
+@inline
+pub fn Filter.is_all(f: Filter) -> bool { f.names.is_empty() && f.keep is .None }
+
+/// One property a filter is asked about. It does not tell where the value is or how long, because the
+/// answer is remembered for other properties with the same header.
+@derive(Copy)
+pub struct Question {
+    pub tag: Header
+    pub types: view Types
+    pub names: view Names
+    pub input: [u8]
+    priv asked: [Asked]
+}
+
+/// Which of the filter's words the name is: its index in [[Filter]]`.words`. `.None` for any other
+/// name, and for one with a number.
+@inline
+pub fn Question.word(q: Question, name: NameRef) -> Option<u32> { word_of(q.asked, name) }
+
+/// All a filter sees before a tag's type is read.
+@derive(Copy)
+pub struct Glance {
+    pub name: NameRef
+    /// The outermost type. It was not checked yet, so a damaged file can name one past the name table.
+    pub type_name: NameRef
+    pub names: view Names
+    pub input: [u8]
+    priv asked: [Asked]
+}
+
+@inline
+pub fn Glance.word(g: Glance, name: NameRef) -> Option<u32> { word_of(g.asked, name) }
+
+@inline
+priv fn word_of(asked: [Asked], name: NameRef) -> Option<u32> {
+    if name.number != 0 || name.index >= asked.len { return .None }
+    let word = asked[name.index].word
+    if word == 0 { .None } else { .Some(word - 1) }
+}
+
+/// How deep a value is and whether the filter still applies there.
+@derive(Copy, Eq, Show)
+pub struct Scope {
+    pub depth: u8 = 0
+    pub filtered: bool = false
+}
+
+pub fn Decoder.root_scope(w: Decoder) -> Scope { Scope { depth: 0, filtered: !w.filter.is_all() } }
+
+@inline
+pub fn Decoder.nested(w: Decoder, s: Scope) -> Scope {
+    Scope { depth: s.depth + 1, filtered: s.filtered && w.filter.nested }
+}
+
+/// Whether the filter wants this property.
+pub fn Decoder.wants(w: Decoder, input: [u8], tag: Tag, extra: Extra, scope: Scope) -> bool {
+    if !scope.filtered { return true }
+    let judge = Judge { filter: w.filter, names: w.pack.names, input, asked: w.asked.view_of() }
+    judge.keeps(Header { name: tag.name, type_id: tag.type_id, flags: tag.flags, extra }, w.types)
+}
+
+/// The filter and all it is told about a package, apart from what framing changes.
+@derive(Copy)
+struct Judge {
+    filter: view Filter
+    names: view Names
+    input: [u8]
+    asked: [Asked]
+}
+
+/// Whether the filter could want a property with this name and outermost type.
+priv fn Judge.may_keep(j: Judge, name: NameRef, type_name: NameRef) -> bool {
+    if is_listed_in(j.asked, name) { return true }
+    let .Some(ask) = j.filter.may_keep else { return true }
+    ask(Glance { name, type_name, names: j.names, input: j.input, asked: j.asked })
+}
+
+priv fn Judge.keeps(j: Judge, tag: Header, types: Types) -> bool {
+    if is_listed_in(j.asked, tag.name) { return true }
+    let .Some(ask) = j.filter.keep else { return false }
+    ask(Question { tag, types, names: j.names, input: j.input, asked: j.asked })
+}
+
+/// Frames the stream at `at` without the tags that the filter declines.
+fn Judge.frame(j: Judge, mut frames: Frames, at: cursor.Cur, v: Versions, mut types: Types, mut trail: Trail, is_object: bool) -> Framed fails { Failure } {
+    let c = at
+    frames.read_where(
+        mut c, v, j.names, mut types, mut trail, is_object,
+        { name, top => j.may_keep(name, top) }, { tag, known => j.keeps(tag, known) },
+    )?
+}
+
+/// Whether the property is decoded whatever `keep` says.
+@inline
+pub fn Decoder.is_listed(w: Decoder, name: NameRef) -> bool { is_listed_in(w.asked.view_of(), name) }
+
+@inline
+fn is_listed_in(asked: [Asked], name: NameRef) -> bool {
+    name.number == 0 && name.index < asked.len && asked[name.index].listed
+}
+
+/// The properties the parser reads by name for its own purposes, whatever the filter says.
+priv fn is_read_by_parser(name: Sym) -> bool {
+    match name {
+        .Nodes | .DisplayNameMap | .Keys | .ParentTables | .RowStruct | .PropertyGuids
+        | .BComputeBoundsOnceForGame | .InstanceParameterOverrides | .DataTable | .RowName
+        | .BindingIdToReferences | .AnimSequenceInstances | .UserParameterRedirects => true,
+        _ => false,
+    }
+}
+
+/// What a record keeps when a failure inside it reaches it. Without a mark, a failure in a package
+/// with complete type names fails the export, and one in an older package keeps the record raw.
+@derive(Copy, Eq, Show)
+pub enum RawAs {
+    /// No mark.
+    Fails
+    /// Raw, with the failure's complete text.
+    Rejected
+    /// A struct in a binary container that has no known layout.
+    NoLayout { name: NameRef }
+    /// A struct in an older container that did not read as tagged either. The text ends with the
+    /// failure's own.
+    NotTagged { name: NameRef }
+    LegacyElementWithoutType
+    UnsupportedTextHistory { history: i8 }
+}
+
+/// Marks the failure being passed on, replacing an earlier mark.
+@inline
+pub fn Decoder.keep_as(mut w: Decoder, why: RawAs) { w.raw_as = why }
+
+@inline
+pub fn Decoder.mark_of_failure(w: Decoder) -> RawAs { w.raw_as }
+
+/// A moment to go back to.
+@derive(Copy)
+pub struct Moment { priv doc: Mark, priv frames: u32 }
+
+@inline
+pub fn Decoder.mark(w: Decoder) -> Moment { Moment { doc: w.doc.mark(), frames: w.frames.len() } }
+
+/// Takes back everything since `m`, and forgets how the failure was to be kept.
+@inline
+pub fn Decoder.undo(mut w: Decoder, m: Moment) {
+    w.doc.rewind(m.doc)
+    w.frames.rewind(m.frames)
+    w.raw_as = .Fails
+}
+
+/// Ends a probe that began at `m` and read a copy of `c` up to `at`: moves `c` there, or takes everything
+/// back.
+fn Decoder.settle(mut w: Decoder, m: Moment, mut c: cursor.Cur, read: std.Result<bool, Failure>, at: u32) -> bool {
+    if read is .Ok(true) {
+        c.follow(at)
+        return true
+    }
+    if read is .Err(failure) { w.swallow(failure) }
+    w.undo(m)
+    false
+}
+
+/// Has to see every failure that gives way to another result. One that only found no room for a text is
+/// no sign of other bytes: the document counts as full then, which fails the export. That holds even for a
+/// probe whose later bytes would have refuted it, since nobody read them.
+fn Decoder.swallow(mut w: Decoder, failure: Failure) { if failure.fault == .TextPoolFull { w.doc.limit = 0 } }
+
+/// Names the value that comes next inside open `Fields`.
+fn Decoder.member(mut w: Decoder, name: view str) fails { Failure } {
+    let label = w.doc.label(name)?
+    w.doc.field(label)
+}
+
+/// Puts one raw value in the place of everything since `m`, worded as the mark on the failure says.
+/// Without a mark it is what an older package keeps. This includes the undoing: the failure's trail
+/// has to be saved before it goes.
+pub fn Decoder.keep_raw(mut w: Decoder, m: Moment, failure: Failure) {
+    match w.raw_as {
+        .Fails => {
+            let reason: RawReason = if failure.fault.kind() == .UnsupportedVersion { .FeatureUnavailable } else { .LegacyRejected }
+            w.doc.raw_failure(m.doc, reason, failure, .Whole)
+        }
+        .Rejected => w.doc.raw_failure(m.doc, .Rejected, failure, .Whole),
+        .NoLayout(name) => w.doc.raw_failure(m.doc, .Rejected, failure, .NoLayout(name)),
+        .NotTagged(name) => w.doc.raw_failure(m.doc, .Rejected, failure, .NotTagged(name)),
+        .LegacyElementWithoutType => {
+            w.doc.rewind(m.doc)
+            w.doc.raw(.LegacyElementWithoutType)
+        }
+        .UnsupportedTextHistory(history) => {
+            w.doc.rewind(m.doc)
+            w.doc.raw_text(history)
+        }
+    }
+    w.frames.rewind(m.frames)
+    w.raw_as = .Fails
+}
+
+/// How the elements of a container were written, which only the container's own tag records.
+@derive(Copy, Eq, Show)
+pub enum Written {
+    /// Every struct element is a tagged stream.
+    Tagged
+    /// Some element, key or value is binary or native, or might be.
+    Native
+    /// An older tag says nothing about it.
+    Unknown
+}
+
+pub fn Decoder.written(w: Decoder, flags: u8) -> Written {
+    if w.pack.summary.versions.has_legacy_tags() { return .Unknown }
+    if (flags & tag_flag.BINARY_OR_NATIVE) != 0 { .Native } else { .Tagged }
+}
+
+/// Whose properties a stream holds. Older packages leave out types that only the owner's
+/// declaration tells.
+@derive(Copy, Eq, Show)
+pub enum Owner {
+    /// Nothing is known about it, or nothing follows from it.
+    Other
+    Struct { type_id: TypeId }
+    Object(LegacyClass)
+}

@@ -1,0 +1,239 @@
+namespace uasset
+
+/// Notes on the root and on one object of each path given.
+fn noted(objects: [i32], keys: [u32], root: [u32]) -> Draft {
+    let d = Draft.new(522, 1018)
+    d.soft.push(DraftSoft { package: OTHER_PATH, asset: PART, sub: NONE })
+    d.names.push("Part_1")
+    put_i32(mut d.metadata, objects.len.to_i32())
+    put_i32(mut d.metadata, root.len.to_i32())
+    for object in objects {
+        put_i32(mut d.metadata, object)
+        put_i32(mut d.metadata, keys.len.to_i32())
+        for key in keys {
+            put_name(mut d.metadata, key, 0)
+            put_text(mut d.metadata, "about $key")
+        }
+    }
+    for key in root {
+        put_name(mut d.metadata, key, 2)
+        put_text(mut d.metadata, "")
+    }
+    d
+}
+
+fn note_outcome(p: Package, input: [u8]) -> str {
+    let m = Metadata.new(std.crypto.SipKey.from_bytes([3; 16]))
+    let failure: Option<Failure> = .None
+    let present = m.read(p, input) catch { f => { failure = .Some(f); false } }
+    if failure is .Some(f) { return Scene { input, names: p.names, pool: m.pool, object: "" }.error(f, []) }
+    if !present { return "none" }
+    let s = ""
+    for object in m.objects {
+        s.push("${object.path.to_str(input, m.pool)}{")
+        for note in m.notes[object.from.to_u64()..object.to.to_u64()] { push_note(mut s, m, note, input) }
+        s.push("}")
+    }
+    for note in m.notes[m.root.to_u64()..] { push_note(mut s, m, note, input) }
+    s
+}
+
+fn push_note(mut s: str, m: Metadata, note: Note, input: [u8]) {
+    s.push("${note.key.to_str(input, m.pool)}=${note.value.to_str(input, m.pool)};")
+}
+
+/// The offsets in an error, counted from the metadata.
+fn metadata_outcome(d: Draft) -> str {
+    let file = d.build()
+    let p = Package.new()
+    let said = package_outcome(mut p, file.view_of(), file.len())
+    if said != "ok" { return said }
+    note_outcome(p, file.view_of())
+}
+
+test "metadata comes out sorted by object and key" {
+    assert metadata_outcome(noted([1, 0], [THING, CLASS], [PART, CLASS]))
+        == "/Game/Other.Part{Class=about 2;Thing=about 3;}/Game/Other.Thing:Part{Class=about 2;Thing=about 3;}Class_1=;Part_1=;"
+    assert metadata_outcome(Draft.new(522, 1018)) == "none"
+    assert metadata_outcome(Draft.new(522, 1013)) == "none"
+}
+
+test "the first repeated key or object is refused where it ends" {
+    let d = noted([0], [THING, CLASS, THING, CLASS], [])
+    let at = d.build().len() - 64 - d.metadata.len()
+    // 16 bytes to the first key, then 8 for a name and 4 + 8 for a text.
+    assert metadata_outcome(d) == "MalformedData at byte ${at + 16 + 3 * 20} while reading Package.MetaData: duplicate metadata key"
+    let twice = noted([0, 0, 9], [THING], [])
+    let from = twice.build().len() - 64 - twice.metadata.len()
+    assert metadata_outcome(twice) == "MalformedData at byte ${from + 8 + 2 * 28} while reading Package.MetaData: duplicate metadata object"
+    // A numbered name equals the plain name that spells it, here `Part` 2 and `Part_1`.
+    assert metadata_outcome(noted([], [], [PART, PART])).contains("duplicate root metadata key")
+    let spelled = noted([], [], [PART])
+    spelled.metadata.put_u32_le(4, 2)
+    put_name(mut spelled.metadata, 9, 0)
+    put_text(mut spelled.metadata, "")
+    assert metadata_outcome(spelled).contains("duplicate root metadata key")
+}
+
+test "bad counts, objects and names are refused" {
+    assert metadata_outcome(noted([5], [], [])).contains("invalid metadata soft-object-path index")
+    assert metadata_outcome(noted([-1], [], [])).contains("invalid metadata soft-object-path index")
+    assert metadata_outcome(noted([0], [88], [])).contains("unresolved metadata name")
+    assert metadata_outcome(noted([], [], [88])).contains("unresolved root metadata name")
+    for (field, value, said) in [
+        (0u64, 0xFFFF_FFFFu32, "negative package metadata count"), (4, 0xFFFF_FFFF, "negative package metadata count"),
+        (0, 0x7FFF_FFFF, "Package.MetaData.Objects: count 2147483647 exceeds"),
+        (12, 0x7FFF_FFFF, "Package.MetaData.Count: count 2147483647 exceeds"),
+        (16, 0x7FFF_FFFF, "unresolved metadata name"),
+    ] {
+        let d = noted([0], [THING], [])
+        d.metadata.put_u32_le(field, value)
+        assert metadata_outcome(d).contains(said)
+    }
+}
+
+test "truncated metadata is refused and never read past" {
+    let d = noted([1, 0], [THING, CLASS], [PART])
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let from = (p.summary.metadata_offset ?? 0).to_u64()
+    for n in 0..file.len() - 64 {
+        let said = note_outcome(p, file.view_of()[..n])
+        if n <= from { assert said == "MalformedData at byte $from while reading Package.MetaData: metadata offset is outside the package" }
+        assert said.starts_with("MalformedData at byte ")
+    }
+}
+
+/// Reads metadata that must be refused, and returns the error and how much text was kept.
+fn refused_metadata(d: Draft) -> (str, u64) fails { Failure } {
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let m = Metadata.new(std.crypto.SipKey.from_bytes([3; 16]))
+    let said = ""
+    let _ = m.read(p, file.view_of()) catch { f => {
+        said = Scene { input: file.view_of(), names: p.names, pool: m.pool, object: "" }.error(f, [])
+        false
+    } }
+    (said, m.pool.len())
+}
+
+test "a repeated reference is refused before its text is written again" {
+    let long = "k".repeat(5000)
+    let d = Draft.new(522, 1018)
+    d.names.push(long.clone())
+    put_i32(mut d.metadata, 0)
+    put_i32(mut d.metadata, 400)
+    for i in 0u32..400 {
+        // Different references after the repeat are not spelled either.
+        put_name(mut d.metadata, 9, if i < 3 { 1 } else { i })
+        put_i32(mut d.metadata, 0)
+    }
+    let start = d.build().len() - 64 - d.metadata.len()
+    let (said, kept) = refused_metadata(d)?
+    assert said == "MalformedData at byte ${start + 8 + 2 * 12} while reading Package.MetaData: duplicate root metadata key"
+    assert kept <= 2 * (long.len + 2)
+}
+
+test "a repeated object is refused before its path is written again" {
+    let d = Draft.new(522, 1018)
+    d.names.push("/Game/${"k".repeat(5000)}")
+    d.soft.push(DraftSoft { package: 9, asset: PART, sub: NONE })
+    put_i32(mut d.metadata, 400)
+    put_i32(mut d.metadata, 0)
+    for _ in 0..400 {
+        put_i32(mut d.metadata, 1)
+        put_i32(mut d.metadata, 0)
+    }
+    let start = d.build().len() - 64 - d.metadata.len()
+    let (said, kept) = refused_metadata(d)?
+    assert said == "MalformedData at byte ${start + 8 + 2 * 8} while reading Package.MetaData: duplicate metadata object"
+    assert kept < 10_100
+    // What is wrong with the second object's own notes comes first.
+    d.metadata.put_u32_le(20, 0x7FFF_FFFF)
+    let (first, _) = refused_metadata(d)?
+    assert first.contains("Package.MetaData.Count: count 2147483647 exceeds")
+}
+
+test "the first of two kinds of repeat is reported" {
+    // `Part` 2 spells `Part_1`, name 9 of these drafts.
+    for (keys, end) in [([(PART, 2u32), (9u32, 0u32), (THING, 1), (THING, 1)], 2u64), ([(THING, 1), (THING, 1), (PART, 2), (9, 0)], 2), ([(PART, 2), (THING, 1), (THING, 1), (9, 0)], 3)] {
+        let d = noted([], [], [])
+        d.metadata.put_u32_le(4, 4)
+        for key in keys {
+            put_name(mut d.metadata, key.0, key.1)
+            put_i32(mut d.metadata, 0)
+        }
+        let start = d.build().len() - 64 - d.metadata.len()
+        assert metadata_outcome(d) == "MalformedData at byte ${start + 8 + end * 12} while reading Package.MetaData: duplicate root metadata key"
+    }
+}
+
+/// 400 notes with different numbered keys, each 5,000 bytes long.
+fn put_long_notes(mut d: Draft) {
+    for i in 1u32..401 {
+        put_name(mut d.metadata, 10, i)
+        put_i32(mut d.metadata, 0)
+    }
+}
+
+test "nothing after a repeat is written out, however the two were spelled" {
+    let long = "k".repeat(5000)
+    // `Part` 2 spells `Part_1`, name 9 of these drafts. The object has none, or both.
+    for (objects, said) in [(0i32, "duplicate root metadata key"), (1, "duplicate metadata key")] {
+        let d = noted([], [], [])
+        d.names.push(long.clone())
+        d.metadata.clear()
+        put_i32(mut d.metadata, objects)
+        put_i32(mut d.metadata, if objects == 0 { 402 } else { 0 })
+        if objects == 1 {
+            put_i32(mut d.metadata, 0)
+            put_i32(mut d.metadata, 402)
+        }
+        put_name(mut d.metadata, PART, 2)
+        put_i32(mut d.metadata, 0)
+        put_name(mut d.metadata, 9, 0)
+        put_i32(mut d.metadata, 0)
+        put_long_notes(mut d)
+        let start = d.build().len() - 64 - d.metadata.len()
+        let (error, kept) = refused_metadata(d)?
+        let first = start + 8 + (if objects == 1 { 8u64 } else { 0 })
+        assert error == "MalformedData at byte ${first + 2 * 12} while reading Package.MetaData: $said"
+        assert kept < 100
+    }
+    // Two soft object paths that resolve to one.
+    let d = noted([], [], [])
+    d.names.push(long)
+    d.soft.push(d.soft[0])
+    d.metadata.clear()
+    for word in [3i32, 0, 0, 0, 2, 0, 1, 400] { put_i32(mut d.metadata, word) }
+    put_long_notes(mut d)
+    let start = d.build().len() - 64 - d.metadata.len()
+    let (error, kept) = refused_metadata(d)?
+    assert error == "MalformedData at byte ${start + 8 + 2 * 8} while reading Package.MetaData: duplicate metadata object"
+    assert kept < 100
+}
+
+test "metadata reads again without allocating" {
+    let keys: Vec<u32> = [THING, CLASS, PART]
+    let small = noted([1, 0], keys, keys).build()
+    let d = noted([1], [THING], [])
+    d.metadata.put_u32_le(4, 300)
+    for i in 1u32..301 {
+        put_name(mut d.metadata, PART, i)
+        put_i32(mut d.metadata, 0)
+    }
+    let large = d.build()
+    let m = Metadata.new(std.crypto.SipKey.from_bytes([3; 16]))
+    let packages: [Package; 2] = [Package.new(), Package.new()]
+    packages[0].read(small.view_of())?
+    packages[1].read(large.view_of())?
+    let before: u64 = 0
+    for round in 0u32..6 {
+        if round == 2 { before = std.perf.heap_allocs() }
+        assert m.read(packages[0], small.view_of())? && m.notes.len() == 9
+        assert m.read(packages[1], large.view_of())? && m.notes.len() == 301
+    }
+    assert std.perf.heap_allocs() == before
+}

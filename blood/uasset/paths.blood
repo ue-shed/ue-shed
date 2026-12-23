@@ -1,0 +1,236 @@
+/// Object paths, built from outer chains when somebody asks.
+///
+/// Reading a package checks every chain once, so a package that was accepted has none that is
+/// broken, circular or deep, and building a path cannot fail.
+namespace uasset
+
+pub const MAX_OUTER_DEPTH: u32 = 64
+
+/// Checks the chain of every import, then of every export and its class, in table order.
+/// `depths` is scratch.
+pub fn check_chains(imports: [ImportLink], exports: [ExportLink], mut depths: Vec<u8>) fails { Failure } {
+    depths.clear()
+    depths.reserve(imports.len + exports.len)
+    for link in imports { depths.push(if link.outer.is_null() { 0 } else { UNSEEN }) }
+    for link in exports { depths.push(if link.outer.is_null() { 0 } else { UNSEEN }) }
+    let walk = Chains { imports, exports }
+    for i in 0..imports.len {
+        if depths[i] == UNSEEN { walk.settle(mut depths, PackageIndex.of_import(i.to_u32()), .Imports, .Whole)? }
+    }
+    for i in 0..exports.len {
+        if depths[imports.len + i] == UNSEEN {
+            walk.settle(mut depths, PackageIndex.of_export(i.to_u32()), .Exports, .Whole)?
+        }
+        let class = exports[i].class
+        if !class.is_null() { walk.settle(mut depths, class, .Exports, .ClassIndex)? }
+    }
+}
+
+priv const UNSEEN: u8 = 255
+priv const OPEN: u8 = 254
+
+@derive(Copy)
+priv struct Chains { imports: [ImportLink], exports: [ExportLink] }
+
+/// The place of a row in the depth list, imports first.
+@inline
+priv fn Chains.slot(w: Chains, index: PackageIndex) -> Option<u64> {
+    match index.target() {
+        .Import(i) => if i < w.imports.len { .Some(i.to_u64()) } else { .None },
+        .Export(i) => if i < w.exports.len { .Some(w.imports.len + i.to_u64()) } else { .None },
+        .Null => .None,
+    }
+}
+
+@inline
+priv fn Chains.outer(w: Chains, slot: u64) -> PackageIndex {
+    if slot < w.imports.len { w.imports[slot].outer } else { w.exports[slot - w.imports.len].outer }
+}
+
+/// Follows a chain to its root or to a row whose depth is known, then gives each row on the way
+/// its depth. `table` and `field` say whose chain a failure is blamed on.
+priv fn Chains.settle(w: Chains, mut depths: Vec<u8>, start: PackageIndex, table: Table, field: Field) fails { Failure } {
+    let fresh: u32 = 0
+    let base: u32 = 0
+    let index = start
+    loop {
+        let .Some(slot) = w.slot(index) else { fail broken_chain(missing_row(index), table, field) }
+        let depth = depths[slot]
+        if depth == OPEN { fail broken_chain(cycle_at(index), table, field) }
+        if depth != UNSEEN {
+            base = depth.to_u32() + 1
+            break
+        }
+        depths[slot] = OPEN
+        fresh += 1
+        index = w.outer(slot)
+        if index.is_null() { break }
+        if fresh > MAX_OUTER_DEPTH { fail broken_chain(.OuterDepth, table, field) }
+    }
+    if fresh == 0 { return }
+    // The last fresh row is at depth `base` and each one before it is one deeper.
+    if base + fresh - 1 > MAX_OUTER_DEPTH { fail broken_chain(.OuterDepth, table, field) }
+    index = start
+    while fresh > 0 {
+        let .Some(slot) = w.slot(index) else { return }
+        fresh -= 1
+        depths[slot] = (base + fresh).to_u8()
+        index = w.outer(slot)
+    }
+}
+
+@cold
+priv fn missing_row(index: PackageIndex) -> Fault {
+    match index.target() { .Import(i) => .UnknownImport(i), .Export(i) => .UnknownExport(i), .Null => .UnknownImport(0) }
+}
+
+@cold
+priv fn cycle_at(index: PackageIndex) -> Fault {
+    match index.target() { .Import(i) => .ImportCycle(i), .Export(i) => .ExportCycle(i), .Null => .ImportCycle(0) }
+}
+
+@cold
+priv fn broken_chain(fault: Fault, table: Table, field: Field) -> Failure {
+    Failure { fault, offset: .None, row: .None, table, field }
+}
+
+/// Appends the path of an import or export. Null is the package itself. Returns false, having
+/// appended nothing, when the index points nowhere.
+pub fn Package.push_path(p: Package, input: [u8], index: PackageIndex, mut out: std.bytes.Bytes) -> bool {
+    let from = out.len()
+    if index.is_null() {
+        out.push_bytes(p.summary.package_name.bytes(input, p.names.pool))
+        return true
+    }
+    if !p.has_index(index) { return false }
+    let chain: [PackageIndex; 65] = [PackageIndex.null(); 65]
+    let n: u64 = 0
+    let next = index
+    while !next.is_null() && n < 65 {
+        chain[n] = next
+        n += 1
+        next = p.outer(next)
+    }
+    while n > 0 {
+        n -= 1
+        match chain[n].target() {
+            .Import(i) => p.push_import(input, p.imports.links[i], from, mut out),
+            .Export(i) => {
+                let link = p.exports.links[i]
+                if link.outer.is_null() { out.push_bytes(p.summary.package_name.bytes(input, p.names.pool)) }
+                out.push_byte('.')
+                let _ = p.names.push_to(input, link.name, mut out)
+            }
+            .Null => {}
+        }
+    }
+    drop_none_prefix(mut out, from)
+    true
+}
+
+/// Appends one import to its outer's path, which starts at `from`.
+priv fn Package.push_import(p: Package, input: [u8], link: ImportLink, from: u64, mut out: std.bytes.Bytes) {
+    if link.outer.is_null() {
+        // An outermost `None` has no path.
+        if p.names.is_none(input, link.name) { return }
+        if link.package_name() is .Some(package) {
+            out.push_byte('/')
+            let _ = p.names.push_to(input, package, mut out)
+            out.push_byte('.')
+        } else {
+            let base = p.names.base(input, link.name) ?? b""
+            if base.len == 0 || base[0] != '/' { out.push_byte('/') }
+        }
+    } else {
+        let outer = out.view_range(from, out.len())
+        if outer.len == 0 || std.bytes.eq(outer, b"/None") {
+            out.truncate(from)
+        } else {
+            out.push_byte('.')
+        }
+    }
+    let _ = p.names.push_to(input, link.name, mut out)
+}
+
+/// Appends an import's class path, `/Script/Package.Class` in an ordinary file.
+pub fn Package.push_import_class(p: Package, input: [u8], import: Import, mut out: std.bytes.Bytes) {
+    let from = out.len()
+    out.push_byte('/')
+    let _ = p.names.push_to(input, import.class_package, mut out)
+    out.push_byte('.')
+    let _ = p.names.push_to(input, import.class_name, mut out)
+    drop_none_prefix(mut out, from)
+}
+
+/// Removes the `/None.` or `None.` that an unset package leaves, once.
+priv fn drop_none_prefix(mut out: std.bytes.Bytes, from: u64) {
+    let path = out.view_range(from, out.len())
+    let drop: u64 = if std.bytes.starts_with(path, b"/None.") { 6 } else if std.bytes.starts_with(path, b"None.") { 5 } else { 0 }
+    if drop == 0 { return }
+    let keep = path.len - drop
+    out.copy_within(from, from + drop, keep)
+    out.truncate(from + keep)
+}
+
+/// Whether a reference is the plain name `None`. A numbered one never is.
+pub fn Names.is_none(n: Names, input: [u8], name: NameRef) -> bool {
+    if name.number != 0 { return false }
+    let .Some(base) = n.base(input, name) else { return false }
+    std.bytes.eq(base, b"None")
+}
+
+/// One entry of the summary's soft object path table, which saved values refer to by index.
+@derive(Copy)
+pub struct SoftPath { pub package: NameRef, pub asset: NameRef, pub sub_path: Text }
+
+/// Reads and checks the table. Without `keep` nothing is stored.
+pub fn read_soft_paths(mut out: Vec<SoftPath>, mut pool: Pool, mut c: cursor.Cur, s: Summary, keep: bool) fails { Failure } {
+    out.clear()
+    let .Some(table) = s.soft_object_paths else { return }
+    if table.count == 0 { return }
+    c.set_table(.SoftObjectPaths)
+    c.seek(table.offset.to_u64(), .Whole)?
+    charge.room(c, table.count, 20, .Count)?
+    if keep { out.reserve(table.count.to_u64()) }
+    for i in 0..table.count {
+        c.set_row(i)
+        let package = c.name(.PackageName)?
+        let asset = c.name(.AssetName)?
+        let mark = pool.len()
+        let sub_path = pool.read_unterminated(mut c, .SubPath)?
+        if keep { out.push(SoftPath { package, asset, sub_path }) } else { pool.rewind(mark) }
+    }
+}
+
+/// Appends `Package.Asset:SubPath`. An entry without a package, or one that could not be a path
+/// because it overlaps another section, appends nothing.
+pub fn Package.push_soft_path(p: Package, input: [u8], path: SoftPath, mut out: std.bytes.Bytes) {
+    let from = out.len()
+    p.push_known(input, path.package, mut out)
+    if out.len() == from { return }
+    out.push_byte('.')
+    let dot = out.len()
+    p.push_known(input, path.asset, mut out)
+    if out.len() == dot { out.truncate(dot - 1) }
+    if path.sub_path.len > 0 {
+        out.push_byte(':')
+        out.push_bytes(path.sub_path.bytes(input, p.names.pool))
+    }
+    if !is_plausible_path(out.view_range(from, out.len())) { out.truncate(from) }
+}
+
+/// Appends a name that is in the table and is not `None`.
+priv fn Package.push_known(p: Package, input: [u8], name: NameRef, mut out: std.bytes.Bytes) {
+    if !p.names.is_none(input, name) { let _ = p.names.push_to(input, name, mut out) }
+}
+
+priv fn is_plausible_path(path: [u8]) -> bool {
+    if path[0] != '/' { return false }
+    for b in path {
+        let letter = b | 0x20
+        // `-./` and the digits and colon are two runs of ASCII.
+        let ok = (letter >= 'a' && letter <= 'z') || (b >= '-' && b <= ':') || b == '_'
+        if !ok { return false }
+    }
+    true
+}

@@ -1,0 +1,432 @@
+/// The package summary: what a file was saved with, and where its tables are.
+namespace uasset
+
+pub const PACKAGE_TAG: u32 = 0x9E2A_83C1
+pub const SWAPPED_PACKAGE_TAG: u32 = 0xC183_2A9E
+
+/// Where a table starts and how many rows it has. An empty table may point anywhere.
+@derive(Copy, Eq, Show)
+pub struct TableAt { pub count: u32 = 0, pub offset: u32 = 0 }
+
+@derive(Copy, Eq, Show)
+pub struct Generation { pub exports: u32, pub names: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct EngineVersion {
+    pub major: u16 = 4
+    pub minor: u16 = 0
+    pub patch: u16 = 0
+    pub changelist: u32 = 0
+    pub branch: Text = Text.empty()
+}
+
+/// Every field in saved order. A field that is absent from the file's version is `.None`, or has
+/// the default noted beside it. Texts resolve against the input and the pool they were read into.
+pub struct Summary {
+    /// The summary's own size. It always starts at byte 0.
+    pub len: u32 = 0
+    pub versions: Versions = Versions {}
+    pub custom_versions: CustomVersions = CustomVersions {}
+    /// Before `PACKAGE_SAVED_HASH`, the package GUID followed by four zeros.
+    pub saved_hash: [u8; 20] = [0; 20]
+    pub header_size: u32 = 0
+    pub package_name: Text = Text.empty()
+    pub names: TableAt = TableAt {}
+    pub soft_object_paths: Option<TableAt> = .None
+    pub localization_id: Option<Text> = .None
+    pub gatherable_text: Option<TableAt> = .None
+    pub exports: TableAt = TableAt {}
+    pub imports: TableAt = TableAt {}
+    pub cell_exports: Option<TableAt> = .None
+    pub cell_imports: Option<TableAt> = .None
+    pub metadata_offset: Option<u32> = .None
+    pub depends_offset: u32 = 0
+    pub soft_package_references: Option<TableAt> = .None
+    pub searchable_names_offset: Option<u32> = .None
+    pub thumbnail_table_offset: u32 = 0
+    pub import_type_hierarchies: Option<TableAt> = .None
+    pub persistent_guid: Option<Guid> = .None
+    pub generations: Vec<Generation> = []
+    pub saved_by: EngineVersion = EngineVersion {}
+    /// The same as `saved_by` before `COMPATIBLE_ENGINE_VERSION`.
+    pub compatible_with: EngineVersion = EngineVersion {}
+    pub compression_flags: u32 = 0
+    pub package_source: u32 = 0
+    pub asset_registry_offset: u32 = 0
+    pub bulk_data_start: u64 = 0
+    pub world_tile_info_offset: Option<u32> = .None
+    pub chunk_ids: Vec<i32> = []
+    pub preload_dependencies: Option<TableAt> = .None
+    /// The name count before `NAMES_FROM_EXPORT_DATA`.
+    pub names_from_export_data: u32 = 0
+    pub payload_toc_offset: Option<u64> = .None
+    pub data_resource_offset: Option<u32> = .None
+    /// Scratch for finding duplicates among very many custom versions.
+    priv keys: Vec<Guid> = []
+}
+
+/// Reads the summary at the start of `input`, which may be a prefix of a file of `file_len` bytes.
+/// The old lists' storage is reused; texts go to `pool`.
+pub fn Summary.read(mut s: Summary, mut pool: Pool, input: [u8], file_len: u64) fails { Failure } {
+    let c = cursor.Cur.over(input)?
+    c.set_table(.Summary)
+    s.read_versions(mut c)?
+    let v = s.versions
+    let hashed = v.is_ue5(ue5.PACKAGE_SAVED_HASH)
+    if hashed {
+        let at = c.run(20, .SavedHash)?
+        s.keep_hash(input[at.to_u64()..at.to_u64() + 20])
+        s.header_size = natural(mut c, .TotalHeaderSize)?
+    }
+    s.read_custom_versions(mut pool, mut c)?
+    if !hashed { s.header_size = natural(mut c, .TotalHeaderSize)? }
+    s.package_name = pool.read(mut c, .PackageName)?
+    s.versions.flags = c.u32(.PackageFlags)?
+    v = s.versions
+    let flags_at = c.at().to_u64() - 4
+    if v.has_flag(package_flag.COOKED) { fail c.fault_at(flags_at, .CookedPackage, .PackageFlags) }
+    if v.has_flag(package_flag.UNVERSIONED_PROPERTIES) { fail c.fault_at(flags_at, .UnversionedProperties, .PackageFlags) }
+    s.read_tables(mut pool, mut c)?
+    s.read_identity(mut pool, mut c, hashed)?
+    s.read_trailer(mut c)?
+    s.len = c.at()
+    s.validate(c, file_len)?
+}
+
+priv fn Summary.keep_hash(mut s: Summary, bytes: [u8]) {
+    s.saved_hash = [0; 20]
+    for i in 0..bytes.len { s.saved_hash[i] = bytes[i] }
+}
+
+priv fn Summary.read_versions(mut s: Summary, mut c: cursor.Cur) fails { Failure } {
+    let tag = c.u32(.Tag)?
+    if tag == SWAPPED_PACKAGE_TAG { fail c.fault_at(0, .SwappedTag, .Tag) }
+    if tag != PACKAGE_TAG { fail c.fault_at(0, .BadTag(tag), .Tag) }
+    let legacy = c.i32(.LegacyFileVersion)?
+    if legacy >= 0 { fail c.fault_at(4, .OldPackageFormat, .LegacyFileVersion) }
+    if legacy < CURRENT_LEGACY_FILE { fail c.fault_at(4, .FutureLegacyVersion(legacy), .LegacyFileVersion) }
+    if legacy > OLDEST_LEGACY_FILE { fail c.fault_at(4, .AncientLegacyVersion(legacy), .LegacyFileVersion) }
+    let ue3: Option<i32> = .None
+    if legacy != -4 { ue3 = .Some(c.i32(.LegacyUe3Version)?) }
+    let ue4 = c.i32(.FileVersionUe4)?
+    let ue5: i32 = 0
+    if legacy <= -8 { ue5 = c.i32(.FileVersionUe5)? }
+    let licensee = c.i32(.FileVersionLicensee)?
+    s.versions = Versions { legacy_file: legacy, legacy_ue3: ue3, ue4, ue5, licensee, flags: 0 }
+    if s.versions.is_unversioned() { fail c.fault(.UnversionedPackage, .Version) }
+    if ue4 < OLDEST_UE4 { fail c.fault(.AncientUe4Version(ue4), .FileVersionUe4) }
+    if ue4 > LATEST_UE4 || ue5 > LATEST_UE5 || (ue5 != 0 && ue5 < 1000) {
+        fail c.fault(.VersionOutOfRange { ue4, ue5 }, .Version)
+    }
+}
+
+priv fn Summary.read_custom_versions(mut s: Summary, mut pool: Pool, mut c: cursor.Cur) fails { Failure } {
+    c.set_table(.CustomVersions)
+    s.custom_versions.clear()
+    let count = c.count(.Count)?
+    charge.room(c, count, 8, .Count)?
+    s.custom_versions.reserve(count.to_u64())
+    let legacy = s.versions.legacy_file
+    for i in 0..count {
+        c.set_row(i)
+        // The oldest layout numbers its versions; the tag takes the GUID's last word.
+        let key = if legacy == -2 { Guid { a: 0, b: 0, c: 0, d: c.u32(.Tag)? } } else { c.guid(.Key)? }
+        let version = c.i32(.Version)?
+        let friendly_name: Option<Text> = .None
+        if legacy >= -5 && legacy <= -3 { friendly_name = .Some(pool.read(mut c, .FriendlyName)?) }
+        s.custom_versions.add(CustomVersion { key, version, friendly_name })
+    }
+    c.set_table(.CustomVersions)
+    if has_duplicate_key(s.custom_versions.all(), mut s.keys) { fail c.fault(.DuplicateCustomVersion, .Whole) }
+    c.set_table(.Summary)
+}
+
+/// A one-kilobit filter settles nearly every key, so a normal table costs one pass. A table too
+/// large for it is sorted.
+priv fn has_duplicate_key(versions: [CustomVersion], mut keys: Vec<Guid>) -> bool {
+    if versions.len > 1024 {
+        keys.clear()
+        keys.reserve(versions.len)
+        for v in versions { keys.push(v.key) }
+        keys.sort_unstable_by { a, b => a.order(b) }
+        for i in 1..keys.len() { if keys[i] == keys[i - 1] { return true } }
+        return false
+    }
+    let seen: [u64; 16] = [0; 16]
+    for i in 0..versions.len {
+        let key = versions[i].key
+        let hash = (key.a ^ key.b.rotate_left(8) ^ key.c.rotate_left(16) ^ key.d.rotate_left(24)).wrapping_mul(0x9E37_79B1) >> 22
+        let word = (hash >> 6).to_u64()
+        let bit = 1u64 << (hash & 63)
+        if (seen[word] & bit) != 0 {
+            for j in 0..i { if versions[j].key == key { return true } }
+        }
+        seen[word] |= bit
+    }
+    false
+}
+
+priv fn Guid.order(a: Guid, b: Guid) -> Ordering {
+    if a.a != b.a { return a.a.cmp(b.a) }
+    if a.b != b.b { return a.b.cmp(b.b) }
+    if a.c != b.c { return a.c.cmp(b.c) }
+    a.d.cmp(b.d)
+}
+
+/// From the name table to the import type hierarchies.
+priv fn Summary.read_tables(mut s: Summary, mut pool: Pool, mut c: cursor.Cur) fails { Failure } {
+    let v = s.versions
+    s.names = read_table(mut c, .NameTable)?
+    s.soft_object_paths = table_if(mut c, v.is_ue5(ue5.SOFT_OBJECT_PATH_LIST), .SoftObjectPaths)?
+    s.localization_id = .None
+    if s.has_editor_data() && v.is_ue4(ue4.LOCALIZATION_ID) {
+        s.localization_id = .Some(pool.read(mut c, .LocalizationId)?)
+    }
+    s.gatherable_text = table_if(mut c, v.is_ue4(ue4.TEXT_IN_PACKAGES), .GatherableTextTable)?
+    s.exports = read_table(mut c, .ExportTable)?
+    s.imports = read_table(mut c, .ImportTable)?
+    s.cell_exports = table_if(mut c, v.is_ue5(ue5.VERSE_CELLS), .CellExportTable)?
+    s.cell_imports = table_if(mut c, v.is_ue5(ue5.VERSE_CELLS), .CellImportTable)?
+    s.metadata_offset = offset_if(mut c, v.is_ue5(ue5.METADATA_OFFSET), .MetadataOffset)?
+    s.depends_offset = read_offset(mut c, .DependsOffset)?
+    s.soft_package_references = table_if(mut c, v.is_ue4(ue4.STRING_ASSET_REFERENCES_MAP), .SoftPackageReferenceTable)?
+    s.searchable_names_offset = offset_if(mut c, v.is_ue4(ue4.SEARCHABLE_NAMES), .SearchableNamesOffset)?
+    s.thumbnail_table_offset = read_offset(mut c, .ThumbnailTableOffset)?
+    s.import_type_hierarchies = table_if(mut c, v.is_ue5(ue5.IMPORT_TYPE_HIERARCHIES), .ImportTypeHierarchyTable)?
+}
+
+/// GUIDs, generations and engine versions.
+priv fn Summary.read_identity(mut s: Summary, mut pool: Pool, mut c: cursor.Cur, hashed: bool) fails { Failure } {
+    let v = s.versions
+    if !hashed {
+        let _ = c.guid(.LegacyGuid)?
+        let end = c.at().to_u64()
+        s.keep_hash(c.input()[end - 16..end])
+    }
+    s.persistent_guid = .None
+    if s.has_editor_data() && v.is_ue4(ue4.PACKAGE_OWNER) {
+        s.persistent_guid = .Some(c.guid(.PersistentGuid)?)
+        if !v.is_ue4(ue4.NON_OUTER_PACKAGE_IMPORT) { let _ = c.guid(.OwnerPersistentGuid)? }
+    }
+    s.read_generations(mut c)?
+    if v.is_ue4(ue4.ENGINE_VERSION_OBJECT) {
+        s.saved_by = read_engine_version(mut pool, mut c, .SavedByEngineVersion)?
+    } else {
+        s.saved_by = EngineVersion { changelist: c.u32(.EngineChangelist)? }
+    }
+    s.compatible_with = s.saved_by
+    if v.is_ue4(ue4.COMPATIBLE_ENGINE_VERSION) {
+        s.compatible_with = read_engine_version(mut pool, mut c, .CompatibleWithEngineVersion)?
+    }
+}
+
+priv fn Summary.read_generations(mut s: Summary, mut c: cursor.Cur) fails { Failure } {
+    c.set_table(.Generations)
+    s.generations.clear()
+    let count = charge.array(mut c, 8, .Count)?
+    s.generations.reserve(count.to_u64())
+    let bad: Option<Failure> = .None
+    for i in 0..count {
+        let exports = c.i32(.ExportCount)?
+        let names = c.i32(.NameCount)?
+        // Every row is read before any is checked.
+        if (exports | names) < 0 && bad is .None {
+            c.set_row(i)
+            let (value, field): (i32, Field) = if exports < 0 { (exports, .ExportCount) } else { (names, .NameCount) }
+            bad = .Some(c.fault_unplaced(.NegativeValue(value.to_i64()), field))
+        }
+        s.generations.push(Generation { exports: exports.to_u32(), names: names.to_u32() })
+    }
+    if bad is .Some(failure) { fail failure }
+    c.set_table(.Summary)
+}
+
+/// From the compression flags to the end.
+priv fn Summary.read_trailer(mut s: Summary, mut c: cursor.Cur) fails { Failure } {
+    let v = s.versions
+    s.compression_flags = c.u32(.CompressionFlags)?
+    c.set_table(.CompressedChunks)
+    let chunks = charge.array(mut c, 16, .Count)?
+    c.skip(chunks.to_u64() * 16, .Whole)?
+    if chunks != 0 { fail c.fault(.CompressedPackage, .Whole) }
+    c.set_table(.Summary)
+    s.package_source = c.u32(.PackageSource)?
+    c.set_table(.AdditionalPackagesToCook)
+    let cooked = charge.array(mut c, 4, .Count)?
+    for i in 0..cooked {
+        c.set_row(i)
+        skip_text(mut c, .Whole)?
+    }
+    c.set_table(.Summary)
+    if v.legacy_file > -7 {
+        if natural(mut c, .NumTextureAllocations)? != 0 {
+            fail c.fault_at(c.at().to_u64() - 4, .TextureAllocations, .NumTextureAllocations)
+        }
+    }
+    s.asset_registry_offset = read_offset(mut c, .AssetRegistryDataOffset)?
+    s.bulk_data_start = natural64(mut c, .BulkDataStartOffset)?
+    s.world_tile_info_offset = offset_if(mut c, v.is_ue4(ue4.WORLD_LEVEL_INFO), .WorldTileInfoDataOffset)?
+    s.chunk_ids.clear()
+    if v.is_ue4(ue4.CHUNK_ID_ARRAY) {
+        c.set_table(.ChunkIds)
+        let ids = charge.array(mut c, 4, .Count)?
+        s.chunk_ids.reserve(ids.to_u64())
+        for _ in 0..ids { s.chunk_ids.push(c.i32(.Whole)?) }
+        c.set_table(.Summary)
+    }
+    s.preload_dependencies = .None
+    if v.is_ue4(ue4.PRELOAD_DEPENDENCIES) { s.preload_dependencies = read_optional_table(mut c, .PreloadDependencyTable)? }
+    s.names_from_export_data = s.names.count
+    if v.is_ue5(ue5.NAMES_FROM_EXPORT_DATA) { s.names_from_export_data = natural(mut c, .NamesFromExportDataCount)? }
+    s.payload_toc_offset = .None
+    if v.is_ue5(ue5.PAYLOAD_TOC) {
+        let at = c.at()
+        let toc = c.i64(.PayloadTocOffset)?
+        if toc < -1 { fail c.fault_at(at.to_u64(), .NegativeOptionalOffset(toc), .PayloadTocOffset) }
+        if toc >= 0 { s.payload_toc_offset = .Some(toc.to_u64()) }
+    }
+    s.data_resource_offset = .None
+    if v.is_ue5(ue5.DATA_RESOURCES) {
+        let at = c.at()
+        let resource = c.i32(.DataResourceOffset)?
+        if resource < -1 { fail c.fault_at(at.to_u64(), .NegativeOptionalOffset(resource.to_i64()), .DataResourceOffset) }
+        if resource >= 0 { s.data_resource_offset = .Some(resource.to_u32()) }
+    }
+}
+
+priv fn Summary.validate(s: Summary, c: cursor.Cur, file_len: u64) fails { Failure } {
+    if s.header_size == 0 || s.header_size > file_len {
+        fail c.fault_at(0, .HeaderSize { size: s.header_size, file: file_len }, .TotalHeaderSize)
+    }
+    let tables: [(Table, Option<TableAt>); 10] = [
+        (.NameTable, .Some(s.names)), (.ExportTable, .Some(s.exports)), (.ImportTable, .Some(s.imports)),
+        (.SoftObjectPaths, s.soft_object_paths), (.GatherableTextTable, s.gatherable_text),
+        (.CellExportTable, s.cell_exports), (.CellImportTable, s.cell_imports),
+        (.SoftPackageReferenceTable, s.soft_package_references),
+        (.ImportTypeHierarchyTable, s.import_type_hierarchies),
+        (.PreloadDependencyTable, s.preload_dependencies),
+    ]
+    for (table, place) in tables {
+        if place is .Some(at) && at.count > 0 && at.offset >= file_len {
+            let named = c
+            named.set_table(table)
+            fail named.fault_at(at.offset.to_u64(), .TableStart { start: at.offset, file: file_len }, .Whole)
+        }
+    }
+}
+
+/// Whether the package kept its editor-only data, which several fields and formats depend on.
+@inline
+pub fn Summary.has_editor_data(s: Summary) -> bool { !s.versions.has_flag(package_flag.FILTER_EDITOR_ONLY) }
+
+/// The version saved for `c`.
+@inline
+pub fn Summary.custom_version(s: Summary, c: Custom) -> Option<i32> { s.custom_versions.of(c) }
+
+/// Whether `c` was saved at `version` or later.
+@inline
+pub fn Summary.has_custom(s: Summary, c: Custom, version: i32) -> bool {
+    if s.custom_version(c) is .Some(saved) { return saved >= version }
+    false
+}
+
+/// `CultureInvariantTextSerializationKeyStability`.
+pub fn Summary.has_culture_invariant_text(s: Summary) -> bool { s.has_custom(.Editor, 32) }
+
+/// `AddDevNotesToFText`. Translator notes are editor-only.
+pub fn Summary.has_text_dev_notes(s: Summary) -> bool { s.has_editor_data() && s.has_custom(.FortniteMain, 260) }
+
+/// `EnumUnderlyingType`.
+pub fn Summary.has_enum_underlying_type(s: Summary) -> bool { s.has_custom(.FortniteMain, 255) }
+
+/// The header bytes `Index.read_around` leaves unread: from the first section after the tables an
+/// index reads up to the asset registry data. Thumbnails lie there, often most of the header.
+/// `.None` when nothing does. A header saved in another order gives a span that reading refuses.
+pub fn Summary.unindexed_span(s: Summary) -> Option<(u32, u32)> {
+    let last: Option<u32> = .None
+    let tables: [Option<TableAt>; 5] = [
+        .Some(s.names), .Some(s.imports), .Some(s.exports), s.soft_object_paths, s.soft_package_references,
+    ]
+    for place in tables {
+        if place is .Some(at) && at.count > 0 && at.offset >= (last ?? 0) { last = .Some(at.offset) }
+    }
+    let .Some(last_table) = last else { return .None }
+    let start = std.u32.MAX
+    let gather: Option<u32> = .None
+    if s.gatherable_text is .Some(at) { gather = .Some(at.offset) }
+    let sections: [Option<u32>; 5] = [
+        .Some(s.depends_offset), .Some(s.thumbnail_table_offset), s.searchable_names_offset,
+        s.metadata_offset, gather,
+    ]
+    for place in sections {
+        if place is .Some(at) && at > last_table && at < start { start = at }
+    }
+    let end = s.asset_registry_offset
+    // An absent start stays past every offset, which are 31-bit.
+    if start >= end || end >= s.header_size { return .None }
+    .Some((start, end))
+}
+
+/// A signed 32-bit value that must not be negative.
+priv fn natural(mut c: cursor.Cur, field: Field) -> u32 fails { Failure } {
+    let at = c.at()
+    let v = c.i32(field)?
+    if v < 0 { fail c.fault_at(at.to_u64(), .NegativeValue(v.to_i64()), field) }
+    v.to_u32()
+}
+
+/// A signed 64-bit value that must not be negative.
+priv fn natural64(mut c: cursor.Cur, field: Field) -> u64 fails { Failure } {
+    let at = c.at()
+    let v = c.i64(field)?
+    if v < 0 { fail c.fault_at(at.to_u64(), .NegativeValue(v), field) }
+    v.to_u64()
+}
+
+priv fn read_offset(mut c: cursor.Cur, field: Field) -> u32 fails { Failure } {
+    let at = c.at()
+    let v = c.i32(field)?
+    if v < 0 { fail c.fault_at(at.to_u64(), .NegativeOffset(v), field) }
+    v.to_u32()
+}
+
+priv fn offset_if(mut c: cursor.Cur, present: bool, field: Field) -> Option<u32> fails { Failure } {
+    if !present { return .None }
+    .Some(read_offset(mut c, field)?)
+}
+
+priv fn read_table(mut c: cursor.Cur, table: Table) -> TableAt fails { Failure } {
+    c.set_table(table)
+    let count = natural(mut c, .Count)?
+    let offset = read_offset(mut c, .Offset)?
+    c.set_table(.Summary)
+    TableAt { count, offset }
+}
+
+priv fn table_if(mut c: cursor.Cur, present: bool, table: Table) -> Option<TableAt> fails { Failure } {
+    if !present { return .None }
+    .Some(read_table(mut c, table)?)
+}
+
+/// A table whose count is -1 when there is none.
+priv fn read_optional_table(mut c: cursor.Cur, table: Table) -> Option<TableAt> fails { Failure } {
+    c.set_table(table)
+    let at = c.at()
+    let count = c.i32(.Count)?
+    let offset = read_offset(mut c, .Offset)?
+    if count < -1 { fail c.fault_at(at.to_u64(), .NegativeOptionalCount(count), .Count) }
+    c.set_table(.Summary)
+    if count < 0 { return .None }
+    .Some(TableAt { count: count.to_u32(), offset })
+}
+
+priv fn read_engine_version(mut pool: Pool, mut c: cursor.Cur, table: Table) -> EngineVersion fails { Failure } {
+    c.set_table(table)
+    let major = c.u16(.Major)?
+    let minor = c.u16(.Minor)?
+    let patch = c.u16(.Patch)?
+    let changelist = c.u32(.Changelist)?
+    let branch = pool.read(mut c, .Branch)?
+    c.set_table(.Summary)
+    EngineVersion { major, minor, patch, changelist, branch }
+}

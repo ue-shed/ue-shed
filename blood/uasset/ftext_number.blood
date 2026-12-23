@@ -1,0 +1,107 @@
+/// Numbers in rendered texts: the fewest digits that read back as the same value, never an exponent,
+/// and nothing after the point of a whole number. Of two equally near choices it is the larger one,
+/// where the standard library takes the even one.
+namespace uasset
+
+fn push_f32_plain(mut out: std.bytes.Bytes, v: f32) {
+    let shortest: str = ""
+    shortest.push_f32_shortest(v)
+    let bits = v.to_bits()
+    let power = ((bits >> 23) & 0xFF).to_i64()
+    let whole = (bits & 0x7F_FFFF).to_u64()
+    push_plain(mut out, shortest, if power == 0 { Binary { whole, power: -149 } } else { Binary { whole: whole | 0x80_0000, power: power - 150 } })
+}
+
+fn push_f64_plain(mut out: std.bytes.Bytes, v: f64) {
+    let shortest: str = ""
+    shortest.push_f64_shortest(v)
+    let bits = v.to_bits()
+    let power = ((bits >> 52) & 0x7FF).to_i64()
+    let whole = bits & 0xF_FFFF_FFFF_FFFF
+    push_plain(mut out, shortest, if power == 0 { Binary { whole, power: -1074 } } else { Binary { whole: whole | 0x10_0000_0000_0000, power: power - 1075 } })
+}
+
+/// The number `whole * 2^power`, whose sign does not matter here.
+@derive(Copy)
+priv struct Binary { whole: u64, power: i64 }
+
+/// Whether the number is exactly `digits` and a half, in units of `10^scale`.
+priv fn Binary.is_half_past(v: Binary, digits: [u8], scale: i64) -> bool {
+    if v.whole == 0 { return false }
+    let decimal: u64 = 0
+    for digit in digits { decimal = decimal * 10 + (digit - '0').to_u64() }
+    // Compare `decimal * 10^power` with the number: first the factors of two, then the rest.
+    decimal = decimal * 10 + 5
+    let power = scale - 1
+    let twos = v.whole.trailing_zeros().to_i64()
+    if power != twos + v.power { return false }
+    let rest = v.whole >> twos.to_u32()
+    let small = if power < 0 { rest } else { decimal }
+    let large = if power < 0 { decimal } else { rest }
+    for _ in 0..(if power < 0 { -power } else { power }) {
+        if small > large / 5 { return false }
+        small *= 5
+    }
+    small == large
+}
+
+/// Lays out `text`, which is `NaN`, an infinity or digits with a point or an exponent or both. They are
+/// the fewest digits of `v`.
+priv fn push_plain(mut out: std.bytes.Bytes, text: [u8], v: Binary) {
+    let last = text[text.len - 1]
+    if last == 'N' || last == 'f' {
+        out.push_bytes(text)
+        return
+    }
+    let digits: [u8; 32] = [0; 32]
+    let n: u64 = 0
+    // How many digits stand before the point; negative for zeros after it.
+    let point: i64 = 0
+    let fraction = false
+    let at: u64 = 0
+    if text[0] == '-' {
+        out.push_byte('-')
+        at = 1
+    }
+    while at < text.len && text[at] != 'e' {
+        if text[at] == '.' {
+            fraction = true
+        } else if n == 0 && text[at] == '0' {
+            if fraction { point -= 1 }
+        } else {
+            digits[n] = text[at]
+            n += 1
+            if !fraction { point += 1 }
+        }
+        at += 1
+    }
+    if at < text.len { point += exponent(text[at + 1..]) }
+    while n > 0 && digits[n - 1] == '0' { n -= 1 }
+    if n == 0 {
+        out.push_byte('0')
+        return
+    }
+    // An even digit, so this never carries.
+    if v.is_half_past(digits[..n], point - n.to_i64()) { digits[n - 1] += 1 }
+    if point <= 0 {
+        out.push_str("0.")
+        for _ in point..0 { out.push_byte('0') }
+        out.push_bytes(digits[..n])
+        return
+    }
+    let whole = point.to_u64()
+    if whole >= n {
+        out.push_bytes(digits[..n])
+        for _ in n..whole { out.push_byte('0') }
+        return
+    }
+    out.push_bytes(digits[..whole])
+    out.push_byte('.')
+    out.push_bytes(digits[whole..n])
+}
+
+priv fn exponent(text: [u8]) -> i64 {
+    let v: i64 = 0
+    for b in text { if b >= '0' && b <= '9' { v = v * 10 + (b - '0').to_i64() } }
+    if text[0] == '-' { -v } else { v }
+}

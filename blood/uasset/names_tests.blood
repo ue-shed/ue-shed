@@ -1,0 +1,88 @@
+namespace uasset
+
+/// The 17 strings of [[TEST_NAMES]] as a file stores them. The last one is UTF-16.
+const NAME_TABLE: str = "050000004e6f6e65000c000000496e7450726f7065727479000e000000417272617950726f7065727479000f00000053747275637450726f7065727479000c0000004d617050726f7065727479000d000000426f6f6c50726f7065727479000d0000004279746550726f7065727479000d000000456e756d50726f7065727479000c00000053747250726f70657274790006000000416c706861000500000042657461000600000047616d6d6100050000004974656d00100000002f5363726970742f4578616d706c6500050000004d6f6465000f0000004f626a65637450726f706572747900fcffffff42006c00e5000000"
+
+const TEST_NAMES: [str; 17] = [
+    "None", "IntProperty", "ArrayProperty", "StructProperty", "MapProperty", "BoolProperty",
+    "ByteProperty", "EnumProperty", "StrProperty", "Alpha", "Beta", "Gamma", "Item",
+    "/Script/Example", "Mode", "ObjectProperty", "Bl\u{e5}",
+]
+
+/// Reads the table at the start of `input` and returns where it ends.
+fn read_test_names(input: [u8], mut names: Names) -> u32 fails { Failure } {
+    let c = cursor.Cur.over(input)?
+    names.clear()
+    for _ in TEST_NAMES { names.read(mut c, .Whole)? }
+    names.classify(input)
+    c.at()
+}
+
+fn test_name(index: u32, number: u32) -> NameRef { NameRef { index, number } }
+
+test "names resolve with and without a number" {
+    let input = unhex(NAME_TABLE)
+    let d = input.view_of()
+    let names = Names.new()
+    assert read_test_names(d, mut names)? == input.len()
+    for i in 0u32..17 {
+        assert names.is(d, test_name(i, 0), TEST_NAMES[i])
+        assert !names.is(d, test_name(i, 1), TEST_NAMES[i])
+    }
+    assert names.is(d, test_name(9, 1), "Alpha_0")
+    assert names.is(d, test_name(9, 43), "Alpha_42")
+    assert !names.is(d, test_name(9, 43), "Alpha_4")
+    assert !names.is(d, test_name(9, 43), "Alpha")
+    let out = std.bytes.Bytes.new()
+    assert names.push_to(d, test_name(16, 0x7FFF_FFFF), mut out)
+    assert std.text.from_utf8_lossy(out.view_of()) == "Bl\u{e5}_2147483646"
+}
+
+test "a missing name resolves to nothing" {
+    let input = unhex(NAME_TABLE)
+    let d = input.view_of()
+    let names = Names.new()
+    let _ = read_test_names(d, mut names)?
+    let gone = test_name(17, 0)
+    let out = std.bytes.Bytes.new()
+    assert !names.has(gone) && names.sym(gone) == .Other && names.base(d, gone) is .None
+    assert !names.push_to(d, gone, mut out) && out.len() == 0
+    let c = cursor.Cur.over(d)?
+    let checked = try names.check(gone, c, .TagName)
+    assert checked is .Err(_)
+    if checked is .Err(f) { assert f.fault == .UnknownName(17) && f.position() is .None }
+}
+
+test "symbols are only for unnumbered names" {
+    let input = unhex(NAME_TABLE)
+    let names = Names.new()
+    let _ = read_test_names(input.view_of(), mut names)?
+    assert names.sym(test_name(0, 0)) == .None_
+    assert names.sym(test_name(3, 0)) == .StructProperty
+    assert names.sym(test_name(3, 1)) == .Other
+    assert names.sym(test_name(9, 0)) == .Other
+}
+
+test "names compare as they are written" {
+    let input = std.bytes.Bytes.new()
+    let texts = ["", "X", "X_", "X_0", "X_1", "X_10", "X_1_0", "X_4294967294", "Xy", "0", "x"]
+    for text in texts { put_text(mut input, text) }
+    let d = input.view_of()
+    let names = Names.new()
+    let c = cursor.Cur.over(d)?
+    for _ in texts { names.read(mut c, .Whole)? }
+    let all: Vec<NameRef> = []
+    for index in 0u32..11 { for number in [0u32, 1, 2, 11, 12, 100, 0xFFFF_FFFF] { all.push(test_name(index, number)) } }
+    let equal: u32 = 0
+    for a in all {
+        for b in all {
+            let x = std.bytes.Bytes.new()
+            let y = std.bytes.Bytes.new()
+            assert names.push_to(d, a, mut x) && names.push_to(d, b, mut y)
+            let want = std.bytes.cmp(x.view_of(), y.view_of())
+            assert names.cmp(d, a, b) == want
+            if want == .Equal && a != b { equal += 1 }
+        }
+    }
+    assert equal != 0
+}

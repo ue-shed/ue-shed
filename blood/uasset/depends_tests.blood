@@ -1,0 +1,124 @@
+namespace uasset
+
+/// The dependencies as `target:properties`, or the error.
+fn dependency_outcome(d: Draft, own: view str) -> str {
+    let file = d.build()
+    let p = Package.new()
+    if package_outcome(mut p, file.view_of(), file.len()) != "ok" { return "the draft is broken" }
+    listed(p, file.view_of(), own)
+}
+
+fn listed(p: Package, input: [u8], own: view str) -> str {
+    let deps = Dependencies.new()
+    let failure: Option<Failure> = .None
+    deps.read(p, input, own) catch { f => failure = .Some(f) }
+    if failure is .Some(f) { return Scene { input, names: p.names, pool: deps.pool, object: "" }.error(f, []) }
+    let s = ""
+    for row in deps.rows { s.push("${row.package.to_str(input, deps.pool)}:${row.properties()} ") }
+    s
+}
+
+test "imports, soft references and game flags give dependencies" {
+    let d = Draft.new(522, 1018)
+    d.imports.push(DraftImport { name: THING, package: OTHER_PATH })
+    d.import_bits = 0b011
+    assert dependency_outcome(d, "/Game/Example") == "/Game/Other:1 /Game/Other:2 /Script/Example:3 "
+    d.soft_bits = 0
+    d.built = [OTHER_PATH]
+    assert dependency_outcome(d, "/Game/Example") == "/Game/Other:0 /Game/Other:1 /Game/Other:4 /Script/Example:3 "
+    // A package does not depend on itself, whatever the case of its name.
+    assert dependency_outcome(d, "/game/OTHER") == "/Script/Example:3 "
+}
+
+test "targets keep each property set once without regard to case" {
+    let d = Draft.new(522, 1018)
+    d.imports = [
+        DraftImport { name: LOWER_PATH }, DraftImport { name: OTHER_PATH }, DraftImport { name: ENGINE },
+        DraftImport { name: OTHER_PATH }, DraftImport { name: THING, number: 3 },
+    ]
+    d.exports[0].class = 0
+    d.exports[1].class = 0
+    d.refs = [ENGINE, ENGINE]
+    d.import_bits = 0b10111
+    d.soft_bits = 0b11
+    assert dependency_outcome(d, "/Game/Example") == "/Game/Other:1 /Game/Other:3 /Script/Engine:2 Thing_2:3 "
+}
+
+test "packages without dependency flags use everything in game" {
+    let d = Draft.new(520, 0)
+    d.import_bits = 0
+    d.soft_bits = 0
+    assert dependency_outcome(d, "/Game/Example") == "/Game/Other:2 /Script/Example:3 "
+    // Before soft object paths the references are text, of which the package counts.
+    d.v.ue4 = 513
+    assert dependency_outcome(d, "/Game/Example") == "/Game/Other:2 /Script/Example:3 "
+    d.v.ue4 = 383
+    assert dependency_outcome(d, "/Game/Example") == "/Script/Example:3 "
+    let filtered = Draft.new(522, 1018)
+    filtered.v.flags = package_flag.FILTER_EDITOR_ONLY
+    filtered.import_bits = 0
+    assert dependency_outcome(filtered, "/Game/Example") == "/Game/Other:2 /Script/Example:3 "
+}
+
+test "an external actor does not use its world in game" {
+    let d = Draft.new(522, 1018)
+    d.built = [OTHER_PATH]
+    assert dependency_outcome(d, "/Game/__ExternalActors__/Other/0/AB/XYZ") == "/Game/Other:0 /Script/Example:3 "
+    assert dependency_outcome(d, "/Game/__externalactors__/OTHER/0") == "/Game/Other:0 /Script/Example:3 "
+    assert dependency_outcome(d, "/Game/__ExternalActors__/Else/0") == "/Game/Other:2 /Game/Other:4 /Script/Example:3 "
+    assert dependency_outcome(d, "/Game/__ExternalActors__") == "/Game/Other:2 /Game/Other:4 /Script/Example:3 "
+}
+
+test "a world is what follows the mount point" {
+    for (target, below) in [
+        ("/Game/Maps/World", "/Maps/World"), ("/Classes_Game/Thing", "ses_Game/Thing"), ("/Game", ""),
+        ("Relative/Path", "elative/Path"), ("", ""), ("/", ""), ("/\u{e9}t\u{e9}/A", "/A"), ("//A", "/A"),
+    ] {
+        assert std.text.from_utf8_lossy(below_mount_point(target)) == below
+    }
+}
+
+test "registry data that disagrees with the header is refused" {
+    let d = Draft.new(522, 1018)
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let registry = p.summary.asset_registry_offset.to_u64()
+    let data = registry + 8
+    file.put_u32_le(data, 1)
+    assert listed(p, file.view_of(), "/Game/Example") == "MalformedData at byte $data while reading AssetRegistryDependencyData: dependency flags cover 1 imports and 1 soft references, the header has 2 and 1"
+    file.put_u32_le(data, 0xFFFF_FFFF)
+    assert listed(p, file.view_of(), "/Game/Example") == "MalformedData at byte $data while reading AssetRegistryDependencyData.ImportUsedInGame: count must be non-negative, got -1"
+    file.put_u64_le(registry, std.u64.MAX - 4)
+    assert listed(p, file.view_of(), "/Game/Example") == "MalformedData at byte $registry while reading AssetRegistryData.DependencyDataOffset: negative dependency data offset -5"
+    file.put_u64_le(registry, std.u64.MAX)
+    assert listed(p, file.view_of(), "/Game/Example") == "/Game/Other:2 /Script/Example:3 "
+}
+
+test "bit arrays are whole words, low bit first" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(33)
+    bytes.push_u32_le(0x8000_0001)
+    bytes.push_u32_le(1)
+    let c = cursor.Cur.over(bytes.view_of())?
+    let (count, at) = read_bits(mut c, .Whole)?
+    assert count == 33 && c.left() == 0
+    let set: u32 = 0
+    for i in 0..count { if is_bit_set(bytes.view_of(), .Some(at), i) { set += 1 } }
+    assert set == 3 && is_bit_set(bytes.view_of(), .Some(at), 31) && is_bit_set(bytes.view_of(), .Some(at), 32)
+    let short = cursor.Cur.over(bytes.view_of()[..11])?
+    let failed = try read_bits(mut short, .Whole)
+    assert failed is .Err(_)
+    if failed is .Err(f) { assert f.position() == .Some(8) && f.fault == .OutOfBounds { need: 4, left: 3 } }
+}
+
+test "a truncated registry never traps" {
+    let d = Draft.new(522, 1018)
+    d.built = [OTHER_PATH, ENGINE]
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    for n in p.summary.asset_registry_offset.to_u64()..file.len() - 64 {
+        assert listed(p, file.view_of()[..n], "/Game/Example").starts_with("MalformedData at byte ")
+    }
+}

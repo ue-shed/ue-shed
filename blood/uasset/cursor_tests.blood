@@ -1,0 +1,245 @@
+/// Cursor tests, and the helpers other tests use to compare with the Rust parser: hex input, every
+/// mutation of an input, and a running hash of what each one gave.
+namespace uasset
+
+priv fn digit(c: u8) -> u8 { if c >= 'a' { c - 87 } else { c - '0' } }
+
+fn unhex(text: view str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i + 1 < text.len {
+        out.push_byte(digit(text.byte(i)) * 16 + digit(text.byte(i + 1)))
+        i += 2
+    }
+    out
+}
+
+struct Digest { hash: u64, count: u32 }
+
+fn Digest.new() -> Digest { Digest { hash: 0xCBF2_9CE4_8422_2325, count: 0 } }
+
+/// FNV-1a over the line and a newline.
+@overflow(wrap)
+fn Digest.add(mut d: Digest, line: view str) {
+    let bytes: [u8] = line
+    for b in bytes { d.hash = (d.hash ^ b.to_u64()) * 0x100_0000_01B3 }
+    d.hash = (d.hash ^ 10) * 0x100_0000_01B3
+    d.count += 1
+}
+
+/// How many mutations [[mutant]] knows for an input whose first `from` bytes stay as they are.
+fn mutant_count(len: u64, from: u64) -> u64 { len - from + 1 + (len - from) * 4 }
+
+/// Mutation `i`: first every truncation, then four corruptions of every byte.
+fn mutant(input: [u8], from: u64, i: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let cuts = input.len - from + 1
+    if i < cuts {
+        out.push_bytes(input[..from + i])
+        return out
+    }
+    let at = from + (i - cuts) / 4
+    let old = input[at]
+    out.push_bytes(input[..at])
+    out.push_byte(match (i - cuts) % 4 { 0 => old ^ 1, 1 => old ^ 0x80, 2 => old ^ 0xFF, _ => 0 })
+    out.push_bytes(input[at + 1..])
+    out
+}
+
+priv const BUFFERS: [str; 2] = [
+    "000100000000000000090a0b0c0d0e0f101112131415",
+    "090500000001000000010203040506070809",
+]
+
+/// By buffer, then by the operation in `step`.
+priv const RUST_READS: [u64; 32] = [
+    0xCF0C2695E003C0F3, 0xC5CB8644AD218DCB, 0x1327D6DD84359607, 0xADE546C8C445785F,
+    0xDCAB3319F5CF6231, 0x47BA99E65E807B24, 0x86DD7172111FA8CC, 0x0CF3B42A212311B2,
+    0xBD899ED817E87044, 0x3D9501058BD0E0AF, 0x5DBC6727B8FCC87A, 0xF10FF1D447C7461C,
+    0xB1C80F4413269E5A, 0x90CCC48F37BBDF32, 0x32E2FCEC1BEFE22E, 0x32E2FCEC1BEFE22E,
+    0x756E0421E4FAAF32, 0x24906DB5D702E1A7, 0x7D2E24A9065826FB, 0xD992CD18B7862D58,
+    0xAF74720AB630CAC6, 0x531177F76EB7DF50, 0x878F685EA73FCE73, 0x05007EC948BC0265,
+    0xE90290BC74E1BD63, 0x54F3FD32D1130957, 0xC45A6580C1D2EB47, 0x3F2936EAF604CE88,
+    0xB91978B01003B905, 0x9BAB56D034B489F7, 0xF6480F9B2D4DA21F, 0xF6480F9B2D4DA21F,
+]
+
+priv fn hex_word(mut s: str, v: u32) {
+    for i in 0u32..8 {
+        let d = ((v >> (28 - i * 4)) & 15).to_u8()
+        s.push_byte(if d < 10 { d + '0' } else { d + 87 })
+    }
+}
+
+/// Does one thing with a cursor and says what came of it.
+priv fn step(mut c: cursor.Cur, op: u64) -> str fails { Failure } {
+    match op {
+        0 => "${c.u8(.Whole)?}",
+        1 => "${c.i16(.Whole)?}",
+        2 => "${c.i32(.Whole)?}",
+        3 => "${c.i64(.Whole)?}",
+        4 => if c.bool(.Whole)? { "1" } else { "0" },
+        5 => {
+            let g = c.guid(.Whole)?
+            let s = ""
+            hex_word(mut s, g.a)
+            s.push("-")
+            hex_word(mut s, g.b)
+            s.push("-")
+            hex_word(mut s, g.c)
+            s.push("-")
+            hex_word(mut s, g.d)
+            s
+        }
+        6 => {
+            let n = c.name(.Whole)?
+            "${n.index}.${n.number}"
+        }
+        7 => "${charge.array(mut c, 3, .Count)?}",
+        8 => {
+            let v = c.u32(.Whole)?
+            c.seek((v % 24).to_u64(), .Whole)?
+            ""
+        }
+        9 => {
+            let v = c.u32(.Whole)?
+            c.skip((v % 24).to_u64(), .Whole)?
+            ""
+        }
+        10 => {
+            let v = c.u64(.Whole)?
+            c.skip(v, .Whole)?
+            ""
+        }
+        11 => {
+            let v = c.u64(.Whole)?
+            let _ = c.run(v, .Whole)?
+            "$v"
+        }
+        12 => {
+            let v = c.u64(.Whole)?
+            "${c.child(9, v, .Whole)?.left()}"
+        }
+        13 => {
+            let v = c.u32(.Whole)?
+            "${c.child((v % 24).to_u64(), 4, .Whole)?.at()}"
+        }
+        14 => {
+            let v = c.u32(.Whole)?
+            charge.room_for(c, v, 1, charge.GRAPH_PIN, .Whole)?
+            "$v"
+        }
+        _ => {
+            let v = c.u32(.Whole)?
+            charge.room(c, v, 1, .Whole)?
+            "$v"
+        }
+    }
+}
+
+fn cursor_outcome(input: [u8], op: u64) -> str fails { Failure } {
+    let c = cursor.Cur.over(input)?.child(1, input.len - 1, .Whole)?
+    c.set_table(.Names)
+    let got = try step(mut c, op)
+    match got {
+        .Ok(text) => "ok ${c.at()} $text",
+        .Err(f) => {
+            let names = Names.new()
+            let pool = Pool.new()
+            let scene = Scene { input, names, pool, object: "" }
+            if scene.source(f, []) is .Some(text) { return "$text @${c.at()}" }
+            "no archive error"
+        }
+    }
+}
+
+test "every read fails and succeeds as in Rust, on damaged input too" {
+    for b in 0u64..2 {
+        let input = unhex(BUFFERS[b])
+        for op in 0u64..16 {
+            let d = Digest.new()
+            for i in 0..mutant_count(input.len(), 1) {
+                let m = mutant(input.view_of(), 1, i)
+                d.add(cursor_outcome(m.view_of(), op)?)
+            }
+            assert d.hash == RUST_READS[b * 16 + op]
+        }
+    }
+}
+
+test "a cursor is a small value and a failure rides in a result" {
+    assert std.mem.size_of<cursor.Cur>() == 40
+    assert std.mem.size_of<Failure>() == 40
+    assert std.mem.size_of<Fault>() == 24
+}
+
+test "a copy looks ahead and is committed by assignment" {
+    let input: [u8; 8] = [1, 0, 0, 0, 2, 0, 0, 0]
+    let c = cursor.Cur.over(input)?
+    let ahead = c
+    assert ahead.u32(.Whole)? == 1
+    assert c.at() == 0
+    c = ahead
+    assert c.u32(.Whole)? == 2 && c.left() == 0
+    assert (try c.u8(.Whole)) is .Err(_)
+    assert c.at() == 8
+}
+
+test "a taken child is bounded and its parent moves on" {
+    let input: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    let c = cursor.Cur.over(input)?
+    c.skip(1, .Whole)?
+    let part = c.take(2, .Whole)?
+    assert part.at() == 1 && part.end() == 3 && part.rest().len == 2
+    assert part.u8(.Whole)? == 2 && part.u8(.Whole)? == 3
+    assert (try part.u8(.Whole)) is .Err(_)
+    assert (try part.seek(0, .Whole)) is .Err(_)
+    assert c.at() == 3
+    assert (try c.take(4, .Whole)) is .Err(_)
+    assert c.at() == 3
+}
+
+test "a child of a cursor that stays put lives beside one that moves" {
+    let input: [u8; 6] = [1, 2, 3, 4, 5, 6]
+    let c = cursor.Cur.over(input)?
+    let still = cursor.Cur.over(input)?
+    let part = still.child(1, 2, .Whole)?
+    c.skip(4, .Whole)?
+    assert part.u8(.Whole)? == 2
+    assert c.u8(.Whole)? == 5
+    assert part.u8(.Whole)? == 3
+}
+
+test "floats keep every bit" {
+    let input: [u8; 12] = [1, 0, 0xA0, 0x7F, 1, 0, 0, 0, 0, 0, 0xF4, 0x7F]
+    let c = cursor.Cur.over(input)?
+    assert c.f32(.Whole)?.to_bits() == 0x7FA0_0001
+    assert c.f64(.Whole)?.to_bits() == 0x7FF4_0000_0000_0001
+}
+
+test "peeking never moves and never fails" {
+    let input: [u8; 9] = [1, 0, 0, 0, 2, 0, 0, 0, 0xFF]
+    let c = cursor.Cur.over(input)?
+    assert c.peek_name() == .Some(NameRef { index: 1, number: 2 })
+    assert c.peek_u32(4) == .Some(2) && c.peek_u32(6) is .None
+    assert c.peek_u32(0xFFFF_FFFF) is .None
+    c.skip(5, .Whole)?
+    assert c.peek_name() is .None && c.at() == 5
+}
+
+test "an archive bool is 0 or 1 and nothing else" {
+    let input: [u8; 12] = [0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0]
+    let c = cursor.Cur.over(input)?
+    assert !c.bool(.Whole)? && c.bool(.Whole)?
+    let two = try c.bool(.Whole)
+    assert two is .Err(_)
+    if two is .Err(f) { assert f.fault == .InvalidBool(2) && f.position() == .Some(8) }
+}
+
+test "a cursor follows its copy" {
+    let input: [u8; 8] = [7, 0, 0, 0, 9, 0, 0, 0]
+    let c = cursor.Cur.over(input)?
+    let probe = c
+    assert probe.u32(.Whole)? == 7 && c.at() == 0
+    c.follow(probe.at())
+    assert c.u32(.Whole)? == 9
+}

@@ -1,0 +1,39 @@
+/None	start of an object path Rust assembled
+A	field of a decoded native value, not a name-table entry
+B	field of a decoded native value, not a name-table entry
+C	field of a decoded native value, not a name-table entry
+ClassConfigName	compared with another literal in the same loop
+ContainerType	field of a decoded native value, not a name-table entry
+D	field of a decoded native value, not a name-table entry
+Entries	field of a decoded native value, not a name-table entry
+FEdGraphPinTypeSuffix	key of a native layout
+FPropertyBagDescriptorV5Suffix	key of a native layout
+G	field of a decoded native value, not a name-table entry
+Key	field of a decoded native value, not a name-table entry
+MemberGuid	field of a decoded native value, not a name-table entry
+OUT_DIR	environment variable of the build
+R	field of a decoded native value, not a name-table entry
+SourceString	field of a decoded native value, not a name-table entry
+X	field of a decoded native value, not a name-table entry
+Y	field of a decoded native value, not a name-table entry
+Z	field of a decoded native value, not a name-table entry
+__ExternalActors__	searched for inside a package path, ignoring case
+array	text of a property-bag value type, chosen by its number
+bool	text of a property-bag value type, chosen by its number
+byte	text of a property-bag value type, chosen by its number
+class	text of a property-bag value type, chosen by its number
+double	text of a property-bag value type, chosen by its number
+enum	text of a property-bag value type, chosen by its number
+float	text of a property-bag value type, chosen by its number
+int32	text of a property-bag value type, chosen by its number
+int64	text of a property-bag value type, chosen by its number
+map	text of a property-bag value type, chosen by its number
+name	text of a property-bag value type, chosen by its number
+none	text of a property-bag value type, chosen by its number
+object	text of a property-bag value type, chosen by its number
+set	text of a property-bag value type, chosen by its number
+soft_class	text of a property-bag value type, chosen by its number
+soft_object	text of a property-bag value type, chosen by its number
+string	text of a property-bag value type, chosen by its number
+struct	text of a property-bag value type, chosen by its number
+text	text of a property-bag value type, chosen by its number

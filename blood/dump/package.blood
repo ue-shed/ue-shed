@@ -1,0 +1,7 @@
+/// Prints what the `uasset` package decodes in the canonical form of `docs/canonical-dump.md`.
+Package {
+    name: "dump"
+    entry: "dump.main"
+    deps: [Dep { name: "uasset", caps: [] }]
+    caps: [.Env, .Fs, .Stdio]
+}

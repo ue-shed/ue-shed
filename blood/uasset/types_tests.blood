@@ -1,0 +1,118 @@
+namespace uasset
+
+priv struct TypeTable { input: std.bytes.Bytes, names: Names, types: Types, trail: Trail }
+
+priv fn TypeTable.new() -> TypeTable fails { Failure } {
+    let t = TypeTable { input: unhex(NAME_TABLE), names: Names.new(), types: Types.new(test_key()), trail: Trail.new() }
+    let _ = read_test_names(t.input.view_of(), mut t.names)?
+    t
+}
+
+/// Appends one level of a complete type name.
+fn put_type(mut out: std.bytes.Bytes, name: u32, number: u32, params: u32) {
+    out.push_u32_le(name)
+    out.push_u32_le(number)
+    out.push_u32_le(params)
+}
+
+priv fn TypeTable.read(mut t: TypeTable, wire: [u8]) -> TypeId fails { Failure } {
+    let c = cursor.Cur.over(wire)?
+    let id = t.types.read(mut c, t.names, mut t.trail)?
+    assert c.left() == 0
+    let s = cursor.Cur.over(wire)?
+    t.types.skip(mut s, t.names, mut t.trail)?
+    assert s.left() == 0 && t.trail.len() == 0
+    id
+}
+
+test "equal type names share an id and different ones never do" {
+    let t = TypeTable.new()?
+    let ids: Vec<TypeId> = []
+    for _ in 0..2 {
+        for shape in 0u32..6 {
+            let w = std.bytes.Bytes.new()
+            match shape {
+                0 => { put_type(mut w, 12, 0, 0) }
+                1 => { put_type(mut w, 12, 1, 0) }
+                2 => { put_type(mut w, 2, 0, 1); put_type(mut w, 12, 0, 0) }
+                3 => { put_type(mut w, 2, 0, 1); put_type(mut w, 12, 1, 0) }
+                4 => { put_type(mut w, 4, 0, 2); put_type(mut w, 2, 0, 1); put_type(mut w, 12, 0, 0); put_type(mut w, 12, 0, 0) }
+                _ => { put_type(mut w, 4, 0, 1); put_type(mut w, 2, 0, 2); put_type(mut w, 12, 0, 0); put_type(mut w, 12, 0, 0) }
+            }
+            ids.push(t.read(w.view_of())?)
+        }
+    }
+    for i in 0u64..6 {
+        assert ids[i] == ids[i + 6] && ids[i] != NO_TYPE
+        for j in 0..i { assert ids[i] != ids[j] }
+    }
+    // The table holds the six, the two shared parts inside the last one, and the empty type.
+    assert t.types.len() == 8
+}
+
+test "a table larger than its shortcuts still finds every type" {
+    let t = TypeTable.new()?
+    let first: Vec<TypeId> = []
+    for round in 0u32..2 {
+        for a in 0u32..17 {
+            for b in 0u32..17 {
+                let w = std.bytes.Bytes.new()
+                put_type(mut w, a, 0, 1)
+                put_type(mut w, b, 0, 1)
+                put_type(mut w, (a * b) % 17, b, 0)
+                let id = t.read(w.view_of())?
+                if round == 0 { first.push(id) } else { assert first[(a * 17 + b).to_u64()] == id }
+                assert t.types.name(id) == test_name(a, 0)
+                let inner = t.types.param(id, 0) ?? NO_TYPE
+                assert t.types.name(inner) == test_name(b, 0)
+                assert t.types.param(id, 1) is .None
+            }
+        }
+    }
+    let len = t.types.len()
+    t.types.clear()
+    assert len > 289 && t.types.len() == 1
+}
+
+test "a type knows its symbol and the width of an element" {
+    let t = TypeTable.new()?
+    let none: [TypeId; 0] = []
+    let int = t.types.of(t.names, test_name(1, 0), false, none)
+    let byte = t.types.of(t.names, test_name(6, 0), false, none)
+    let mode = t.types.of(t.names, test_name(14, 0), false, none)
+    let named_byte = t.types.of(t.names, test_name(6, 0), false, [mode])
+    assert t.types.sym(int) == .IntProperty && t.types.width(int) == 4
+    assert t.types.width(byte) == 1 && t.types.width(named_byte) == 8
+    assert t.types.sym(mode) == .Other && t.types.width(mode) == 0
+    let numbered = t.types.of(t.names, test_name(1, 1), false, none)
+    assert t.types.sym(numbered) == .Other && t.types.width(numbered) == 0
+}
+
+test "a struct with an identity of its own is another type" {
+    let t = TypeTable.new()?
+    let none: [TypeId; 0] = []
+    let item = t.types.of(t.names, test_name(12, 0), false, none)
+    let plain = t.types.of(t.names, test_name(3, 0), false, [item])
+    let user = t.types.of(t.names, test_name(3, 0), true, [item])
+    assert plain != user && t.types.is_user_struct(user) && !t.types.is_user_struct(plain)
+    assert t.types.of(t.names, test_name(3, 0), true, [item]) == user
+    // A legacy struct may name something outside the table.
+    let gone = t.types.of(t.names, test_name(99, 0), false, none)
+    assert t.types.name(gone) == test_name(99, 0) && t.types.sym(gone) == .Other
+}
+
+test "a failed read leaves no half-built type behind" {
+    let t = TypeTable.new()?
+    let w = std.bytes.Bytes.new()
+    put_type(mut w, 4, 0, 2)
+    put_type(mut w, 12, 0, 0)
+    put_type(mut w, 40, 0, 0)
+    let c = cursor.Cur.over(w.view_of())?
+    assert (try t.types.read(mut c, t.names, mut t.trail)) is .Err(_)
+    t.trail.clear()
+    let ok = std.bytes.Bytes.new()
+    put_type(mut ok, 2, 0, 1)
+    put_type(mut ok, 1, 0, 0)
+    let id = t.read(ok.view_of())?
+    assert t.types.param_count(id) == 1
+}

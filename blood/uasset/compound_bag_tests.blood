@@ -1,0 +1,173 @@
+namespace uasset
+
+fn Bench.of_bags(version: i32) -> Bench fails { Failure } { Bench.new(1018, [CustomVersion { key: custom.PROPERTY_BAG, version }])? }
+
+/// The start of a descriptor with the ID 1 2 3 4. `containers` starts with their count.
+priv fn Bench.put_property(b: Bench, mut out: std.bytes.Bytes, name: view str, object: i32, kind: u8, containers: [u8]) {
+    put_i32(mut out, object)
+    for word in 1i32..5 { put_i32(mut out, word) }
+    b.put(mut out, name)
+    out.push_byte(kind)
+    out.push_bytes(containers)
+}
+
+/// The rest of a descriptor without metadata: in version 5 the flags 77 and the key type `name` of #-1.
+priv fn put_property_end(mut out: std.bytes.Bytes, version: i32) {
+    put_i32(mut out, 0)
+    if version == 5 {
+        out.push_u64_le(77)
+        out.push_byte(7)
+        put_i32(mut out, -1)
+    }
+}
+
+/// A bag with `Count`, an `int32` of 5.
+priv fn Bench.small_bag(b: Bench, version: i32) -> std.bytes.Bytes {
+    let out = words([1, 1])
+    b.put_property(mut out, "Count", 0, 3, [0])
+    put_property_end(mut out, version)
+    let value = std.bytes.Bytes.new()
+    b.put_value(mut value, "Count", "IntProperty", [5, 0, 0, 0])
+    b.put(mut value, "None")
+    put_i32(mut out, value.len().to_i32())
+    out.push_bytes(value.view_of())
+    out
+}
+
+test "a property bag reads in both of its versions" {
+    for version in [3i32, 5] {
+        let b = Bench.of_bags(version)?
+        assert b.run(.Bag, words([0]).view_of()) == "(CustomVersion: $version, HasData: false)"
+        assert b.run(.Bag, words([1, 0, 8, 0, 0]).view_of()) == "(CustomVersion: $version, HasData: true, Descriptors: [], Value: <>)"
+        let end = if version == 5 { ", PropertyFlags: 77u, KeyType: 'name', KeyTypeObject: #-1" } else { "" }
+        let bag = b.small_bag(version)
+        assert b.run(.Bag, bag.view_of()) == "(CustomVersion: $version, HasData: true, Descriptors: [(Name: Count, ID: {1 2 3 4}, ValueTypeObject: #0, ValueType: 'int32', ContainerTypes: []$end)], Value: <Count=5>)"
+        assert b.is_bounded(.Bag, bag.view_of())
+    }
+}
+
+test "a descriptor has containers and metadata" {
+    let b = Bench.of_bags(5)?
+    let bag = words([1, 1])
+    b.put_property(mut bag, "Fire", -2, 12, [2, 3, 1])
+    put_i32(mut bag, 1)
+    put_i32(mut bag, 2)
+    for (key, value) in [("Value", "A tip"), ("None", "")] {
+        b.put(mut bag, key)
+        put_text(mut bag, value)
+    }
+    put_i32(mut bag, 1)
+    bag.push_u64_le(std.u64.MAX)
+    bag.push_byte(0)
+    put_i32(mut bag, 0)
+    for word in [8i32, 0, 0] { put_i32(mut bag, word) }
+    let shown = "(Name: Fire, ID: {1 2 3 4}, ValueTypeObject: #-2, ValueType: 'object', ContainerTypes: ['map', 'array'], MetaData: [(Key: Value, Value: 'A tip'), (Key: None, Value: '')], MetaClass: #1, PropertyFlags: 18446744073709551615u, KeyType: 'none', KeyTypeObject: #0)"
+    assert b.run(.Bag, bag.view_of()) == "(CustomVersion: 5, HasData: true, Descriptors: [$shown], Value: <>)"
+    assert b.is_bounded(.Bag, bag.view_of())
+}
+
+test "the numbers of a bag's value types depend on its version" {
+    for (kind, version, name) in [(15u8, 3i32, "soft_class"), (16, 3, "uint32"), (17, 3, "uint64"), (15, 5, "soft_class"), (16, 5, "int8"), (17, 5, "int16"), (18, 5, "uint16"), (19, 5, "uint32"), (20, 5, "uint64")] {
+        assert (bag_type_name(kind, version) ?? "") == name
+    }
+    for (kind, version) in [(18u8, 3i32), (255, 3), (21, 5), (255, 5)] { assert bag_type_name(kind, version) is .None }
+}
+
+test "bytes behind a bag's last tag are reported before a value that does not read" {
+    let b = Bench.of_bags(3)?
+    let value = std.bytes.Bytes.new()
+    b.put_value(mut value, "Count", "IntProperty", [5, 0])
+    b.put(mut value, "None")
+    let bad = words([1, 0, value.len().to_i32()])
+    bad.push_bytes(value.view_of())
+    let said = b.run(.Bag, bad.view_of())
+    assert std.text.starts_with(said, "MalformedData at byte ") && !std.text.contains(said, "trailing")
+
+    let both = words([1, 0, value.len().to_i32() + 3])
+    both.push_bytes(value.view_of())
+    both.push_bytes([1, 2, 3])
+    let end = 12 + value.len()
+    assert b.run(.Bag, both.view_of()) == "MalformedData at byte $end while reading Property.Value: trailing bytes in property-bag value"
+}
+
+test "a bag's failures name the descriptor and what is wrong with it" {
+    let b = Bench.of_bags(3)?
+    let first = "while reading Property.Value.Descriptors[0]"
+    let start = words([1, 1])
+    let cases: Vec<(std.bytes.Bytes, str)> = []
+
+    let kind = start.clone()
+    b.put_property(mut kind, "Count", 0, 18, [0])
+    put_property_end(mut kind, 3)
+    cases.push((kind, "UnsupportedCapability at byte 37 $first: unknown property-bag value type"))
+    // The reference is looked at before the type.
+    let object = start.clone()
+    b.put_property(mut object, "Count", 99, 18, [0])
+    put_property_end(mut object, 3)
+    cases.push((object, "MalformedData at byte 37 $first: invalid property-bag type reference"))
+    let depth = start.clone()
+    b.put_property(mut depth, "Count", 0, 3, [3, 1, 1, 1])
+    put_property_end(mut depth, 3)
+    cases.push((depth, "ResourceLimit at byte 38 $first: property-bag container nesting exceeds two"))
+    for wrong in [0u8, 3, 4] {
+        let container = start.clone()
+        b.put_property(mut container, "Count", 0, 3, [1, wrong])
+        put_property_end(mut container, 3)
+        cases.push((container, "UnsupportedCapability at byte 39 $first: unknown property-bag container type"))
+    }
+    let name = start.clone()
+    put_i32(mut name, 99)
+    for word in 1i32..5 { put_i32(mut name, word) }
+    put_name(mut name, 9999, 0)
+    name.push_byte(99)
+    put_property_end(mut name, 3)
+    name.push_byte(0)
+    cases.push((name, "MalformedData at byte 37 $first: invalid or duplicate property-bag field name"))
+    let twice = words([1, 2])
+    for _ in 0..2 {
+        b.put_property(mut twice, "Count", 0, 3, [0])
+        put_property_end(mut twice, 3)
+    }
+    cases.push((twice, "MalformedData at byte 71 while reading Property.Value.Descriptors[1]: invalid or duplicate property-bag field name"))
+    let key = start.clone()
+    b.put_property(mut key, "Count", 0, 3, [0])
+    for word in [1i32, 2, 9999, 0, 0] { put_i32(mut key, word) }
+    let short = start.clone()
+    b.put_property(mut short, "Count", 0, 3, [0])
+    for word in [1i32, 2, 9999, 0] { put_i32(mut short, word) }
+    put_text(mut short, "eleven more")
+    b.put(mut key, "Count")
+    put_i32(mut key, 0)
+    cases.push((key, "MalformedData at byte 70 $first: invalid property-bag metadata name"))
+    cases.push((short, "MalformedData at byte 70 $first[1].Key.NameIndex: requested 4 bytes with only 0 remaining"))
+    cases.push((words([1, 0, -1]), "MalformedData at byte 12 while reading Property.Value: negative property-bag value size"))
+    cases.push((words([2]), "MalformedData at byte 0 while reading Property.Value: archive bool must be 0 or 1, got 2"))
+    cases.push((words([1, 5, 0]), "MalformedData at byte 8 while reading Property.Value: minimum serialized size 170 exceeds remaining bytes 4"))
+    cases.push((words([1, -5]), "MalformedData at byte 4 while reading Property.Value.Descriptors: count must be non-negative, got -5"))
+    for (payload, expected) in cases { assert b.run(.Bag, payload.view_of()) == expected }
+
+    // Two numbers of one name are two properties.
+    let numbered = words([1, 2])
+    for number in 0i32..2 {
+        for word in [0i32, 1, 2, 3, 4] { put_i32(mut numbered, word) }
+        put_name(mut numbered, b.id("Count"), number.to_u32())
+        numbered.push_bytes([3, 0])
+        put_property_end(mut numbered, 3)
+    }
+    for word in [8i32, 0, 0] { put_i32(mut numbered, word) }
+    assert std.text.contains(b.run(.Bag, numbered.view_of()), "(Name: Count_0, ")
+}
+
+test "property bags need a version they are known for" {
+    let said = "UnsupportedVersion at byte 0 while reading Property.Value: property bags require verified custom version 3 (UE 5.7) or 5 (UE 5.8)"
+    for version in [2i32, 4, 6] {
+        let b = Bench.of_bags(version)?
+        assert b.run(.Bag, words([0]).view_of()) == said
+    }
+    let none = Bench.new(1018, [])?
+    assert none.run(.Bag, words([0]).view_of()) == said
+    let old = Bench.new(1017, [CustomVersion { key: custom.PROPERTY_BAG, version: 3 }])?
+    assert old.run(.Bag, words([0]).view_of()) == said
+    let b = Bench.of_bags(3)?
+    assert b.run_at(.Bag, 64, words([0]).view_of()) == "ResourceLimit at byte 0 while reading Property.Value: property bag nesting exceeds limit"
+}

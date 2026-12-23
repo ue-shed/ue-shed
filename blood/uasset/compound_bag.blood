@@ -1,0 +1,172 @@
+/// `FInstancedPropertyBag`: a struct that is declared in the asset itself.
+namespace uasset
+
+/// `FInstancedPropertyBag`: the types of its properties, then their values.
+pub fn Decoder.property_bag(mut w: Decoder, mut c: cursor.Cur, scope: Scope) -> bool fails { Failure } {
+    if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.BagDepth, .Whole) }
+    let version = w.pack.summary.custom_version(.PropertyBag) ?? -1
+    if w.pack.summary.versions.ue5 != LATEST_UE5 || (version != BAG_UE57 && version != BAG_UE58) {
+        fail c.fault(.BagVersion, .Whole)
+    }
+    let at = w.doc.open_fields()
+    w.member("CustomVersion")?
+    w.doc.int(version.to_i64())
+    w.member("HasData")?
+    let has_data = c.bool(.Whole)?
+    w.doc.bool(has_data)
+    if has_data {
+        w.member("Descriptors")?
+        w.bag_descriptors(mut c, version)?
+        w.member("Value")?
+        let nested = w.nested(scope)
+        w.bag_value(mut c, nested)?
+    }
+    w.doc.close(at)
+    true
+}
+
+priv const BAG_UE57: i32 = 3
+priv const BAG_UE58: i32 = 5
+
+priv fn Decoder.bag_descriptors(mut w: Decoder, mut c: cursor.Cur, version: i32) fails { Failure } {
+    let count = c.count(.Descriptors)?
+    charge.room(c, count, 34, .Whole)?
+    let list = w.doc.open_array(count)
+    let seen: std.SecureMap<u64, bool> = std.SecureMap.with_key(w.types.key)
+    w.doc.trail.push(.Item { field: .Descriptors, index: 0, tail: .Whole })
+    for i in 0..count {
+        w.doc.trail.replace(.Item { field: .Descriptors, index: i, tail: .Whole })
+        w.bag_descriptor(mut c, version, mut seen)?
+    }
+    w.doc.trail.pop()
+    w.doc.close(list)
+}
+
+priv fn Decoder.bag_descriptor(mut w: Decoder, mut c: cursor.Cur, version: i32, mut seen: std.SecureMap<u64, bool>) fails { Failure } {
+    let type_object = c.i32(.BagTypeObject)?
+    let id = c.at()
+    let _ = c.guid(.BagId)?
+    let name = c.name(.Name)?
+    let kind = c.u8(.BagValueKind)?
+    let key = (name.index.to_u64() << 32) | name.number.to_u64()
+    if !w.pack.names.has(name) || seen.contains(key) { fail c.fault(.BagName, .Whole) }
+    seen.insert(key, true)
+
+    let at = w.doc.open_fields()
+    w.member("Name")?
+    w.doc.name(name)
+    w.member("ID")?
+    w.doc.guid(id)
+    w.member("ValueTypeObject")?
+    w.bag_object(c, type_object)?
+    w.member("ValueType")?
+    w.bag_type(c, kind, version)?
+    w.member("ContainerTypes")?
+    w.bag_containers(mut c, version)?
+    if c.bool(.Whole)? {
+        w.member("MetaData")?
+        w.bag_metadata(mut c)?
+        w.member("MetaClass")?
+        let class = c.i32(.Whole)?
+        w.bag_object(c, class)?
+    }
+    if version == BAG_UE58 {
+        let flags = c.u64(.BagPropertyFlags)?
+        let key_type = c.u8(.BagKeyType)?
+        let key_object = c.i32(.BagKeyTypeObject)?
+        w.member("PropertyFlags")?
+        w.doc.uint(flags)
+        w.member("KeyType")?
+        w.bag_type(c, key_type, version)?
+        w.member("KeyTypeObject")?
+        w.bag_object(c, key_object)?
+    }
+    w.doc.close(at)
+}
+
+priv fn Decoder.bag_containers(mut w: Decoder, mut c: cursor.Cur, version: i32) fails { Failure } {
+    let count = c.u8(.Whole)?
+    if count > 2 { fail c.fault(.BagContainerDepth, .Whole) }
+    let list = w.doc.open_array(count.to_u32())
+    for _ in 0..count {
+        let kind = c.u8(.Whole)?
+        if kind == 0 || kind > 3 || (kind == 3 && version != BAG_UE58) { fail c.fault(.BagContainer, .Whole) }
+        let text = w.doc.label(if kind == 1 { "array" } else if kind == 2 { "set" } else { "map" })?
+        w.doc.string(text)
+    }
+    w.doc.close(list)
+}
+
+priv fn Decoder.bag_metadata(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let count = c.count(.Count)?
+    charge.room(c, count, 12, .Whole)?
+    let list = w.doc.open_array(count)
+    let known = true
+    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+    for i in 0..count {
+        w.doc.trail.replace(.Item { field: .Whole, index: i, tail: .Whole })
+        let entry = w.doc.open_fields()
+        w.member("Key")?
+        let key = c.name(.Key)?
+        known = known && w.pack.names.has(key)
+        w.doc.name(key)
+        w.member("Value")?
+        let value = w.doc.pool.read(mut c, .Value)?
+        w.doc.string(value)
+        w.doc.close(entry)
+    }
+    w.doc.trail.pop()
+    w.doc.close(list)
+    // Unreadable entries come before unknown keys, wherever the key is.
+    if !known { fail c.fault(.BagMetadataName, .Whole) }
+}
+
+priv fn Decoder.bag_object(mut w: Decoder, c: cursor.Cur, index: i32) fails { Failure } {
+    if !w.pack.has_index(PackageIndex { raw: index }) { fail c.fault(.BagReference, .Whole) }
+    w.doc.object(index)
+}
+
+priv fn Decoder.bag_type(mut w: Decoder, c: cursor.Cur, kind: u8, version: i32) fails { Failure } {
+    let .Some(name) = bag_type_name(kind, version) else { fail c.fault(.BagValueType, .Whole) }
+    let text = w.doc.label(name)?
+    w.doc.string(text)
+}
+
+/// `EPropertyBagPropertyType`. UE 5.8 put three types in front of the last two.
+priv fn bag_type_name(kind: u8, version: i32) -> Option<view str> {
+    let moved = if version == BAG_UE57 && kind >= 16 { kind.to_u32() + 3 } else { kind.to_u32() }
+    match moved {
+        0 => .Some("none"),
+        1 => .Some("bool"),
+        2 => .Some("byte"),
+        3 => .Some("int32"),
+        4 => .Some("int64"),
+        5 => .Some("float"),
+        6 => .Some("double"),
+        7 => .Some("name"),
+        8 => .Some("string"),
+        9 => .Some("text"),
+        10 => .Some("enum"),
+        11 => .Some("struct"),
+        12 => .Some("object"),
+        13 => .Some("soft_object"),
+        14 => .Some("class"),
+        15 => .Some("soft_class"),
+        16 => .Some("int8"),
+        17 => .Some("int16"),
+        18 => .Some("uint16"),
+        19 => .Some("uint32"),
+        20 => .Some("uint64"),
+        _ => .None,
+    }
+}
+
+priv fn Decoder.bag_value(mut w: Decoder, mut c: cursor.Cur, scope: Scope) fails { Failure } {
+    let size = c.i32(.Whole)?
+    if size < 0 { fail c.fault(.NegativeBagSize, .Whole) }
+    let value = c.take(size.to_u64(), .Whole)?
+    let framed = w.frames.read(mut value, w.pack.summary.versions, w.pack.names, mut w.types, mut w.doc.trail)?
+    // Bytes left behind the last tag are reported before a value that cannot be read.
+    if value.left() != 0 { fail value.fault(.TrailingBagBytes, .Whole) }
+    let _ = w.materialize(value, framed, .Other, scope)?
+}

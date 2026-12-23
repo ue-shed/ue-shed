@@ -1,0 +1,406 @@
+namespace uasset
+
+/// A package made to test whole exports: each is of an engine class and holds the bytes given for it.
+struct Sheet { d: Draft, bodies: std.bytes.Bytes, w: Decoder, file: std.bytes.Bytes }
+
+fn Sheet.new(ue5_version: i32) -> Sheet {
+    let d = Draft.new(522, ue5_version)
+    d.exports.clear()
+    d.customs = [
+        CustomVersion { key: custom.EDITOR, version: 40 }, CustomVersion { key: custom.FORTNITE_MAIN, version: 260 },
+        CustomVersion { key: custom.FORTNITE_RELEASE, version: 60 }, CustomVersion { key: custom.SPECIAL_PROJECT, version: 10 },
+        CustomVersion { key: custom.RENDERING, version: 45 }, CustomVersion { key: custom.MOBILE, version: 1 },
+        CustomVersion { key: custom.RELEASE, version: 50 }, CustomVersion { key: custom.CORE_OBJECT, version: 4 },
+        CustomVersion { key: custom.FRAMEWORK, version: 37 }, CustomVersion { key: custom.NIAGARA, version: 120 },
+    ]
+    Sheet { d, bodies: std.bytes.Bytes.new(), w: test_decoder(), file: std.bytes.Bytes.new() }
+}
+
+fn Sheet.custom(mut s: Sheet, key: Guid, version: i32) {
+    for i in 0..s.d.customs.len() { if s.d.customs[i].key == key { s.d.customs[i].version = version } }
+}
+
+/// The index of a name, which is added when it is new.
+fn Sheet.name(mut s: Sheet, text: view str) -> u32 {
+    for i in 0..s.d.names.len() { if s.d.names[i] == text { return i.to_u32() } }
+    s.d.names.push(text.to_owned())
+    (s.d.names.len() - 1).to_u32()
+}
+
+/// The package index of an imported class.
+fn Sheet.class(mut s: Sheet, path: str) -> i32 {
+    let bytes: [u8] = path
+    let dot = std.bytes.rfind_byte(bytes, '.') ?? 0
+    let module = s.name(path[..dot])
+    let name = s.name(path[dot + 1..])
+    s.d.imports.push(DraftImport { name: module })
+    let outer = -(s.d.imports.len().to_i32())
+    s.d.imports.push(DraftImport { outer, name })
+    outer - 1
+}
+
+/// Adds an export named `name` and gives its index.
+fn Sheet.add(mut s: Sheet, class: i32, name: view str, body: [u8]) -> u32 {
+    let name = s.name(name)
+    s.d.exports.push(DraftExport { class, name, size: body.len.to_i64(), at: s.bodies.len().to_i64() })
+    s.bodies.push_bytes(body)
+    (s.d.exports.len() - 1).to_u32()
+}
+
+fn Sheet.build(mut s: Sheet) fails { Failure } {
+    s.d.import_bits = 0
+    s.file = s.d.build()
+    s.file.truncate(s.file.len() - 64)
+    s.file.push_bytes(s.bodies.view_of())
+    s.file.push_bytes([0u8; 64])
+    s.open()?
+}
+
+fn Sheet.open(mut s: Sheet) fails { Failure } {
+    s.w.pack.read(s.file.view_of())?
+    s.w.begin(s.file.view_of())
+}
+
+/// Changes a word in the table row of export `i`. Its super is at 4.
+fn Sheet.set_row(mut s: Sheet, i: u32, field: u32, value: u32) fails { Failure } {
+    let at = s.w.pack.summary.exports.offset + i * s.w.pack.exports.layout.size + field
+    s.file.put_u32_le(at.to_u64(), value)
+    s.open()?
+}
+
+/// What export `i` decodes to on its own: a value's text, or the failure's.
+fn Sheet.say(mut s: Sheet, i: u32) -> str {
+    s.w.clear()
+    let read = try s.w.export(s.file.view_of(), i)
+    match read {
+        .Ok(asset) => if asset is .Some(a) { say_asset(s.w, s.file.view_of(), a) } else { "nothing" },
+        .Err(f) => say_failure(s.w, s.file.view_of(), i, f),
+    }
+}
+
+fn say_failure(w: Decoder, input: [u8], i: u32, f: Failure) -> str {
+    let path = std.bytes.Bytes.new()
+    let _ = w.pack.push_path(input, PackageIndex.of_export(i), mut path)
+    let object = std.text.from_utf8_lossy(path.view_of())
+    let scene = Scene { input, names: w.pack.names, pool: w.doc.pool, object }
+    let kind = "${f.fault.kind()}"
+    "${kind["Kind.".len..]}! ${scene.error(f, w.doc.trail.active())}"
+}
+
+priv fn say_text(mut out: str, r: Read, text: Text) { out.push("'${std.text.from_utf8_lossy(r.text(text))}'") }
+
+priv fn say_path(mut out: str, r: Read, pack: Package, index: PackageIndex) {
+    let path = std.bytes.Bytes.new()
+    assert pack.push_path(r.input, index, mut path)
+    out.push("'${std.text.from_utf8_lossy(path.view_of())}'")
+}
+
+priv fn say_guid(g: Option<Guid>) -> str { if g is .Some(v) { "{${v.a}.${v.b}.${v.c}.${v.d}} " } else { "" } }
+
+fn say_name(r: Read, name: NameRef) -> str {
+    let out = std.bytes.Bytes.new()
+    let _ = r.names.push_to(r.input, name, mut out)
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Like [[sample_value]], and also the records that exports are made of.
+fn say_value(mut out: str, r: Read, pack: Package, at: u32) {
+    match r.value(at) {
+        .Fields(fields) => {
+            out.push("(")
+            let it = fields
+            while it.next(r) is .Some(field) {
+                out.push("${std.text.from_utf8_lossy(r.text(field.name))}=")
+                say_value(mut out, r, pack, field.value)
+                out.push(";")
+            }
+            out.push(")")
+        }
+        .Array(items) => {
+            out.push("[")
+            let it = items
+            while it.next(r) is .Some(item) {
+                say_value(mut out, r, pack, item)
+                out.push(";")
+            }
+            out.push("]")
+        }
+        .Vector(v) => out.push("$v"),
+        _ => sample_value(mut out, r, pack, at),
+    }
+}
+
+/// Everything an asset holds, short enough to compare as text.
+fn say_asset(w: Decoder, input: [u8], asset: Asset) -> str {
+    let r = w.doc.read(input, w.pack.names, w.types)
+    let d: view Details = w.details
+    let out = ""
+    match asset {
+        .DataTable(t) => {
+            out.push(if t.composite { "composite " } else { "table " })
+            out.push(say_guid(t.guid))
+            if t.row_struct is .Some(index) { say_path(mut out, r, w.pack, index) }
+            for i in t.parents.from..t.parents.to { say_path(mut out, r, w.pack, d.parents[i]) }
+            say_value(mut out, r, w.pack, t.properties)
+            for i in t.rows.from..t.rows.to {
+                out.push(" ${say_name(r, d.table_rows[i].name)}=")
+                say_value(mut out, r, w.pack, d.table_rows[i].properties)
+            }
+        }
+        .CurveTable(t) => {
+            out.push("curves ${t.mode}")
+            for i in t.rows.from..t.rows.to {
+                out.push(" ${say_name(r, d.curves[i].name)}")
+                for k in d.curves[i].keys.from..d.curves[i].keys.to { out.push(" ${d.keys[k]}") }
+            }
+        }
+        .StringTable(t) => {
+            out.push("strings ")
+            say_text(mut out, r, t.namespace_name)
+            for i in t.entries.from..t.entries.to {
+                say_text(mut out, r, d.strings[i].key)
+                say_text(mut out, r, d.strings[i].source)
+                say_text(mut out, r, d.strings[i].dev_notes)
+            }
+            for i in t.notes.from..t.notes.to {
+                out.push(" ")
+                say_text(mut out, r, d.noted[i].key)
+                for k in d.noted[i].notes.from..d.noted[i].notes.to {
+                    out.push("'${say_name(r, d.notes[k].name)}'")
+                    say_text(mut out, r, d.notes[k].value)
+                }
+            }
+        }
+        .DataAsset(a) => {
+            out.push("data ${say_guid(a.guid)}")
+            say_value(mut out, r, w.pack, a.properties)
+        }
+        .Object(o) => {
+            out.push("object ${say_guid(o.guid)}")
+            say_value(mut out, r, w.pack, o.properties)
+            if o.native is .Some(node) { say_value(mut out, r, w.pack, node) }
+            out.push(" tail ${o.tail.len}")
+        }
+        .Enum(e) => {
+            out.push("enum ${e.form}")
+            for i in e.entries.from..e.entries.to {
+                out.push(" ${say_name(r, d.enumerators[i].name)}=${d.enumerators[i].value}")
+                if d.enumerators[i].display_name is .Some(text) { say_text(mut out, r, text) }
+            }
+        }
+        .Struct(s) => {
+            out.push("struct ${s.flags}")
+            for i in s.fields.from..s.fields.to {
+                let f = d.fields[i]
+                out.push(" ${say_name(r, f.type_name)} ${say_name(r, f.name)}")
+                if f.refers_to is .Some(index) { out.push(" #${index.raw}") }
+                if f.display_name is .Some(text) { say_text(mut out, r, text) }
+            }
+            say_value(mut out, r, w.pack, s.defaults)
+        }
+        .Skeleton(s) => {
+            out.push("skeleton ${say_guid(s.guid)}")
+            for i in s.bones.from..s.bones.to { out.push("${say_name(r, d.bones[i].name)}<${d.bones[i].parent} ") }
+            if s.reference_pose is .Some(_) { out.push("pose ") }
+            out.push("tail ${s.tail.len}")
+        }
+        .AnimSequence(a) => out.push("anim ${say_guid(a.guid)}${say_guid(.Some(a.skeleton))}${a.global_strip} ${a.class_strip}"),
+        .GraphNode(n) => out.push("node ${n.pins.len()} tail ${n.tail.len}"),
+        .Function(f) => out.push("function ${f.texts.len()} tail ${f.object.tail.len}"),
+    }
+    out
+}
+
+/// An empty stream of an object's own properties in UE 5.7.
+fn put_no_properties(mut b: std.bytes.Bytes) {
+    b.push_byte(0)
+    put_name(mut b, NONE, 0)
+}
+
+/// A tag of UE 5.7, whose type has up to two plain parameters.
+fn Sheet.put_tag(mut s: Sheet, mut b: std.bytes.Bytes, name: view str, types: [str], payload: [u8], flags: u8) {
+    put_name(mut b, s.name(name), 0)
+    for i in 0..types.len {
+        put_name(mut b, s.name(types[i]), 0)
+        b.push_u32_le(if i == 0 { (types.len - 1).to_u32() } else { 0 })
+    }
+    b.push_u32_le(payload.len.to_u32())
+    b.push_byte(flags)
+    b.push_bytes(payload)
+}
+
+/// Adds an export of class `path`, builds the file and gives what the export decodes to.
+fn Sheet.try_one(mut s: Sheet, path: str, body: std.bytes.Bytes) -> str fails { Failure } {
+    let class = s.class(path)
+    let i = s.add(class, "Thing", body.view_of())
+    s.build()?
+    s.say(i)
+}
+
+/// The export added last.
+fn Sheet.last(s: Sheet) -> u32 { (s.d.exports.len() - 1).to_u32() }
+
+/// A stream of an object's own properties with nothing in it, and no GUID.
+fn no_properties() -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_no_properties(mut b)
+    b.push_u32_le(0)
+    b
+}
+
+/// Decodes export `i` with every byte of its body changed and with the body cut short everywhere.
+/// Nothing may trap, a shorter body must not read the same, and the export reads as before
+/// afterwards.
+fn Sheet.sweep(mut s: Sheet, i: u32) fails { Failure } {
+    let want = s.say(i)
+    let serial = s.w.pack.exports.serial(s.file.view_of(), i)
+    for at in serial.offset..serial.offset + serial.len {
+        let old = s.file.byte(at)
+        for change in [0xFFu8, 0x01, 0x80] {
+            s.file.set(at, old ^ change)
+            let _ = s.say(i)
+        }
+        s.file.set(at, old)
+    }
+    // The size of the export is a word in its row.
+    let row = s.w.pack.summary.exports.offset + i * s.w.pack.exports.layout.size + s.w.pack.exports.layout.serial
+    for len in 0..serial.len {
+        s.file.put_u32_le(row.to_u64(), len.to_u32())
+        assert s.say(i) != want
+    }
+    s.file.put_u32_le(row.to_u64(), serial.len.to_u32())
+    assert s.say(i) == want
+}
+
+/// How often export `i` allocates when it was decoded before.
+fn Sheet.warm_allocs(mut s: Sheet, i: u32) -> u64 fails { Failure } {
+    s.w.clear()
+    let _ = s.w.export(s.file.view_of(), i)?
+    s.w.clear()
+    let before = std.perf.heap_allocs()
+    let _ = s.w.export(s.file.view_of(), i)?
+    std.perf.heap_allocs() - before
+}
+
+test "exports that hold nothing or nothing known are skipped" {
+    let s = Sheet.new(1018)
+    let junk = [7u8; 5]
+    let classes = [
+        "/Script/CoreUObject.Package", "/Script/CoreUObject.MetaData", "/Script/Engine.AssetImportData",
+        "/Script/Landscape.LandscapeHeightmapTextureEdgeFixup",
+    ]
+    for path in classes {
+        let class = s.class(path)
+        let _ = s.add(class, "Thing", junk)
+    }
+    let _ = s.add(0, "Thing", junk)
+    let object = s.class("/Script/Engine.Texture2D")
+    let _ = s.add(object, "Thing", [])
+    s.build()?
+    for i in 0u32..6 { expect_text(s.say(i), "nothing") }
+}
+
+/// A failure in the middle must not change what comes after it, whether or not the host clears.
+test "exports decode the same after a failure, cleared or not" {
+    let s = Sheet.new(1018)
+    let good = std.bytes.Bytes.new()
+    good.push_byte(0)
+    s.put_tag(mut good, "Speed", ["IntProperty"], unhex("07000000").view_of(), 0)
+    put_name(mut good, NONE, 0)
+    let list = s.class("/Script/Engine.StringTable")
+    let strings = std.bytes.Bytes.new()
+    put_no_properties(mut strings)
+    strings.push_u32_le(0)
+    for text in ["Space", "Key", "Source", "Note"] {
+        put_text(mut strings, text)
+        if text == "Space" { strings.push_u32_le(1) }
+    }
+    strings.push_u32_le(0)
+    let bad_tag = std.bytes.Bytes.new()
+    bad_tag.push_byte(0)
+    s.put_tag(mut bad_tag, "Speed", ["IntProperty"], unhex("0700").view_of(), 0)
+    put_name(mut bad_tag, NONE, 0)
+    let broken = std.bytes.Bytes.new()
+    broken.push_bytes(strings.view_of())
+    broken.push_byte(1)
+    let object = s.class("/Script/Engine.Texture2D")
+    let bodies = [good.view_of(), strings.view_of(), broken.view_of(), strings.view_of(), bad_tag.view_of(), good.view_of(), strings.view_of()]
+    let kinds = [object, list, list, list, object, object, list]
+    for i in 0..bodies.len { let _ = s.add(kinds[i], "Thing", bodies[i]) }
+    s.build()?
+
+    let cleared: Vec<str> = []
+    let assets: Vec<Option<Asset>> = []
+    for i in 0u32..7 {
+        cleared.push(s.say(i))
+    }
+    assert cleared[0] == "object <Speed=7;> tail 0" && cleared[1] == "strings 'Space''Key''Source''Note'"
+    assert cleared[2] == "MalformedData! source-modeled export /Game/Example.Thing left 1 trailing bytes"
+    expect_text(cleared[4], "MalformedData! MalformedData at byte 2106 while reading Property.Speed.Int32: requested 4 bytes with only 2 remaining")
+    s.w.clear()
+    for i in 0u32..7 {
+        let read = try s.w.export(s.file.view_of(), i)
+        match read {
+            .Ok(asset) => assets.push(asset),
+            .Err(f) => {
+                assert say_failure(s.w, s.file.view_of(), i, f) == cleared[i]
+                assets.push(.None)
+            }
+        }
+    }
+    // Earlier results are read only after all exports, and after all failures.
+    for i in 0..7 { if assets[i] is .Some(a) { assert say_asset(s.w, s.file.view_of(), a) == cleared[i] } }
+}
+
+test "a full document fails the export" {
+    let s = Sheet.new(1018)
+    let class = s.class("/Script/Engine.StaticMeshComponent")
+    let body = std.bytes.Bytes.new()
+    put_no_properties(mut body)
+    for _ in 0..4 { body.push_u32_le(0) }
+    let i = s.add(class, "Thing", body.view_of())
+    s.build()?
+    let whole = s.say(i)
+    for limit in 0u64..12 {
+        s.w.doc.max_nodes = limit
+        let said = s.say(i)
+        assert said == whole || said.contains("the decoded document exceeds its limit")
+    }
+}
+
+/// What one export with this body, in a package of the newest version, decodes to.
+fn Sheet.said(path: str, body: std.bytes.Bytes) -> str fails { Failure } {
+    let s = Sheet.new(LATEST_UE5)
+    s.try_one(path, body)?
+}
+
+test "the longest table of the results counts" {
+    let d = Details.new()
+    assert d.longest() == 0
+    d.parents.push(PackageIndex.null())
+    d.texts.push(1)
+    d.texts.push(2)
+    assert d.longest() == 2
+}
+
+/// Whatever a failed export left behind belongs to that export.
+test "an export starts from a clean decoder" {
+    let s = Sheet.new(1018)
+    let list = s.class("/Script/Engine.StringTable")
+    let i = s.add(list, "Thing", [0, 0])
+    s.build()?
+    let input = s.file.view_of()
+    let clean = say_failure_of(mut s.w, input, i)
+    let steps = s.w.doc.trail.steps.len()
+    s.w.raw_as = .Rejected
+    s.w.text_budget = .Some(0)
+    s.w.doc.trail.push(.Record(NameRef { index: THING, number: 0 }))
+    s.w.frames.tags.push(Tag { name: NameRef { index: THING, number: 0 }, type_id: NO_TYPE, at: 0, len: 0, extra: 0, flags: 0 })
+    assert say_failure_of(mut s.w, input, i) == clean
+    assert s.w.doc.trail.steps.len() == steps && s.w.frames.len() == 0 && s.w.raw_as == .Fails && s.w.text_budget is .None
+}
+
+priv fn say_failure_of(mut w: Decoder, input: [u8], i: u32) -> str {
+    let read = try w.export(input, i)
+    if read is .Err(f) { say_failure(w, input, i, f) } else { "read" }
+}

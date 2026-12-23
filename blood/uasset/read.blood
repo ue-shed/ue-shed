@@ -1,0 +1,381 @@
+/// Reading a [[Doc]] back.
+///
+/// A place in a document is a node index. [[Read.value]] turns one into a [[Value]], whose containers
+/// hold cursors to loop over with `while items.next() is .Some(at)`.
+namespace uasset
+
+/// A document with everything its values refer to. `Copy`: pass it by value.
+@derive(Copy)
+pub struct Read {
+    pub input: [u8]
+    pub doc: view Doc
+    pub names: view Names
+    pub types: view Types
+}
+
+pub fn Doc.read(d: view Doc, input: [u8], names: view Names, types: view Types) -> Read from { d, input, names, types } {
+    Read { input, doc: d, names, types }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Value {
+    Bool(bool)
+    Int(i64)
+    UInt(u64)
+    /// Bits of an `f32`. Compare bits; use [[Value.number]] for arithmetic.
+    Float { bits: u32 }
+    /// Bits of an `f64`.
+    Double { bits: u64 }
+    DateTime { ticks: i64 }
+    Name(NameRef)
+    Enum(NameRef)
+    Object { index: i32 }
+    Str(Text)
+    SoftPath(Text)
+    /// A row of [[Package]]`.soft_paths`, which [[Package.push_soft_path]] spells out.
+    ListedPath { index: u32 }
+    Guid(Guid)
+    Color(Color)
+    LinearColor(LinearColor)
+    IntPoint { x: i32, y: i32 }
+    Vector(Triple)
+    Rotator(Triple)
+    FrameRange { lower: Bound, upper: Bound }
+    RowHandle { table: i32, row: NameRef }
+    Array(Items)
+    Set(Items)
+    Map(Entries)
+    /// An array whose elements are still in the input.
+    Packed(Packed)
+    Stream(Stream)
+    Fields(Fields)
+    Instance(Instance)
+    FText(FText)
+    Raw(Raw)
+}
+
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: u8, pub g: u8, pub b: u8, pub a: u8 }
+
+/// Four `f32` as bits.
+@derive(Copy, Eq, Show)
+pub struct LinearColor { pub r: u32, pub g: u32, pub b: u32, pub a: u32 }
+
+/// X, Y and Z, or pitch, yaw and roll, as the bits of an `f64`. A saved `f32` is converted.
+@derive(Copy, Eq, Show)
+pub struct Triple { pub x: u64, pub y: u64, pub z: u64 }
+
+/// Values one after another.
+@derive(Copy, Eq, Show)
+pub struct Items { pub count: u32, priv at: u32, priv end: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Entries { pub count: u32, priv at: u32, priv end: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Entry { pub key: u32, pub value: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Stream {
+    pub class: Option<ClassExtensions>
+    /// Where the eight bytes of the final `None` are.
+    pub terminator: u32
+    priv at: u32
+    priv end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Record {
+    pub tag: Tag
+    /// The node of the value.
+    pub value: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Fields { priv at: u32, priv end: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct NamedValue { pub name: Text, pub value: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Instance {
+    /// The package index of the struct type.
+    pub object: i32
+    pub at: u32
+    pub len: u32
+    pub value: Option<u32>
+}
+
+@derive(Copy, Eq, Show)
+pub struct FText {
+    pub source: Text
+    pub history: History
+    priv at: u32
+    priv end: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Arg { pub kind: ArgKind, pub name: Option<Text>, pub value: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Packed { pub elem: Elem, pub count: u32, pub at: u32 }
+
+/// The index just past the value at `at`.
+@inline
+pub fn Doc.next(d: Doc, at: u32) -> u32 {
+    let i = at
+    while true {
+        let n = d.nodes[i]
+        match n.kind {
+            .Stream | .Record | .Array | .Set | .Map | .Fields | .Instance | .FText => { return n.a }
+            .Field | .Arg => { i += 1 }
+            _ => { return i + 1 }
+        }
+    }
+    0
+}
+
+/// The value at `at`, which must be the node of a value. Iterators and `close`d builders give those.
+pub fn Read.value(r: Read, at: u32) -> Value {
+    let n = r.doc.nodes[at]
+    match n.kind {
+        .Bool => .Bool(n.a != 0),
+        .Int => .Int(wide(n).to_i64()),
+        .UInt => .UInt(wide(n)),
+        .Float => .Float(n.a),
+        .Double => .Double(wide(n)),
+        .DateTime => .DateTime(wide(n).to_i64()),
+        .Name => .Name(NameRef { index: n.a, number: n.b }),
+        .Enum => .Enum(NameRef { index: n.a, number: n.b }),
+        .Object => .Object(n.a.to_i32()),
+        .Str => .Str(Text { start: n.a, len: n.b }),
+        .SoftPath => .SoftPath(Text { start: n.a, len: n.b }),
+        .ListedPath => .ListedPath(n.a),
+        .Guid => .Guid(Guid.load(r.input, n.a)),
+        .Color => .Color(Color {
+            b: (n.a & 0xFF).to_u8(), g: ((n.a >> 8) & 0xFF).to_u8(), r: ((n.a >> 16) & 0xFF).to_u8(), a: (n.a >> 24).to_u8(),
+        }),
+        .LinearColor => {
+            let g = Guid.load(r.input, n.a)
+            .LinearColor(LinearColor { r: g.a, g: g.b, b: g.c, a: g.d })
+        }
+        .IntPoint => .IntPoint { x: n.a.to_i32(), y: n.b.to_i32() },
+        .Vector => .Vector(triple(r.input, n)),
+        .Rotator => .Rotator(triple(r.input, n)),
+        .FrameRange => .FrameRange {
+            lower: Bound { kind: std.arena.Ordinal.of((n.flag & 15).to_u64()), value: n.a.to_i32() },
+            upper: Bound { kind: std.arena.Ordinal.of((n.flag >> 4).to_u64()), value: n.b.to_i32() },
+        },
+        .RowHandle => .RowHandle { table: n.a.to_i32(), row: NameRef { index: n.b, number: n.c } },
+        .Array => .Array(Items { count: n.b, at: at + 1, end: n.a }),
+        .Set => .Set(Items { count: n.b, at: at + 1, end: n.a }),
+        .Map => .Map(Entries { count: n.b, at: at + 1, end: n.a }),
+        .Packed => .Packed(Packed { elem: std.arena.Ordinal.of(n.flag.to_u64()), count: n.b, at: n.a }),
+        .Stream => {
+            let class: Option<ClassExtensions> = .None
+            if (n.half & 1) != 0 {
+                let operation: Option<u8> = if (n.half & 2) != 0 { .Some((n.half >> 8).to_u8()) } else { .None }
+                class = .Some(ClassExtensions { flags: n.flag, operation })
+            }
+            .Stream(Stream { class, terminator: n.b, at: at + 1, end: n.a })
+        }
+        .Fields => .Fields(Fields { at: at + 1, end: n.a }),
+        .Instance => {
+            let rest = r.doc.nodes[at.to_u64() + 1]
+            let value: Option<u32> = if n.a > at + 2 { .Some(at + 2) } else { .None }
+            .Instance(Instance { object: n.b.to_i32(), at: rest.a, len: rest.b, value })
+        }
+        .FText => .FText(FText { source: Text { start: n.b, len: n.c }, history: std.arena.Ordinal.of(n.flag.to_u64()), at: at + 1, end: n.a }),
+        .Raw => {
+            let reason: RawReason = std.arena.Ordinal.of(n.flag.to_u64())
+            if n.half == 1 { return .Raw(Raw { reason, instance: .Some(PackageIndex { raw: n.b.to_i32() }) }) }
+            .Raw(Raw { reason, history: (n.b & 0xFF).to_u8().to_i8(), kept: n.a })
+        }
+        .Record | .Rest | .Field | .Arg => {
+            // Not a value: the caller holds an index that no iterator gave it.
+            assert false
+            .Bool(false)
+        }
+    }
+}
+
+@inline
+priv fn wide(n: Node) -> u64 { n.a.to_u64() | (n.b.to_u64() << 32) }
+
+priv fn triple(input: [u8], n: Node) -> Triple {
+    let at = n.a.to_u64()
+    if n.flag == 8 {
+        return Triple { x: std.bytes.load_u64_le(input, at), y: std.bytes.load_u64_le(input, at + 8), z: std.bytes.load_u64_le(input, at + 16) }
+    }
+    Triple {
+        x: widen(std.bytes.load_u32_le(input, at)),
+        y: widen(std.bytes.load_u32_le(input, at + 4)),
+        z: widen(std.bytes.load_u32_le(input, at + 8)),
+    }
+}
+
+/// The bits of an `f32` as the bits of the same `f64`. A signalling NaN becomes quiet.
+priv fn widen(bits: u32) -> u64 { std.f32.from_bits(bits).to_f64().to_bits() }
+
+/// A number of any width as an `f64`, for display and rough arithmetic. `.None` for other values.
+pub fn Value.number(v: Value) -> Option<f64> {
+    match v {
+        .Int(i) => .Some(i.to_f64()),
+        .UInt(u) => .Some(u.to_f64()),
+        .Float(bits) => .Some(std.f32.from_bits(bits).to_f64()),
+        .Double(bits) => .Some(std.f64.from_bits(bits)),
+        _ => .None,
+    }
+}
+
+/// The bytes of a text in this document, always valid UTF-8.
+pub fn Read.text(r: Read, t: Text) -> [u8] from { r } { t.bytes(r.input, r.doc.pool) }
+
+/// The next value's node, or nothing at the end.
+@inline
+pub fn Items.next(mut it: Items, r: Read) -> Option<u32> {
+    if it.at >= it.end { return .None }
+    let at = it.at
+    it.at = r.doc.next(at)
+    .Some(at)
+}
+
+@inline
+pub fn Entries.next(mut it: Entries, r: Read) -> Option<Entry> {
+    if it.at >= it.end { return .None }
+    let key = it.at
+    let value = r.doc.next(key)
+    it.at = r.doc.next(value)
+    .Some(Entry { key, value })
+}
+
+@inline
+pub fn Stream.next(mut it: Stream, r: Read) -> Option<Record> {
+    if it.at >= it.end { return .None }
+    let record = r.record(it.at)
+    it.at = r.doc.nodes[it.at].a
+    .Some(record)
+}
+
+@inline
+pub fn Fields.next(mut it: Fields, r: Read) -> Option<NamedValue> {
+    if it.at >= it.end { return .None }
+    let n = r.doc.nodes[it.at]
+    let value = it.at + 1
+    it.at = r.doc.next(value)
+    .Some(NamedValue { name: Text { start: n.a, len: n.b }, value })
+}
+
+@inline
+priv fn Read.record(r: Read, at: u32) -> Record {
+    let head = r.doc.nodes[at]
+    let rest = r.doc.nodes[at.to_u64() + 1]
+    let extra = head.half.to_u32() | (rest.half.to_u32() << 16)
+    let tag = Tag {
+        name: NameRef { index: head.b, number: head.c }, type_id: TypeId { index: rest.a },
+        at: rest.b, len: rest.c, extra, flags: head.flag,
+    }
+    Record { tag, value: at + 2 }
+}
+
+/// The rare parts of a record's tag; all defaults when it has none.
+pub fn Read.extra(r: Read, record: Record) -> Extra {
+    if record.tag.extra == 0 { return Extra {} }
+    r.doc.extras[record.tag.extra.to_u64() - 1]
+}
+
+/// The first record with the unnumbered name `sym`.
+pub fn Stream.find(s: Stream, r: Read, sym: Sym) -> Option<Record> {
+    let it = s
+    while it.next(r) is .Some(record) {
+        if sym != .Other && r.names.sym(record.tag.name) == sym { return .Some(record) }
+    }
+    .None
+}
+
+/// The first record named exactly `name`, number included.
+pub fn Stream.find_named(s: Stream, r: Read, name: view str) -> Option<Record> {
+    let it = s
+    while it.next(r) is .Some(record) {
+        if r.names.is(r.input, record.tag.name, name) { return .Some(record) }
+    }
+    .None
+}
+
+/// A part of a text: namespace, key and notes, or table and key, or the format of a formatted text.
+pub fn FText.part(t: FText, r: Read, i: u32) -> Option<u32> {
+    let at = t.at
+    for _ in 0..i {
+        if at >= t.end { return .None }
+        at = r.doc.next(at)
+    }
+    if at >= t.end || r.doc.nodes[at].kind == .Arg { return .None }
+    .Some(at)
+}
+
+/// The arguments of a formatted text. Loop with [[Args.next]].
+@derive(Copy, Eq, Show)
+pub struct Args { priv at: u32, priv end: u32 }
+
+pub fn FText.args(t: FText, r: Read) -> Args {
+    if t.history != .NamedFormat && t.history != .OrderedFormat { return Args { at: 0, end: 0 } }
+    Args { at: r.doc.next(t.at), end: t.end }
+}
+
+pub fn Args.next(mut it: Args, r: Read) -> Option<Arg> {
+    if it.at >= it.end { return .None }
+    let n = r.doc.nodes[it.at]
+    let value = it.at + 1
+    it.at = r.doc.next(value)
+    let name: Option<Text> = if n.half != 0 { .Some(Text { start: n.a, len: n.b }) } else { .None }
+    .Some(Arg { kind: std.arena.Ordinal.of(n.flag.to_u64()), name, value })
+}
+
+/// Element `i` of any kind, as the value it would have as a node of its own.
+@inline
+pub fn Packed.get(p: Packed, r: Read, i: u32) -> Option<Value> {
+    if i >= p.count { return .None }
+    let at = p.at.to_u64() + i.to_u64() * p.elem.width().to_u64()
+    let d = r.input
+    .Some(match p.elem {
+        .Int8 => .Int(d[at].to_i8().to_i64()),
+        .Int16 => .Int(std.bytes.load_u16_le(d, at).to_i16().to_i64()),
+        .Int32 => .Int(std.bytes.load_i32_le(d, at).to_i64()),
+        .Int64 => .Int(std.bytes.load_u64_le(d, at).to_i64()),
+        .UInt8 => .UInt(d[at].to_u64()),
+        .UInt16 => .UInt(std.bytes.load_u16_le(d, at).to_u64()),
+        .UInt32 => .UInt(std.bytes.load_u32_le(d, at).to_u64()),
+        .UInt64 => .UInt(std.bytes.load_u64_le(d, at)),
+        .Float => .Float(std.bytes.load_u32_le(d, at)),
+        .Double => .Double(std.bytes.load_u64_le(d, at)),
+        .Object => .Object(std.bytes.load_i32_le(d, at)),
+        .Guid => .Guid(Guid.load(d, at.to_u32())),
+    })
+}
+
+/// Element `i` of a signed integer array.
+@inline
+pub fn Packed.int(p: Packed, r: Read, i: u32) -> Option<i64> {
+    if p.get(r, i) is .Some(.Int(v)) { return .Some(v) }
+    .None
+}
+
+/// Element `i` of an unsigned integer array.
+@inline
+pub fn Packed.uint(p: Packed, r: Read, i: u32) -> Option<u64> {
+    if p.get(r, i) is .Some(.UInt(v)) { return .Some(v) }
+    .None
+}
+
+/// The bits of element `i` of a `Float` array.
+@inline
+pub fn Packed.float(p: Packed, r: Read, i: u32) -> Option<u32> {
+    if p.elem != .Float || i >= p.count { return .None }
+    .Some(std.bytes.load_u32_le(r.input, p.at.to_u64() + i.to_u64() * 4))
+}
+
+/// All elements as the bytes in the file, little-endian.
+pub fn Packed.bytes(p: Packed, r: Read) -> [u8] from { r } {
+    let at = p.at.to_u64()
+    r.input[at..at + p.count.to_u64() * p.elem.width().to_u64()]
+}

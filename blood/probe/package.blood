@@ -1,0 +1,7 @@
+/// The parser as a library for C and WebAssembly, for comparing sizes with Rust.
+Package {
+    name: "dump"
+    deps: [Dep { name: "uasset", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["uasset_*"] }
+}

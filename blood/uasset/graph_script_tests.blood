@@ -1,0 +1,212 @@
+namespace uasset
+
+priv const END: u8 = script_token.END_OF_SCRIPT
+
+/// The texts of a script, each as its history and words, or the error.
+priv fn Sample.walk(mut s: Sample, script: [u8]) -> str fails { Failure } {
+    s.input.truncate(s.from)
+    s.input.push_bytes(script)
+    let input = s.input.view_of()
+    let whole = cursor.Cur.over(input)?
+    let c = whole.child(s.from, script.len, .Whole)?
+    s.w.doc.trail.push(.Object)
+    let said = ""
+    let read = try s.w.script(c)
+    match read {
+        .Ok(texts) => {
+            assert s.w.doc.trail.len() == 1
+            let r = s.w.doc.read(input, s.w.pack.names, s.w.types)
+            for i in texts.from.to_u64()..texts.to.to_u64() {
+                let .FText(text) = r.value(s.w.details.texts[i]) else { continue }
+                said.push("${std.text.from_utf8_lossy(r.text(text.source))}")
+                for part in 0u32..3 {
+                    if text.part(r, part) is .Some(at) && r.value(at) is .Str(t) { said.push("|${std.text.from_utf8_lossy(r.text(t))}") }
+                }
+                said.push(";")
+            }
+        }
+        .Err(f) => { said = Scene { input, names: s.w.pack.names, pool: s.w.doc.pool, object: "Script" }.error(f, s.w.doc.trail.active()) }
+    }
+    s.w.clear()
+    said
+}
+
+priv fn put_literal(mut b: std.bytes.Bytes, kind: u8, parts: [str]) {
+    b.push_byte(0x29)
+    b.push_byte(kind)
+    for part in parts { put_constant(mut b, part) }
+}
+
+priv fn put_constant(mut b: std.bytes.Bytes, part: view str) {
+    b.push_byte(script_token.STRING)
+    b.push_str(part)
+    b.push_byte(0)
+}
+
+test "every kind of text literal reads, before and after notes came" {
+    for main in [Option<i32>.None, .Some(259), .Some(268)] {
+        let s = Sample.new(1018)?
+        if main is .Some(version) { s.set_custom(custom.FORTNITE_MAIN, version) }
+        let has_notes = main == .Some(268)
+        let later: u8 = if has_notes { 1 } else { 0 }
+        let b = std.bytes.Bytes.new()
+        put_literal(mut b, 1, ["Open", "Key", "Space"])
+        if has_notes { put_literal(mut b, 2, ["Close", "Key2", "", "A note"]) }
+        put_literal(mut b, 0, [])
+        b.push_byte(0x29)
+        b.push_byte(2 + later)
+        b.push_byte(script_token.UNICODE_STRING)
+        for unit in [0xDCu16, 0x732B, 0xD83D, 0xDE00, 0] { b.push_u16_le(unit) }
+        put_literal(mut b, 3 + later, ["Literal"])
+        b.push_byte(0x29)
+        b.push_byte(4 + later)
+        b.push_u32_le(0)
+        put_constant(mut b, "ST_Menu")
+        put_constant(mut b, "Resume")
+        b.push_byte(END)
+        let notes = if has_notes { "Close||Key2|A note;" } else { "" }
+        assert s.walk(b.view_of())? == "Open|Space|Key|;$notes\u{DC}\u{732B}\u{1F600};Literal;|ST_Menu|Resume;"
+        for end in 0..b.len() { assert !s.walk(b.view_of()[..end])?.ends_with(";") }
+        let unknown: [u8; 3] = [0x29, 5 + later, END]
+        assert s.walk(unknown)?.contains("unknown text literal type ${5 + later}")
+    }
+}
+
+test "texts are found inside calls, contexts and switches" {
+    let s = Sample.new(1018)?
+    s.set_custom(custom.RELEASE, 32)
+    let b = std.bytes.Bytes.new()
+    // `Context` of `Self`, whose result is a property with an owner, calls a function by name.
+    b.push_bytes([0x19, 0x17])
+    b.push_u32_le(7)
+    b.push_u32_le(1)
+    b.push_u64_le(0)
+    put_i32(mut b, -1)
+    b.push_byte(0x1B)
+    b.push_u64_le(0)
+    put_literal(mut b, 1, ["Call", "A", ""])
+    b.push_byte(0x16)
+    // A switch with one case.
+    b.push_bytes([0x69, 1, 0, 0, 0, 0, 0, 0x25, 0x25, 0, 0, 0, 0])
+    put_literal(mut b, 1, ["Case", "B", ""])
+    put_literal(mut b, 1, ["Default", "C", ""])
+    b.push_byte(0x23)
+    for _ in 0..3 { b.push_u64_le(0) }
+    b.push_byte(END)
+    assert s.walk(b.view_of())? == "Call||A|;Case||B|;Default||C|;"
+    for i in 0..mutant_count(b.len(), 1) { let _ = s.walk(mutant(b.view_of(), 1, i).view_of())? }
+}
+
+test "what a script cannot say is refused" {
+    let s = Sample.new(1018)?
+    assert s.walk([0x0E, END])?.contains("unsupported bytecode 0x0E")
+    // A function without a script has no end either.
+    assert s.walk([])? == ""
+    assert s.walk([0x0B])?.contains("EX_EndOfScript")
+    assert s.walk([0x00, 0xFF, 0xFF, 0xFF, 0x7F])?.contains("field path has 2147483647 names")
+    assert s.walk([0x29, 2, 0x25, END])?.contains("bytecode 0x25, not a string constant")
+    assert s.walk([0x34, 0, 0xD8, 0, 0, END])?.contains("surrogate")
+    // A failed read is named by where it began, and says so.
+    assert s.walk([0x1D, 0, 0])? == "MalformedData at byte ${s.from + 1} while reading Script.Script@${s.from + 1}: target ${s.from + 5} is outside bounded span ${s.from}..${s.from + 3}"
+}
+
+test "expressions nest 512 deep and no deeper" {
+    let s = Sample.new(1018)?
+    for depth in [511u64, 512, 100000] {
+        let b = std.bytes.Bytes.new()
+        // `Return` around `Nothing`.
+        for _ in 0..depth { b.push_byte(0x04) }
+        b.push_byte(0x0B)
+        b.push_byte(END)
+        assert (s.walk(b.view_of())? == "") == (depth == 511)
+    }
+}
+
+/// A function's data after its properties: no GUID, one child, `fields`, the script and the flags.
+priv fn function_data(fields: [u8], field_count: u32, script: [u8]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for word in [0u32, 0, 1, 0, field_count] { b.push_u32_le(word) }
+    b.push_bytes(fields)
+    b.push_u32_le(99)
+    b.push_u32_le(script.len.to_u32())
+    b.push_bytes(script)
+    // A network function: flags, the unused offset, and the event graph.
+    b.push_u32_le(0x40)
+    b.push_u16_le(0)
+    b.push_u64_le(0)
+    b
+}
+
+priv fn put_field(mut b: std.bytes.Bytes, kind: u32) {
+    put_name(mut b, kind, 0)
+    put_name(mut b, THING, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_u32_le(4)
+    b.push_u64_le(0)
+    b.push_u16_le(0)
+    put_name(mut b, NONE, 0)
+    b.push_byte(0)
+}
+
+priv fn function_outcome(mut w: Decoder, d: Draft, data: [u8]) -> str fails { Failure } {
+    let file = d.with_data(data)
+    let input = file.view_of()
+    w.pack.read(input)?
+    w.begin(input)
+    let place = w.pack.exports.serial(input, 0)
+    let from = place.offset.to_u32() + (if d.v.ue5 >= 1011 { 9u32 } else { 8 })
+    let object = Object { guid: .None, properties: 0, native: .None, tail: Span { at: from, len: data.len.to_u32() } }
+    let read = try w.function_texts(input, 0, object)
+    match read {
+        .Ok(texts) => "texts ${texts.len()}",
+        .Err(f) => Scene { input, names: w.pack.names, pool: w.doc.pool, object: "Function" }.error(f, w.doc.trail.active()),
+    }
+}
+
+test "a function's script is found behind its fields" {
+    let w = test_decoder()
+    for version in [0i32, 1018] {
+        let d = node_draft(version, "/Script/CoreUObject", "Function")
+        // Fields name their types.
+        d.names[OTHER_PATH.to_u64()] = "ArrayProperty"
+        d.names[TITLE.to_u64()] = "IntProperty"
+        let script = std.bytes.Bytes.new()
+        put_literal(mut script, 1, ["Words", "Key", ""])
+        script.push_byte(END)
+        let fields = std.bytes.Bytes.new()
+        put_field(mut fields, OTHER_PATH)
+        put_field(mut fields, TITLE)
+        put_name(mut fields, NONE, 0)
+        let data = function_data(fields.view_of(), 2, script.view_of())
+        assert function_outcome(mut w, d, data.view_of())? == "texts 1"
+        for i in 0..mutant_count(data.len(), 1) {
+            let said = function_outcome(mut w, d, mutant(data.view_of(), 1, i).view_of())?
+            if i < data.len() - 1 { assert !said.starts_with("texts") }
+        }
+        data.push_byte(0)
+        assert function_outcome(mut w, d, data.view_of())?.contains("left 1 trailing bytes")
+        // Arrays of arrays.
+        let deep = std.bytes.Bytes.new()
+        for _ in 0..80 { put_field(mut deep, OTHER_PATH) }
+        assert !function_outcome(mut w, d, function_data(deep.view_of(), 1, script.view_of()).view_of())?.starts_with("texts")
+    }
+}
+
+test "an open expression takes at most 32 bytes" {
+    assert std.mem.size_of<Expression>() <= 32
+}
+
+test "a string that is no text literal needs no room, and is checked all the same" {
+    let s = Sample.new(1018)?
+    s.w.doc.pool.limit = 0
+    // Latin-1 and UTF-16, both of which a kept text would have to convert.
+    assert s.walk([0x1F, 0xE9, 0, 0x34, 0xA9, 0x03, 0x3D, 0xD8, 0x00, 0xDE, 0, 0, END])? == ""
+    for bad in [[0x00u8, 0xD8, 0x41, 0x00], [0x00, 0xDC, 0x41, 0x00], [0x00, 0xD8, 0x00, 0xD8], [0x41, 0x00, 0x00, 0xD8]] {
+        let script: [u8; 8] = [0x34, bad[0], bad[1], bad[2], bad[3], 0, 0, END]
+        assert s.walk(script)?.contains("byte ${s.from + 7}: unicode string constant is invalid UTF-16")
+        // Without an end, that is what is wrong.
+        assert s.walk(script[..5])?.contains("requested 2 bytes with only 0 remaining")
+    }
+}

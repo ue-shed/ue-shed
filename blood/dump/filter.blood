@@ -1,0 +1,90 @@
+/// The filter of `--text-filter`: the properties that can hold text, and two that text tools read by name.
+namespace dump
+
+/// Where each group of [[text_words]] ends.
+const TYPES_END: u32 = 26
+const PLAIN_END: u32 = 88
+const CHANNELS_END: u32 = 90
+const PIN_END: u32 = 91
+const NIAGARA_END: u32 = 96
+
+const MOVIE_SCENE: u32 = 96
+const ENGINE: u32 = 97
+const NIAGARA: u32 = 98
+const CORE: u32 = 99
+
+pub fn text_filter() -> uasset.Filter {
+    uasset.Filter {
+        names: ["Nodes", "GeneratedClass"], words: text_words(), keep: .Some(may_hold_text), may_keep: .Some(may_be_text)
+        omit: true, pin_texts_only: true, omit_bulk: true,
+    }
+}
+
+fn text_words() -> Vec<str> {
+    [
+        // Property types without text, whatever their parameters.
+        "BoolProperty", "ByteProperty", "EnumProperty", "IntProperty", "Int8Property", "Int16Property",
+        "Int64Property", "UInt16Property", "UInt32Property", "UInt64Property", "FloatProperty",
+        "DoubleProperty", "NameProperty", "StrProperty", "ObjectProperty", "ClassProperty",
+        "WeakObjectProperty", "LazyObjectProperty", "SoftObjectProperty", "SoftClassProperty",
+        "InterfaceProperty", "DelegateProperty", "MulticastDelegateProperty",
+        "MulticastInlineDelegateProperty", "MulticastSparseDelegateProperty", "FieldPathProperty",
+        // Structs of `/Script/CoreUObject` without text.
+        "Guid", "SoftObjectPath", "SoftClassPath", "Vector", "Vector2D", "Vector4", "Rotator", "Quat",
+        "Plane", "Matrix", "Box", "Box2D", "IntPoint", "IntVector", "Color", "LinearColor", "DateTime",
+        "Timespan", "FrameNumber", "FrameRate", "Vector3f", "Vector3d", "Vector2f", "Vector4f", "Vector4d",
+        "Quat4f", "Quat4d", "Rotator3f", "Rotator3d", "Box3f", "Box3d", "Box2f", "Plane4f", "Plane4d",
+        "Matrix44f", "Matrix44d", "Transform", "Transform3f", "Transform3d", "FrameTime", "IntVector2",
+        "IntVector4", "Int32Point", "Int64Point", "UintPoint", "Uint32Point", "Uint64Point", "Int32Vector2",
+        "Int64Vector2", "Uint32Vector2", "Uint64Vector2", "UintVector2", "Int32Vector", "Int64Vector",
+        "Uint32Vector", "Uint64Vector", "UintVector", "Int32Vector4", "Int64Vector4", "Uint32Vector4",
+        "Uint64Vector4", "UintVector4",
+        // Structs of the first three modules at the end, without text.
+        "MovieSceneFloatChannel", "MovieSceneDoubleChannel",
+        "EdGraphPinType",
+        "NiagaraVariable", "NiagaraVariableBase", "NiagaraVariableWithOffset", "NiagaraTypeDefinition",
+        "NiagaraTypeDefinitionHandle",
+        "/Script/MovieScene", "/Script/Engine", "/Script/Niagara", "/Script/CoreUObject",
+    ]
+}
+
+priv fn may_be_text(g: uasset.Glance) -> bool {
+    if g.word(g.type_name) is .Some(word) { return word >= TYPES_END }
+    true
+}
+
+/// A struct with an identity of its own is not the engine's, whatever its name.
+priv fn may_hold_text(q: uasset.Question) -> bool {
+    if q.tag.extra.struct_guid is .Some(guid) && !guid.is_zero() { return true }
+    type_may_hold_text(q, q.tag.type_id)
+}
+
+priv fn type_may_hold_text(q: uasset.Question, id: uasset.TypeId) -> bool {
+    match q.types.sym(id) {
+        .ArrayProperty | .SetProperty | .OptionalProperty => {
+            let .Some(inner) = q.types.param(id, 0) else { return true }
+            type_may_hold_text(q, inner)
+        }
+        .MapProperty => {
+            if q.types.param_count(id) != 2 { return true }
+            for i in 0u32..2 {
+                if q.types.param(id, i) is .Some(inner) && type_may_hold_text(q, inner) { return true }
+            }
+            false
+        }
+        .StructProperty => {
+            let .Some(inner) = q.types.param(id, 0) else { return true }
+            struct_may_hold_text(q, inner)
+        }
+        _ => !(q.word(q.types.name(id)) is .Some(word) && word < TYPES_END),
+    }
+}
+
+/// `id` is a struct's name, whose parameter is its module. Older tags save no module.
+priv fn struct_may_hold_text(q: uasset.Question, id: uasset.TypeId) -> bool {
+    let .Some(word) = q.word(q.types.name(id)) else { return true }
+    if word < TYPES_END || word >= NIAGARA_END { return true }
+    let .Some(module) = q.types.param(id, 0) else { return false }
+    let owner = if word < PLAIN_END { CORE } else if word < CHANNELS_END { MOVIE_SCENE } else if word < PIN_END { ENGINE } else { NIAGARA }
+    q.word(q.types.name(module)) != .Some(owner)
+}

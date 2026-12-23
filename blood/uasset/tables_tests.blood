@@ -1,0 +1,95 @@
+namespace uasset
+
+test "a package index names a row of either table" {
+    assert PackageIndex { raw: 0 }.target() == .Null
+    assert PackageIndex { raw: 1 }.target() == .Export { index: 0 }
+    assert PackageIndex { raw: -1 }.target() == .Import { index: 0 }
+    assert PackageIndex { raw: std.i32.MIN }.target() == .Import { index: 0x7FFF_FFFF }
+    assert PackageIndex { raw: std.i32.MAX }.target() == .Export { index: 0x7FFF_FFFE }
+    assert PackageIndex.of_import(6).raw == -7 && PackageIndex.of_export(6).raw == 7
+}
+
+/// The draft at 522/1018 with a 32-bit value written into a row of a table.
+fn with_field(exports: bool, row: u64, field: u64, value: u32) -> str {
+    let file = Draft.new(522, 1018).build()
+    let p = Package.new()
+    if package_outcome(mut p, file.view_of(), file.len()) != "ok" { return "the draft is broken" }
+    let table = if exports { p.summary.exports.offset } else { p.summary.imports.offset }
+    file.put_u32_le(table.to_u64() + row * (if exports { 112u64 } else { 40 }) + field, value)
+    let said = package_outcome(mut p, file.view_of(), file.len() + 100)
+    // Offsets are relative to the table, so the words do not depend on what precedes it.
+    said.replace("byte ${table.to_u64() + row * (if exports { 112u64 } else { 40 }) + field} ", "byte HERE ")
+}
+
+test "a bad row names its first bad field" {
+    assert with_field(false, 1, 0, 99) == "MalformedData while reading Imports[1].ClassPackage: name index 99 is outside name map"
+    assert with_field(false, 1, 0, 0x8000_0000) == "MalformedData at byte HERE while reading Imports[1].ClassPackage.NameIndex: name index must be non-negative, got -2147483648"
+    assert with_field(false, 0, 24, 0xFFFF_FFFF) == "MalformedData at byte HERE while reading Imports[0].ObjectName.Number: name number must be non-negative, got -1"
+    assert with_field(false, 0, 28, 9) == "MalformedData while reading Imports[0].PackageName: name index 9 is outside name map"
+    assert with_field(false, 1, 36, 2) == "MalformedData at byte HERE while reading Imports[1].bImportOptional: serialized bool must be 0 or 1, got 2"
+    assert with_field(true, 1, 16, 9) == "MalformedData while reading Exports[1].ObjectName: name index 9 is outside name map"
+    assert with_field(true, 0, 44, 7) == "MalformedData at byte HERE while reading Exports[0].bForcedExport: serialized bool must be 0 or 1, got 7"
+    assert with_field(true, 0, 72, 2) == "MalformedData at byte HERE while reading Exports[0].bGeneratePublicHash: serialized bool must be 0 or 1, got 2"
+    assert with_field(true, 1, 100, 0x8000_0000).starts_with("MalformedData at byte ")
+}
+
+test "exports must lie inside the file" {
+    let p = Package.new()
+    let d = Draft.new(522, 1018)
+    let end = d.build().len()
+    d.exports[1] = DraftExport { name: PART, at: 60 }
+    let file = d.build()
+    assert package_outcome(mut p, file.view_of(), end)
+        == "MalformedData at byte ${end - 4} while reading Exports[1].SerialOffset: export span ends at ${end + 4}, outside file length $end"
+    // The end of a file that is not here counts, and nothing overflows.
+    assert package_outcome(mut p, file.view_of(), end + 4) == "ok"
+    d.exports[1] = DraftExport { name: PART, size: std.i64.MAX, at: 0 }
+    let far = d.build()
+    assert package_outcome(mut p, far.view_of(), end).contains("export span ends at 9223372036854")
+    d.exports[1] = DraftExport { name: PART, size: -1 }
+    let negative = d.build()
+    assert package_outcome(mut p, negative.view_of(), end).contains("Exports[1].SerialSize: value must be non-negative, got -1")
+}
+
+test "counts are refused before anything is allocated" {
+    let p = Package.new()
+    let file = Draft.new(522, 1018).build()
+    p.read(file.view_of())?
+    let count = std.bytes.Bytes.new()
+    count.push_u32_le(p.summary.names.count)
+    count.push_u32_le(p.summary.names.offset)
+    let at = std.bytes.find(file.view_of(), 0, file.len(), count.view_of())
+    file.put_u32_le(at, 1_000_001)
+    let names = p.summary.names.offset
+    assert package_outcome(mut p, file.view_of(), file.len())
+        == "MalformedData at byte $names while reading Names.Count: count 1000001 exceeds element limit 1000000"
+    file.put_u32_le(at, 1_000_000)
+    assert package_outcome(mut p, file.view_of(), file.len()).contains("while reading Names.Count: minimum serialized size 4000000 exceeds")
+}
+
+test "a table outside the input is placed where the table before it ended" {
+    let d = Draft.new(522, 1018)
+    for _ in 0..40 { d.gathered.push_byte(0) }
+    let file = d.build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let .Some(soft) = p.summary.soft_object_paths else { fail Failure.unplaced(.SummaryPastHeader, .Whole) }
+    let imports = p.summary.imports.offset.to_u64()
+    // The names end where the soft paths start, which have no say in it.
+    assert package_outcome(mut p, file.view_of()[..imports - 1], file.len())
+        == "MalformedData at byte ${soft.offset} while reading Imports: target $imports is outside bounded span 0..${imports - 1}"
+}
+
+test "a table that cannot be reached is reported from the end of the one before" {
+    let file = Draft.new(522, 1018).build()
+    let p = Package.new()
+    p.read(file.view_of())?
+    let table = p.summary.exports
+    // The summary has the count and offset side by side.
+    let at: u64 = 0
+    while std.bytes.load_u32_le(file.view_of(), at) != table.count || std.bytes.load_u32_le(file.view_of(), at + 4) != table.offset { at += 1 }
+    file.put_u32_le(at + 4, file.len().to_u32() + 9)
+    // The exports follow the imports.
+    let said = package_outcome(mut p, file.view_of(), file.len() + 100)
+    assert said.contains("at byte ${table.offset} while reading Exports")
+}

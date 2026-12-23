@@ -1,0 +1,84 @@
+/// `FInstancedStruct`: a value that says its own type.
+namespace uasset
+
+/// `FInstancedStruct`: a struct's type and its value, in a stated number of bytes.
+pub fn Decoder.instanced_struct(mut w: Decoder, mut c: cursor.Cur, scope: Scope) -> bool fails { Failure } {
+    if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.InstanceDepth, .Whole) }
+    if w.pack.summary.versions.ue5 != LATEST_UE5 { fail c.fault(.InstanceVersion, .Whole) }
+    if w.pack.summary.custom_version(.InstancedStruct) != .Some(0) { fail c.fault(.InstanceCustomVersion, .Whole) }
+    let type_index = PackageIndex { raw: c.i32(.StructType)? }
+    let size = c.i32(.SerialSize)?
+    if size < 0 { fail c.fault(.NegativeInstanceSize, .Whole) }
+    let payload = c.take(size.to_u64(), .Whole)?
+    let at = w.doc.open_instance(type_index.raw, payload.at(), size.to_u32())
+    if !type_index.is_null() {
+        let nested = w.nested(scope)
+        w.instance_value(payload, type_index, nested)?
+    } else if size != 0 {
+        w.doc.raw_instance(type_index)
+    }
+    w.doc.close(at)
+    true
+}
+
+/// What an instance's type decides about reading its payload.
+@derive(Copy)
+struct InstanceType {
+    recipe: Recipe
+    /// Without its package, as [[Decoder.known_struct]] wants it.
+    name: Sym
+    /// `IntPoint` or `Guid`, which have a decoder but no recipe.
+    is_core: bool
+}
+
+/// Worked out once per type, because every instance in a package can name the same long path. `.None` for
+/// an index that points nowhere.
+fn Decoder.instance_type(mut w: Decoder, input: [u8], index: PackageIndex) -> Option<InstanceType> {
+    if !w.pack.has_index(index) { return .None }
+    let imports = w.pack.imports.len().to_u64()
+    let at: u64 = match index.target() {
+        .Null => { return .None }
+        .Import(i) => i.to_u64(),
+        .Export(i) => imports + i.to_u64(),
+    }
+    if w.instance_types.is_empty() {
+        for _ in 0..imports + w.pack.exports.len().to_u64() { w.instance_types.push(.None) }
+    }
+    if w.instance_types[at] is .None {
+        let path = std.bytes.Bytes.new()
+        let _ = w.pack.push_path(input, index, mut path)
+        w.instance_types[at] = .Some(InstanceType.at_path(path.view_of()))
+    }
+    w.instance_types[at]
+}
+
+priv fn InstanceType.at_path(path: [u8]) -> InstanceType {
+    let from = path.len
+    while from > 0 && path[from - 1] != '.' { from -= 1 }
+    InstanceType {
+        recipe: Recipe.at_path(path)
+        name: Sym.of(path[from..])
+        is_core: std.bytes.eq(path, b"/Script/CoreUObject.IntPoint") || std.bytes.eq(path, b"/Script/CoreUObject.Guid")
+    }
+}
+
+priv fn Decoder.instance_value(mut w: Decoder, payload: cursor.Cur, type_index: PackageIndex, scope: Scope) fails { Failure } {
+    let .Some(kind) = w.instance_type(payload.input(), type_index) else { fail payload.fault(.UnknownInstanceType, .Whole) }
+    let c = payload
+    if w.follow(mut c, kind.recipe, scope)? || w.struct_by_name(mut c, kind, scope)? {
+        if c.left() != 0 { fail c.fault(.TrailingInstanceBytes, .Whole) }
+        return
+    }
+
+    // A tagged stream describes itself. Any other payload has a layout that only its own code knows.
+    let m = w.mark()
+    let read = try w.stream(mut c, .Other, scope)
+    if read is .Ok(_) && c.left() == 0 { return }
+    if read is .Err(failure) && failure.fault.kind() == .ResourceLimit { fail failure }
+    w.undo(m)
+    w.doc.raw_instance(type_index)
+}
+
+priv fn Decoder.struct_by_name(mut w: Decoder, mut c: cursor.Cur, kind: InstanceType, scope: Scope) -> bool fails { Failure } {
+    if kind.is_core { w.core_struct(mut c, kind.name)? } else { w.known_struct(mut c, kind.name, scope)? }
+}

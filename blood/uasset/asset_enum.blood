@@ -1,0 +1,72 @@
+/// Enums made in the editor.
+namespace uasset
+
+/// The name an enumerator is shown with.
+@derive(Copy)
+struct Shown { name: NameRef, text: Text }
+
+fn Decoder.enum_asset(mut w: Decoder, mut c: cursor.Cur, i: u32) -> EnumAsset fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let _ = guid_before_data(mut c)?
+    let entries = w.enumerators(mut c)?
+    let at = c.at()
+    let form: EnumForm = match c.u8(.CppForm)? {
+        0 => .Regular,
+        1 => .Namespaced,
+        2 => .EnumClass,
+        value => { fail c.fault_at(at.to_u64(), .UnknownEnumForm(value), .Whole) }
+    }
+    if w.pack.summary.has_enum_underlying_type() {
+        let at = c.at()
+        let value = c.u8(.UnderlyingType)?
+        // From `int8` to `uint64`.
+        if value > 7 { fail c.fault_at(at.to_u64(), .UnknownEnumType(value), .Whole) }
+    }
+    check_end(c)?
+    w.collect_shown(c.input(), properties)
+    w.show_enumerators(entries)
+    EnumAsset { form, properties, entries }
+}
+
+priv fn Decoder.enumerators(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { Failure } {
+    let count = c.count(.NamesCount)?
+    charge.room(c, count, 16, .Names)?
+    let from = w.details.enumerators.len().to_u32()
+    w.doc.trail.push(.Item { field: .Names, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Names, index, tail: .Whole })
+        let name = c.name(.Name)?
+        let value = c.i64(.Value)?
+        w.details.enumerators.push(Enumerator { name, value, display_name: .None })
+    }
+    w.doc.trail.pop()
+    Rows { from, to: w.details.enumerators.len().to_u32() }
+}
+
+/// Lists the texts of `DisplayNameMap`, sorted by name and otherwise in their order.
+priv fn Decoder.collect_shown(mut w: Decoder, input: [u8], properties: u32) {
+    w.shown.clear()
+    let .Some(.Map(entries)) = w.saved_value(input, properties, .DisplayNameMap) else { return }
+    let r = w.doc.read(input, w.pack.names, w.types)
+    while entries.next(r) is .Some(entry) {
+        if r.value(entry.key) is .Name(name) && r.value(entry.value) is .FText(text) { w.shown.push(Shown { name, text: text.source }) }
+    }
+    w.shown.sort_by(|a: Shown, b: Shown| -> std.Ordering { std.Ord.cmp(order_of(a.name), order_of(b.name)) })
+}
+
+@inline
+priv fn order_of(name: NameRef) -> u64 { (name.index.to_u64() << 32) | name.number.to_u64() }
+
+priv fn Decoder.show_enumerators(mut w: Decoder, entries: Rows) {
+    if w.shown.is_empty() { return }
+    for i in entries.from..entries.to {
+        let want = order_of(w.details.enumerators[i].name)
+        let from: u64 = 0
+        let to = w.shown.len()
+        while from < to {
+            let middle = from + (to - from) / 2
+            if order_of(w.shown[middle].name) < want { from = middle + 1 } else { to = middle }
+        }
+        if from < w.shown.len() && order_of(w.shown[from].name) == want { w.details.enumerators[i].display_name = .Some(w.shown[from].text) }
+    }
+}

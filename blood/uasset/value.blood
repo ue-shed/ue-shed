@@ -1,0 +1,543 @@
+/// Values by their property type: scalars, structs and whole property streams.
+///
+/// These are the entry points for the other decoders. See `decoder.blood` for what their results mean.
+namespace uasset
+
+/// What the type of a struct decides about reading it. It is worked out once per type and package.
+@derive(Copy)
+priv struct StructKind {
+    /// The struct's own name, and the same when it is one of `/Script/CoreUObject` or its module is
+    /// not known.
+    name: Sym = .Other
+    math: Sym = .Other
+    module: Sym = .Other
+    /// Whether the module is a content package. Only structs made in the editor live in one, and they
+    /// are always saved with tags.
+    is_content: bool = false
+    /// Whether the engine flags the struct as native and still saves it with tags.
+    is_tagged_native: bool = false
+    has_layout: bool = false
+    recipe: Recipe = .None
+}
+
+fn Decoder.struct_kind(mut w: Decoder, input: [u8], t: TypeId) -> StructKind {
+    while w.struct_kinds.len() <= t.index.to_u64() {
+        let next = TypeId { index: w.struct_kinds.len().to_u32() }
+        let kind = w.judge_struct(input, next)
+        w.struct_kinds.push(kind)
+    }
+    w.struct_kinds[t.index]
+}
+
+priv fn Decoder.judge_struct(w: Decoder, input: [u8], t: TypeId) -> StructKind {
+    if w.types.sym(t) != .StructProperty { return StructKind {} }
+    let (has_layout, recipe) = (w.has_layout(input, t), w.recipe(input, t))
+    let .Some(identity) = w.types.param(t, 0) else { return StructKind { has_layout, recipe } }
+    let name = w.types.sym(identity)
+    let .Some(module_type) = w.types.param(identity, 0) else { return StructKind { name, math: name, has_layout, recipe } }
+    let module = w.types.sym(module_type)
+    let path = w.pack.names.base(input, w.types.name(module_type)) ?? b""
+    StructKind {
+        name, module, has_layout, recipe,
+        math: if module == .ScriptCoreUObject { name } else { .Other },
+        is_content: std.bytes.starts_with(path, b"/") && !std.bytes.starts_with(path, b"/Script/"),
+        is_tagged_native: is_tagged_native(module, name),
+    }
+}
+
+/// Structs whose serializer only records a version, or calls the tagged one itself. A container's flag
+/// can also come from its key alone. Taken from the engine's source, 4.27 to 5.8.
+priv fn is_tagged_native(module: Sym, name: Sym) -> bool {
+    match module {
+        .ScriptEngine => match name {
+            .AnimNotifyEvent | .PostProcessSettings | .HierarchicalSimplification | .ConstraintInstance => true,
+            _ => false,
+        },
+        .ScriptSlateCore => name == .FontOutlineSettings,
+        .ScriptNiagara => match name {
+            .NiagaraVariant | .NiagaraTypeDefinition | .VMExternalFunctionBindingInfo => true,
+            _ => false,
+        },
+        .ScriptLandscape => name == .LandscapeLayerComponentData,
+        _ => false,
+    }
+}
+
+fn is_niagara_variable(name: Sym) -> bool {
+    name == .NiagaraVariable || name == .NiagaraVariableBase || name == .NiagaraVariableWithOffset
+}
+
+/// Reads a tagged property stream and its values. `scope` is that of its properties.
+pub fn Decoder.stream(mut w: Decoder, mut c: cursor.Cur, owner: Owner, scope: Scope) -> bool fails { Failure } {
+    let framed = w.frame(mut c, false, scope)?
+    w.materialize(c, framed, owner, scope)?
+}
+
+/// The same for an object's own properties, which newer packages start with a byte of extensions.
+pub fn Decoder.object_stream(mut w: Decoder, mut c: cursor.Cur, owner: Owner, scope: Scope) -> bool fails { Failure } {
+    let framed = w.frame(mut c, true, scope)?
+    w.materialize(c, framed, owner, scope)?
+}
+
+/// Frames the stream at `c` without its values, for [[Decoder.materialize]]. With `omit`, what the filter
+/// declines is not among the tags.
+fn Decoder.frame(mut w: Decoder, mut c: cursor.Cur, is_object: bool, scope: Scope) -> Framed fails { Failure } {
+    let v = w.pack.summary.versions
+    if scope.filtered && w.filter.omit {
+        let judge = Judge { filter: w.filter, names: w.pack.names, input: c.input(), asked: w.asked.view_of() }
+        let framed = judge.frame(mut w.frames, c, v, mut w.types, mut w.doc.trail, is_object)?
+        // The stream ends with the eight bytes of a name.
+        c.follow(framed.terminator + 8)
+        return framed
+    }
+    if is_object { return w.frames.read_object(mut c, v, w.pack.names, mut w.types, mut w.doc.trail)? }
+    w.frames.read(mut c, v, w.pack.names, mut w.types, mut w.doc.trail)?
+}
+
+/// Decodes the values of a stream that was framed already and closes its frames. `c` is any cursor over
+/// the input. For callers that must judge the bytes around a stream before its values.
+pub fn Decoder.materialize(mut w: Decoder, c: cursor.Cur, framed: Framed, owner: Owner, scope: Scope) -> bool fails { Failure } {
+    let stream = w.doc.open_stream(framed)
+    let all = framed.judged || !scope.filtered
+    for i in framed.first..framed.last {
+        let tag = w.frames.tag(i)
+        let wanted = all || w.wants(c.input(), tag, w.frames.extra(tag), scope)
+        if !wanted && w.filter.omit { continue }
+        let record = if tag.extra == 0 { w.doc.open_plain(tag, 0) } else { w.doc.open_record(tag, w.frames.extra(tag)) }
+        if wanted { w.record(c.input(), tag, owner, scope)? } else { w.doc.raw(.NotRequested) }
+        w.doc.close(record)
+    }
+    w.doc.close(stream)
+    w.frames.close(framed)
+    true
+}
+
+/// Writes the one value of a record.
+priv fn Decoder.record(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
+    if (tag.flags & (tag_flag.SKIPPED | tag_flag.BINARY_OR_NATIVE)) == 0 {
+        let at = tag.at.to_u64()
+        match w.types.sym(tag.type_id) {
+            .BoolProperty if tag.len == 0 => {
+                w.doc.bool(tag.has(tag_flag.BOOL_TRUE))
+                return
+            }
+            .IntProperty | .Int32Property if tag.len == 4 => {
+                w.doc.int(std.bytes.load_i32_le(input, at).to_i64())
+                return
+            }
+            .FloatProperty if tag.len == 4 => {
+                w.doc.float(std.bytes.load_u32_le(input, at))
+                return
+            }
+            .DoubleProperty if tag.len == 8 => {
+                w.doc.double(std.bytes.load_u64_le(input, at))
+                return
+            }
+            .ObjectProperty | .ClassProperty | .WeakObjectProperty | .InterfaceProperty if tag.len == 4 => {
+                w.doc.object(std.bytes.load_i32_le(input, at))
+                return
+            }
+            _ => {}
+        }
+    }
+    w.record_in_place(input, tag, owner, scope)?
+}
+
+/// Decodes a payload that has to be used up. What cannot be decoded stays raw, as its mark says.
+priv fn Decoder.record_in_place(mut w: Decoder, input: [u8], tag: Tag, owner: Owner, scope: Scope) fails { Failure } {
+    let m = w.mark()
+    if tag.has(tag_flag.SKIPPED) {
+        w.doc.raw_failure(m.doc, .Rejected, Failure.unplaced(.SkippedSerialization, .Whole), .Detail)
+        return
+    }
+    let body = cursor.Cur.within(input, tag.at.to_u64(), tag.len.to_u64(), .PropertyPayload)?
+    // Only an older package has records that were met.
+    if !w.met.is_empty() && w.declared_again(body, tag, owner, scope) { return }
+    let c = body
+    w.doc.trail.push(.Record(tag.name))
+    let read = try w.payload(mut c, tag, scope)
+    if read is .Ok(true) && c.left() == 0 {
+        w.doc.trail.pop()
+        return
+    }
+    w.record_otherwise(m, body, c, read, tag, owner, scope)?
+}
+
+/// Reads a record as its owner declares it, when it was met before and only that gave its value.
+@inline(never)
+priv fn Decoder.declared_again(mut w: Decoder, body: cursor.Cur, tag: Tag, owner: Owner, scope: Scope) -> bool {
+    if w.met.get_cloned(w.meeting(tag, owner, scope)) != .Some(.Declared) { return false }
+    let c = body
+    w.declared(mut c, tag, owner, scope)
+}
+
+/// Finds another way to read a payload whose ordinary reading ended at `c` with `read`. Without one the
+/// record stays raw.
+@inline(never)
+priv fn Decoder.record_otherwise(
+    mut w: Decoder, m: Moment, body: cursor.Cur, c: cursor.Cur, read: std.Result<bool, Failure>, tag: Tag, owner: Owner, scope: Scope
+) fails { Failure } {
+    let is_legacy = w.pack.summary.versions.has_legacy_tags()
+    let why = w.raw_as
+    let met = w.meeting(tag, owner, scope)
+    let is_known = !w.met.is_empty() && w.met.get_cloned(met) is .Some(_)
+    let is_format = why == .UnsupportedTextHistory(1) || why == .UnsupportedTextHistory(2)
+    let may_be_formatted = !is_known && is_format
+    let may_be_declared = !is_known && is_legacy && w.declaration(tag, owner) is .Some(_)
+    let place: Option<Place> = .None
+    if read is .Err(failure) && !(why is .UnsupportedTextHistory(_)) {
+        if why == .Fails && !is_legacy { fail failure }
+        w.swallow(failure)
+        if !may_be_declared {
+            w.keep_raw(m, failure)
+            return
+        }
+        place = .Some(w.set_aside(c.input()))
+    }
+    w.undo(m)
+    // Not remembered: what is inside reads with a budget, and there this is not tried again.
+    if may_be_formatted && w.formatted(body, tag, scope) { return }
+    let probe = body
+    if may_be_declared && w.declared(mut probe, tag, owner, scope) {
+        w.remember(met, .Declared)
+        return
+    }
+    if is_legacy && (may_be_formatted || may_be_declared) { w.remember(met, .Ordinary) }
+
+    if why is .UnsupportedTextHistory(history) {
+        w.doc.raw_text(history)
+        return
+    }
+    match read {
+        .Err(failure) => {
+            if place is .Some(kept) { w.put_back(kept)? }
+            w.raw_as = why
+            w.keep_raw(m, failure)
+        }
+        .Ok(true) => {
+            let fault: Fault = .TrailingBytes { left: c.left(), type_name: w.types.name(tag.type_id) }
+            w.doc.raw_failure(m.doc, .Rejected, Failure.unplaced(fault, .Whole), .Detail)
+        }
+        .Ok(false) => w.doc.raw(.UnsupportedType),
+    }
+}
+
+/// A record of an older package and all that decides how it reads.
+@derive(Copy, Eq)
+priv struct Meeting {
+    /// Without its `extra`, which changes with every framing.
+    tag: Tag
+    owner: Owner
+    scope: Scope
+    has_budget: bool
+}
+
+impl std.SipHash for Meeting {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        std.SipHash.sip_hash((x.tag.at.to_u64() << 32) | x.tag.len.to_u64(), key)
+    }
+}
+
+priv fn Decoder.meeting(w: Decoder, tag: Tag, owner: Owner, scope: Scope) -> Meeting {
+    Meeting { tag: Tag { extra: 0, ..tag }, owner, scope, has_budget: w.text_budget is .Some(_) }
+}
+
+/// Which reading of a record gives its value.
+@derive(Copy, Eq)
+priv enum Way {
+    /// The ordinary one, even if it only tells why the record is raw.
+    Ordinary
+    Declared
+}
+
+priv const MAX_KEPT_MEETINGS: u64 = 1024
+
+/// Keeps how a record turned out. When one around it is read in another way it is met again, and trying
+/// everything again would double the work with every level.
+///
+/// The text that a skipped reading would have rendered is not charged again, so a budget lasts longer here
+/// than in the Rust reader. That takes a record whose rejected readings render some 100 MB.
+priv fn Decoder.remember(mut w: Decoder, met: Meeting, way: Way) {
+    // Nothing is around an outermost record.
+    if met.scope.depth > 0 { w.met.insert(met, way) }
+}
+
+fn Decoder.forget_meetings(mut w: Decoder) {
+    // Clearing a map takes time for its room, and one export must not make that long for all others.
+    if w.met.len() > MAX_KEPT_MEETINGS { w.met = std.SecureMap.with_key(w.types.key) } else { w.met.clear() }
+}
+
+/// The place of a failure, while something else is tried first.
+priv struct Place { steps: Vec<Step>, words: std.bytes.Bytes }
+
+priv fn Decoder.set_aside(w: Decoder, input: [u8]) -> Place {
+    let place = Place { steps: [], words: std.bytes.Bytes.new() }
+    for step in w.doc.trail.active() {
+        place.steps.push(step)
+        if step is .Named(text) { place.words.push_bytes(text.bytes(input, w.doc.pool)) }
+    }
+    place
+}
+
+/// Puts the steps back on the trail. The rewind may have dropped their words, so these are added again.
+priv fn Decoder.put_back(mut w: Decoder, place: Place) fails { Failure } {
+    let from: u64 = 0
+    for step in place.steps {
+        if step is .Named(text) {
+            let to = from + text.len.to_u64()
+            let word = w.doc.pool.add_bytes(place.words.view_range(from, to))?
+            w.doc.trail.push(.Named(word))
+            from = to
+        } else { w.doc.trail.push(step) }
+    }
+}
+
+/// Reads a payload again with formatted texts, which are rendered within a budget. A probe.
+priv fn Decoder.formatted(mut w: Decoder, body: cursor.Cur, tag: Tag, scope: Scope) -> bool {
+    if w.text_budget is .Some(_) { return false }
+    match w.types.sym(tag.type_id) {
+        .TextProperty | .ArrayProperty | .SetProperty | .MapProperty => {}
+        _ => { return false }
+    }
+    let m = w.mark()
+    let c = body
+    w.doc.trail.push(.Record(tag.name))
+    w.text_budget = .Some(MAX_ALLOCATION)
+    let read = try w.typed(mut c, tag.type_id, tag.flags, scope)
+    w.text_budget = .None
+    if read is .Ok(true) && c.left() == 0 {
+        w.doc.trail.pop()
+        return true
+    }
+    if read is .Err(failure) { w.swallow(failure) }
+    w.undo(m)
+    false
+}
+
+/// Reads the payload of a tag: by its binary layout if the tag may have one, or else by its type.
+priv fn Decoder.payload(mut w: Decoder, mut c: cursor.Cur, tag: Tag, scope: Scope) -> bool fails { Failure } {
+    let t = tag.type_id
+    let sym = w.types.sym(t)
+    let is_legacy = w.pack.summary.versions.has_legacy_tags()
+    if is_legacy && sym == .ArrayProperty && w.legacy_enum_array(mut c, t) { return true }
+    let is_struct = sym == .StructProperty
+    if !tag.has(tag_flag.BINARY_OR_NATIVE) && !(is_legacy && is_struct) { return w.typed(mut c, t, tag.flags, scope)? }
+    if w.binary(mut c, t, scope)? { return true }
+    if sym == .ArrayProperty || sym == .SetProperty || sym == .MapProperty || (is_struct && is_legacy) {
+        return w.typed(mut c, t, tag.flags, scope)?
+    }
+    if !is_struct { return false }
+    let kind = w.struct_kind(c.input(), t)
+    if !kind.is_tagged_native { return false }
+    let read = try w.struct_value(mut c, t, scope)
+    if read is .Err(_) && kind.name != .AnimNotifyEvent { w.keep_as(.Rejected) }
+    read?
+}
+
+/// Reads the payload of a tag that says binary or native. `false` is a type without a known layout.
+priv fn Decoder.binary(mut w: Decoder, mut c: cursor.Cur, t: TypeId, scope: Scope) -> bool fails { Failure } {
+    match w.types.sym(t) {
+        .OptionalProperty => { return w.optional(mut c, t, .Native, scope) }
+        .DelegateProperty | .MulticastDelegateProperty | .MulticastInlineDelegateProperty
+        | .MulticastSparseDelegateProperty => { return w.delegate(mut c, w.types.sym(t)) }
+        .StructProperty => {}
+        _ => { return false }
+    }
+    // An older tag tells a struct made in the editor by its GUID. Its name may be that of a native one.
+    if w.types.is_user_struct(t) { return false }
+    let kind = w.struct_kind(c.input(), t)
+    if w.locator(mut c, t, scope) || w.saved_struct(mut c, t) { return true }
+    if w.math_struct(mut c, kind.math)? || w.follow(mut c, kind.recipe, scope)? { return true }
+    let may_be_known = w.pack.summary.versions.ue5 == 0 || !is_niagara_variable(kind.name) || kind.module == .ScriptNiagara
+    if may_be_known && w.known_struct(mut c, kind.name, scope)? { return true }
+    w.core_struct(mut c, kind.name)?
+}
+
+/// An array of bytes from an older package may be one of enum names: its tag does not say. Eight bytes
+/// for each element, all of them names of the package, tell.
+priv fn Decoder.legacy_enum_array(mut w: Decoder, mut c: cursor.Cur, t: TypeId) -> bool {
+    if w.types.param_count(t) != 1 { return false }
+    let .Some(inner) = w.types.param(t, 0) else { return false }
+    if w.types.sym(inner) != .ByteProperty || w.types.param_count(inner) != 0 { return false }
+    let count = c.peek_u32(0) ?? 0
+    if count == 0 || count.to_u64() > MAX_ELEMENTS || count.to_u64() * 8 != c.left().to_u64() - 4 { return false }
+    for i in 0..count {
+        let index = c.peek_u32(4 + i * 8) ?? std.u32.MAX
+        let number = c.peek_u32(8 + i * 8) ?? std.u32.MAX
+        if number > std.i32.MAX.to_u32() || !w.pack.names.has(NameRef { index, number }) { return false }
+    }
+    let array = w.doc.open_array(count)
+    for i in 0..count {
+        w.doc.enum_value(NameRef { index: c.peek_u32(4 + i * 8) ?? 0, number: c.peek_u32(8 + i * 8) ?? 0 })
+    }
+    w.doc.close(array)
+    c.follow(c.at() + c.left())
+    true
+}
+
+/// Reads a property's payload. `flags` are its tag's. An unknown type is not its kind.
+pub fn Decoder.typed(mut w: Decoder, mut c: cursor.Cur, t: TypeId, flags: u8, scope: Scope) -> bool fails { Failure } {
+    match w.types.sym(t) {
+        .StructProperty => { return w.struct_value(mut c, t, scope)? }
+        .ArrayProperty | .SetProperty | .MapProperty => w.container(mut c, t, w.written(flags), scope)?,
+        .OptionalProperty => { return w.optional(mut c, t, w.written(flags), scope) }
+        .TextProperty => { return w.text(mut c)? }
+        .SoftObjectProperty | .SoftClassProperty => { return w.soft_object_path(mut c)? }
+        .FieldPathProperty => { return w.field_path(mut c) }
+        .DelegateProperty | .MulticastDelegateProperty | .MulticastInlineDelegateProperty
+        | .MulticastSparseDelegateProperty => { return w.delegate(mut c, w.types.sym(t)) }
+        .BoolProperty => w.doc.bool((flags & tag_flag.BOOL_TRUE) != 0),
+        .Int8Property => w.doc.int(c.i8(.Int8)?.to_i64()),
+        .Int16Property => w.doc.int(c.i16(.Int16)?.to_i64()),
+        .IntProperty | .Int32Property => w.doc.int(c.i32(.Int32)?.to_i64()),
+        .Int64Property => w.doc.int(c.i64(.Int64)?),
+        // The value of an enum is saved as a name.
+        .ByteProperty if c.left() != 1 => w.doc.enum_value(c.name(.Enum)?),
+        .ByteProperty | .UInt8Property => w.doc.uint(c.u8(.UInt8)?.to_u64()),
+        .UInt16Property => w.doc.uint(c.u16(.UInt16)?.to_u64()),
+        .UInt32Property => w.doc.uint(c.u32(.UInt32)?.to_u64()),
+        .UInt64Property => w.doc.uint(c.u64(.UInt64)?),
+        .FloatProperty => w.doc.float(c.u32(.Float)?),
+        .DoubleProperty => w.doc.double(c.u64(.Double)?),
+        .NameProperty => w.doc.name(c.name(.Name)?),
+        .EnumProperty => w.doc.enum_value(c.name(.Enum)?),
+        .StrProperty => {
+            let text = w.doc.pool.read(mut c, .String)?
+            w.doc.string(text)
+        }
+        .ObjectProperty | .ClassProperty | .WeakObjectProperty | .InterfaceProperty => w.doc.object(c.i32(.ObjectRef)?),
+        .LazyObjectProperty => {
+            let at = c.at()
+            let _ = c.guid(.Guid)?
+            w.doc.guid(at)
+        }
+        _ => { return false }
+    }
+    true
+}
+
+/// Reads a struct of type `t`, a `StructProperty`: by a known layout, or else as a tagged stream.
+pub fn Decoder.struct_value(mut w: Decoder, mut c: cursor.Cur, t: TypeId, scope: Scope) -> bool fails { Failure } {
+    let kind = w.struct_kind(c.input(), t)
+    w.struct_of(mut c, t, kind, false, scope)?
+}
+
+/// Reads a struct whose `kind` is known. In a `slot` of a container, a stream that the filter left
+/// nothing of becomes `Raw(NotRequested)`, so that it costs one node and the others keep their places.
+fn Decoder.struct_of(mut w: Decoder, mut c: cursor.Cur, t: TypeId, kind: StructKind, slot: bool, scope: Scope) -> bool fails { Failure } {
+    if scope.depth >= MAX_VALUE_DEPTH { fail c.fault(.ValueDepth, .Whole) }
+    let is_user = w.types.is_user_struct(t)
+    if !is_user {
+        if w.math_struct(mut c, kind.math)? { return true }
+        if kind.has_layout {
+            if w.follow(mut c, kind.recipe, scope)? { return true }
+            let is_known = w.pack.summary.versions.ue5 == 0 || !is_niagara_variable(kind.name)
+            if is_known && w.known_struct(mut c, kind.name, scope)? { return true }
+        }
+    }
+    let nested = w.nested(scope)
+    let owner: Owner = if is_user { .Other } else { .Struct(t) }
+    let m = w.mark()
+    let at = w.doc.len()
+    let _ = w.stream(mut c, owner, nested)?
+    if !is_user && kind.name == .DataTableRowHandle {
+        w.shorten_row_handle(c, m, at)?
+        return true
+    }
+    if slot && scope.filtered && w.filter.omit && w.doc.len() == at + 1 {
+        w.doc.rewind(m.doc)
+        w.doc.raw(.NotRequested)
+    }
+    true
+}
+
+/// Makes a row handle of the stream at `at` when it has both a table and a row. Either is left out of a
+/// file where it equals the default.
+priv fn Decoder.shorten_row_handle(mut w: Decoder, c: cursor.Cur, m: Moment, at: u32) fails { Failure } {
+    if w.doc.is_full() { return }
+    let table: Option<i32> = .None
+    let row: Option<NameRef> = .None
+    let r = w.doc.read(c.input(), w.pack.names, w.types)
+    let .Stream(records) = r.value(at) else { return }
+    while records.next(r) is .Some(record) {
+        match w.pack.names.sym(record.tag.name) {
+            .DataTable => {
+                let .Object(index) = r.value(record.value) else { fail c.fault_at(record.tag.at.to_u64(), .HandleTable, .Whole) }
+                table = .Some(index)
+            }
+            .RowName => {
+                let .Name(name) = r.value(record.value) else { fail c.fault_at(record.tag.at.to_u64(), .HandleRow, .Whole) }
+                row = .Some(name)
+            }
+            _ => {}
+        }
+    }
+    if table is .Some(index) && row is .Some(name) {
+        w.doc.rewind(m.doc)
+        w.doc.row_handle(index, name)
+    }
+}
+
+/// Reads a soft object path, from the package's table when it has one.
+pub fn Decoder.soft_object_path(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    if w.has_soft_path_table() {
+        let index = w.listed_soft_path(mut c)?
+        w.doc.listed_path(index)
+    } else {
+        let text = w.spelled_soft_path(mut c)?
+        w.doc.soft_path(text)
+    }
+    true
+}
+
+/// Whether soft object paths are saved as indices into the package's table.
+@inline
+fn Decoder.has_soft_path_table(w: Decoder) -> bool {
+    w.pack.summary.versions.ue5 >= 1008 && !w.pack.soft_paths.is_empty()
+}
+
+priv fn Decoder.listed_soft_path(w: Decoder, mut c: cursor.Cur) -> u32 fails { Failure } {
+    if c.left() != 4 { fail c.fault(.SoftPathSize(c.left()), .Whole) }
+    let at = c.at()
+    let index = c.i32(.SoftPathIndex)?
+    if index < 0 { fail c.fault_at(at.to_u64(), .NegativeSoftPath(index), .Whole) }
+    let len = w.pack.soft_paths.len()
+    if index.to_u64() >= len { fail c.fault(.UnknownSoftPath { index: index.to_u32(), len: len.to_u32() }, .Whole) }
+    index.to_u32()
+}
+
+/// A path that is saved in place: names and a subpath.
+priv fn Decoder.spelled_soft_path(mut w: Decoder, mut c: cursor.Cur) -> Text fails { Failure } {
+    let versions = w.pack.summary.versions
+    let has_package = versions.ue5 >= 1007
+    let first = c.name(if has_package { .PackageName } else { .AssetPathName })?
+    let asset = first
+    if has_package { asset = c.name(.AssetName)? }
+    if !w.pack.names.has(first) || !w.pack.names.has(asset) {
+        let fault: Fault = if has_package { .UnknownSoftPathName } else { .UnknownSoftPathAsset }
+        fail c.fault(fault, .Whole)
+    }
+    let is_terminated = !has_package || versions.has_legacy_tags()
+    let sub_path = if is_terminated { w.doc.pool.read(mut c, .SubPath)? } else { w.doc.pool.read_unterminated(mut c, .SubPath)? }
+    if w.pack.names.sym(first) == .None_ { return Text.empty() }
+    let has_asset = has_package && w.pack.names.sym(asset) != .None_
+    if !has_asset && sub_path.is_empty() {
+        let whole = w.pack.name_text(c.input(), first, mut w.doc.pool)?
+        return whole ?? Text.empty()
+    }
+    w.join_soft_path(c.input(), first, if has_asset { .Some(asset) } else { .None }, sub_path)?
+}
+
+priv fn Decoder.join_soft_path(mut w: Decoder, input: [u8], first: NameRef, asset: Option<NameRef>, sub_path: Text) -> Text fails { Failure } {
+    let joined = std.bytes.Bytes.new()
+    let _ = w.pack.names.push_to(input, first, mut joined)
+    if asset is .Some(name) {
+        joined.push_byte('.')
+        let _ = w.pack.names.push_to(input, name, mut joined)
+    }
+    if !sub_path.is_empty() {
+        joined.push_byte(':')
+        joined.push_bytes(sub_path.bytes(input, w.doc.pool))
+    }
+    w.doc.pool.add_bytes(joined.view_of())?
+}

@@ -1,0 +1,471 @@
+/// Decoded values as one flat list of 16-byte nodes in wire order.
+///
+/// A container stores the index just past its last descendant, so skipping it is one load. Only
+/// the methods here know what a node's words mean: write with them and read with [[Read]].
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub enum NodeKind {
+    Stream
+    Record
+    /// The second half of a `Record` or an `Instance`. Never a value of its own.
+    Rest
+    Bool
+    Int
+    UInt
+    Float
+    Double
+    DateTime
+    Name
+    Enum
+    Object
+    Str
+    SoftPath
+    ListedPath
+    Guid
+    Color
+    LinearColor
+    IntPoint
+    Vector
+    Rotator
+    FrameRange
+    RowHandle
+    Array
+    Set
+    Map
+    Packed
+    Fields
+    Field
+    Instance
+    FText
+    Arg
+    Raw
+}
+
+@derive(Copy, Eq, Show)
+pub struct Node {
+    pub kind: NodeKind
+    pub flag: u8 = 0
+    pub half: u16 = 0
+    pub a: u32 = 0
+    pub b: u32 = 0
+    pub c: u32 = 0
+}
+
+/// Element types that stay in the input. These are exactly Rust's `ScalarKind`.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum Elem { Int8, Int16, Int32, Int64, UInt8, UInt16, UInt32, UInt64, Float, Double, Object, Guid }
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum RawReason {
+    NotRequested
+    UnsupportedType
+    Rejected
+    LegacyRejected
+    LegacyElementWithoutType
+    FeatureUnavailable
+    UnsupportedTextHistory
+}
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum History { None, Base, NamedFormat, OrderedFormat, StringTableEntry }
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum ArgKind { Int, UInt, Float, Double, Text, Gender }
+
+@derive(Copy, Eq, Show, std.arena.Ordinal)
+pub enum BoundKind { Exclusive, Inclusive, Open }
+
+@derive(Copy, Eq, Show)
+pub struct Bound { pub kind: BoundKind, pub value: i32 }
+
+priv const LABELS: u64 = 64
+
+/// A small enum as the flag of a node. `std.arena.Ordinal.of` turns it back.
+@inline
+priv fn code<T: std.arena.Ordinal>(v: T) -> u8 { std.arena.Ordinal.index(v).to_u8() }
+
+/// Bytes per element.
+pub fn Elem.width(e: Elem) -> u32 {
+    match e {
+        .Int8 | .UInt8 => 1,
+        .Int16 | .UInt16 => 2,
+        .Int32 | .UInt32 | .Float | .Object => 4,
+        .Int64 | .UInt64 | .Double => 8,
+        .Guid => 16,
+    }
+}
+
+/// Whether Rust words this reason itself, so that a raw value needs a failure or a type beside it.
+pub fn RawReason.has_detail(r: RawReason) -> bool { r == .Rejected || r == .LegacyRejected || r == .FeatureUnavailable }
+
+/// How a kept failure becomes the reason a person reads.
+@derive(Copy, Eq, Show)
+pub enum Wording {
+    /// The complete error text: kind, offset, path and detail.
+    Whole
+    /// Only the failure's detail.
+    Detail
+    /// The struct in a container is binary or native and nothing knows its layout. Only the name shows.
+    NoLayout { name: NameRef }
+    /// The struct in a container has no known layout, and the failure is from trying a tagged stream.
+    NotTagged { name: NameRef }
+}
+
+/// A failure that a raw value keeps, with the steps that name its place.
+@derive(Copy)
+pub struct Kept {
+    pub failure: Failure
+    pub wording: Wording
+    priv first: u32
+    priv last: u32
+}
+
+/// The most nodes, kept failures or kept steps that one document holds.
+pub const MAX_NODES: u64 = 268_435_456
+
+/// One decoded value and all it refers to. Reuse it with [[Doc.clear]] to decode without allocating.
+///
+/// Building never fails. A document that reaches its limit is full from then on: it takes nothing
+/// more and its content is worthless, so check [[Doc.is_full]] once per export before reading it.
+pub struct Doc {
+    priv nodes: Vec<Node>
+    priv extras: Vec<Extra>
+    priv kept: Vec<Kept>
+    priv steps: Vec<Step>
+    /// Where recent labels are in the pool. A rewind may void one, so each use checks the bytes.
+    priv labels: Vec<Text>
+    /// The limit in force, and 0 once the document is full. One comparison then covers both.
+    priv limit: u64
+    priv max_nodes: u64
+    pub pool: Pool
+    pub trail: Trail
+}
+
+pub fn Doc.new() -> Doc {
+    Doc { nodes: [], extras: [], kept: [], steps: [], labels: [], limit: MAX_NODES, max_nodes: MAX_NODES, pool: Pool.new(), trail: Trail.new() }
+}
+
+pub fn Doc.clear(mut d: Doc) {
+    d.nodes.clear()
+    d.extras.clear()
+    d.kept.clear()
+    d.steps.clear()
+    d.pool.clear()
+    d.trail.clear()
+    d.limit = d.max_nodes
+}
+
+/// Whether something did not fit since the last [[Doc.clear]]. Rewinding does not change it. Report it
+/// as `DocumentFull`.
+@inline
+pub fn Doc.is_full(d: Doc) -> bool { d.limit == 0 }
+
+/// A name that is not in the input, such as a native field's, as text in the pool. Asking again for a
+/// recent one costs a comparison and no room. When the pool cannot take it the document is full.
+pub fn Doc.label(mut d: Doc, name: view str) -> Text fails { Failure } {
+    let bytes: [u8] = name
+    if bytes.len == 0 { return Text.empty() }
+    while d.labels.len() < LABELS { d.labels.push(Text.empty()) }
+    let slot = (bytes.len * 7 + bytes[0].to_u64() * 3 + bytes[bytes.len - 1].to_u64() * 5) % LABELS
+    let old = d.labels[slot]
+    if d.pool.holds(old, bytes) { return old }
+    if d.limit == 0 { fail Failure.unplaced(.DocumentFull, .Whole) }
+    let added = try d.pool.add(name)
+    if added is .Err(_) {
+        d.limit = 0
+        fail Failure.unplaced(.DocumentFull, .Whole)
+    }
+    let text = added?
+    d.labels[slot] = text
+    text
+}
+
+/// The nodes in order, for anything that walks a whole document.
+pub fn Doc.nodes(d: Doc) -> [Node] { d.nodes.view_of() }
+
+/// The index the next node gets.
+@inline
+pub fn Doc.len(d: Doc) -> u32 { d.nodes.len().to_u32() }
+
+/// Everything written so far, for [[Doc.rewind]].
+///
+/// Whoever holds a mark only changes what came after it: pop and replace only steps pushed since,
+/// and never `close` or `set_source` a node from before it. Anything else would leave an older node
+/// or step pointing at text that the rewind drops.
+@derive(Copy, Eq, Show)
+pub struct Mark {
+    priv nodes: u32
+    priv extras: u32
+    priv kept: u32
+    priv steps: u32
+    priv trail: u32
+    priv pool: u64
+    priv top: Option<Step>
+}
+
+@inline
+pub fn Doc.mark(d: Doc) -> Mark {
+    Mark {
+        nodes: d.nodes.len().to_u32(), extras: d.extras.len().to_u32(), kept: d.kept.len().to_u32(),
+        steps: d.steps.len().to_u32(), trail: d.trail.len().to_u32(), pool: d.pool.len(),
+        top: d.trail.top(d.trail.len()),
+    }
+}
+
+/// Whether the trail from before the mark is still there, judging by its length and its last step.
+@inline
+fn Doc.is_intact(d: Doc, m: Mark) -> bool {
+    d.trail.len() >= m.trail && d.trail.top(m.trail.to_u64()) == m.top
+}
+
+/// Forgets everything written since `m`, the trail's newer steps included. Traps when the trail
+/// from before the mark was changed, which breaks the rule at [[Mark]].
+pub fn Doc.rewind(mut d: Doc, m: Mark) {
+    assert d.is_intact(m)
+    d.nodes.truncate(m.nodes.to_u64())
+    d.extras.truncate(m.extras.to_u64())
+    d.kept.truncate(m.kept.to_u64())
+    d.steps.truncate(m.steps.to_u64())
+    d.trail.rewind(m.trail.to_u64())
+    d.pool.rewind(m.pool)
+}
+
+@inline
+priv fn Doc.put(mut d: Doc, node: Node) -> u32 {
+    let at = d.nodes.len()
+    if at < d.limit { d.nodes.push(node) } else { d.limit = 0 }
+    at.to_u32()
+}
+
+/// Writes a node and its second half, or neither.
+@inline
+priv fn Doc.put_pair(mut d: Doc, node: Node, rest: Node) -> u32 {
+    let at = d.nodes.len()
+    if at + 1 < d.limit {
+        d.nodes.push(node)
+        d.nodes.push(rest)
+    } else { d.limit = 0 }
+    at.to_u32()
+}
+
+/// Ends the stream, record, container, `Fields`, `Instance` or text opened at `at`.
+@inline
+pub fn Doc.close(mut d: Doc, at: u32) {
+    // An index past the end is from a node that a full document did not take.
+    if at < d.nodes.len() { d.nodes[at].a = d.nodes.len().to_u32() }
+}
+
+/// Opens a stream. Follow it with one record per kept tag, then [[Doc.close]].
+pub fn Doc.open_stream(mut d: Doc, framed: Framed) -> u32 {
+    let node = Node { kind: .Stream, b: framed.terminator }
+    if framed.class is .Some(class) {
+        node.flag = class.flags
+        node.half = 1
+        if class.operation is .Some(op) { node.half = 3 | (op.to_u16() << 8) }
+    }
+    d.put(node)
+}
+
+/// Opens a record. Follow it with exactly one value, then [[Doc.close]]. `extra` is what
+/// [[Frames.extra]] gives for the tag.
+pub fn Doc.open_record(mut d: Doc, tag: Tag, extra: Extra) -> u32 {
+    let row: u32 = 0
+    if !extra.is_empty() && d.limit != 0 {
+        d.extras.push(extra)
+        row = d.extras.len().to_u32()
+    }
+    d.open_plain(tag, row)
+}
+
+/// Opens a record whose rare parts are in row `row` of `extras`, counted from 1, or which has none.
+@inline
+fn Doc.open_plain(mut d: Doc, tag: Tag, row: u32) -> u32 {
+    d.put_pair(
+        Node { kind: .Record, flag: tag.flags, half: (row & 0xFFFF).to_u16(), b: tag.name.index, c: tag.name.number },
+        Node { kind: .Rest, half: (row >> 16).to_u16(), a: tag.type_id.index, b: tag.at, c: tag.len },
+    )
+}
+
+/// Opens an array or a set of `count` values.
+pub fn Doc.open_array(mut d: Doc, count: u32) -> u32 { d.put(Node { kind: .Array, b: count }) }
+pub fn Doc.open_set(mut d: Doc, count: u32) -> u32 { d.put(Node { kind: .Set, b: count }) }
+/// Opens a map of `count` entries, each a key and then a value.
+pub fn Doc.open_map(mut d: Doc, count: u32) -> u32 { d.put(Node { kind: .Map, b: count }) }
+
+/// Opens a native struct. Follow it with [[Doc.field]] and a value, as often as needed.
+pub fn Doc.open_fields(mut d: Doc) -> u32 { d.put(Node { kind: .Fields }) }
+
+/// Names the value that comes next inside `Fields`.
+pub fn Doc.field(mut d: Doc, name: Text) { let _ = d.put(Node { kind: .Field, a: name.start, b: name.len }) }
+
+/// Opens an instanced struct of the type at package index `object`. One value may follow.
+pub fn Doc.open_instance(mut d: Doc, object: i32, at: u32, len: u32) -> u32 {
+    d.put_pair(Node { kind: .Instance, b: object.to_u32() }, Node { kind: .Rest, a: at, b: len })
+}
+
+/// Opens a text with its rendered `source`. What follows depends on the history: nothing for `None`;
+/// namespace, key and developer notes for `Base`; table and key for `StringTableEntry`; the format
+/// text and then the arguments for the two formats.
+pub fn Doc.open_text(mut d: Doc, history: History, source: Text) -> u32 {
+    d.put(Node { kind: .FText, flag: code(history), b: source.start, c: source.len })
+}
+
+/// Changes the rendered source of the open text at `at`, which is known only after its arguments.
+pub fn Doc.set_source(mut d: Doc, at: u32, source: Text) {
+    if at >= d.nodes.len() { return }
+    d.nodes[at].b = source.start
+    d.nodes[at].c = source.len
+}
+
+/// Starts a format argument. Its value comes next: `Int`, `UInt`, `Float`, `Double` or a text, and
+/// `UInt` for a gender. An ordered argument has no name.
+pub fn Doc.arg(mut d: Doc, kind: ArgKind, name: Option<Text>) {
+    let node = Node { kind: .Arg, flag: code(kind) }
+    if name is .Some(text) {
+        node.half = 1
+        node.a = text.start
+        node.b = text.len
+    }
+    let _ = d.put(node)
+}
+
+@inline
+priv fn Doc.put_wide(mut d: Doc, kind: NodeKind, bits: u64) {
+    let _ = d.put(Node { kind, a: (bits & 0xFFFF_FFFF).to_u32(), b: (bits >> 32).to_u32() })
+}
+
+@inline
+pub fn Doc.bool(mut d: Doc, v: bool) { let _ = d.put(Node { kind: .Bool, a: if v { 1 } else { 0 } }) }
+@inline
+pub fn Doc.int(mut d: Doc, v: i64) { d.put_wide(.Int, v.to_u64()) }
+@inline
+pub fn Doc.uint(mut d: Doc, v: u64) { d.put_wide(.UInt, v) }
+/// The bits of an `f32`, unchanged.
+@inline
+pub fn Doc.float(mut d: Doc, bits: u32) { let _ = d.put(Node { kind: .Float, a: bits }) }
+/// The bits of an `f64`, unchanged.
+@inline
+pub fn Doc.double(mut d: Doc, bits: u64) { d.put_wide(.Double, bits) }
+/// `FDateTime` ticks.
+@inline
+pub fn Doc.date_time(mut d: Doc, ticks: i64) { d.put_wide(.DateTime, ticks.to_u64()) }
+@inline
+pub fn Doc.name(mut d: Doc, v: NameRef) { let _ = d.put(Node { kind: .Name, a: v.index, b: v.number }) }
+@inline
+pub fn Doc.enum_value(mut d: Doc, v: NameRef) { let _ = d.put(Node { kind: .Enum, a: v.index, b: v.number }) }
+/// A package index: positive for an export, negative for an import, zero for nothing.
+@inline
+pub fn Doc.object(mut d: Doc, index: i32) { let _ = d.put(Node { kind: .Object, a: index.to_u32() }) }
+@inline
+pub fn Doc.string(mut d: Doc, v: Text) { let _ = d.put(Node { kind: .Str, a: v.start, b: v.len }) }
+@inline
+pub fn Doc.soft_path(mut d: Doc, v: Text) { let _ = d.put(Node { kind: .SoftPath, a: v.start, b: v.len }) }
+/// A path that is row `index` of [[Package]]`.soft_paths`.
+@inline
+pub fn Doc.listed_path(mut d: Doc, index: u32) { let _ = d.put(Node { kind: .ListedPath, a: index }) }
+
+/// The next four take the offset [[cursor.Cur.run]] returned for the value's bytes. `wide` means
+/// three `f64` and not three `f32`.
+@inline
+pub fn Doc.guid(mut d: Doc, at: u32) { let _ = d.put(Node { kind: .Guid, a: at }) }
+@inline
+pub fn Doc.linear_color(mut d: Doc, at: u32) { let _ = d.put(Node { kind: .LinearColor, a: at }) }
+@inline
+pub fn Doc.vector(mut d: Doc, at: u32, wide: bool) { let _ = d.put(Node { kind: .Vector, flag: if wide { 8 } else { 4 }, a: at }) }
+@inline
+pub fn Doc.rotator(mut d: Doc, at: u32, wide: bool) { let _ = d.put(Node { kind: .Rotator, flag: if wide { 8 } else { 4 }, a: at }) }
+
+/// The four bytes of an `FColor` as one word: blue, green, red, alpha from the lowest byte up.
+pub fn Doc.color(mut d: Doc, bgra: u32) { let _ = d.put(Node { kind: .Color, a: bgra }) }
+pub fn Doc.int_point(mut d: Doc, x: i32, y: i32) { let _ = d.put(Node { kind: .IntPoint, a: x.to_u32(), b: y.to_u32() }) }
+pub fn Doc.frame_range(mut d: Doc, lower: Bound, upper: Bound) {
+    let kinds = code(lower.kind) | (code(upper.kind) << 4)
+    let _ = d.put(Node { kind: .FrameRange, flag: kinds, a: lower.value.to_u32(), b: upper.value.to_u32() })
+}
+pub fn Doc.row_handle(mut d: Doc, table: i32, row: NameRef) {
+    let _ = d.put(Node { kind: .RowHandle, a: table.to_u32(), b: row.index, c: row.number })
+}
+
+/// An array of `count` elements that stays in the input at `at`, which [[cursor.Cur.run]] returned
+/// for exactly `count * elem.width()` bytes.
+@inline
+pub fn Doc.packed(mut d: Doc, elem: Elem, at: u32, count: u32) {
+    let _ = d.put(Node { kind: .Packed, flag: code(elem), a: at, b: count })
+}
+
+/// A value left as bytes, for a reason that needs no more words. The others go through
+/// [[Doc.raw_failure]], [[Doc.raw_instance]] and [[Doc.raw_text]].
+pub fn Doc.raw(mut d: Doc, reason: RawReason)
+    requires !reason.has_detail() && reason != .UnsupportedTextHistory {
+    let _ = d.put(Node { kind: .Raw, flag: code(reason) })
+}
+
+/// The payload of an instanced struct left as bytes, because its type is null or has no known form.
+pub fn Doc.raw_instance(mut d: Doc, type_index: PackageIndex) {
+    let _ = d.put(Node { kind: .Raw, flag: code(RawReason.Rejected), half: 1, b: type_index.raw.to_u32() })
+}
+
+/// A text left as bytes because of its history type.
+pub fn Doc.raw_text(mut d: Doc, history: i8) {
+    let _ = d.put(Node { kind: .Raw, flag: code(RawReason.UnsupportedTextHistory), b: history.to_u8().to_u32() })
+}
+
+/// Undoes everything since `m` and leaves a raw value that keeps `failure` and the steps to its place.
+@cold
+pub fn Doc.raw_failure(mut d: Doc, m: Mark, reason: RawReason, failure: Failure, wording: Wording)
+    requires reason.has_detail() {
+    // Each step, and whether the rewind drops its word. Those words are copied out first.
+    let steps: Vec<(Step, bool)> = []
+    let words = std.bytes.Bytes.new()
+    for step in d.trail.active() {
+        let dropped = false
+        if step is .Named(text) && d.pool.is_past(text, m.pool) {
+            dropped = true
+            words.push_bytes(text.bytes([], d.pool))
+        }
+        steps.push((step, dropped))
+    }
+    d.rewind(m)
+    let first = d.steps.len()
+    let at: u64 = 0
+    if d.kept.len() >= d.limit || first + steps.len() > d.limit {
+        d.limit = 0
+        return
+    }
+    for (step, dropped) in steps {
+        let keep = step
+        if dropped && step is .Named(text) {
+            let end = at + text.len.to_u64()
+            let again = try d.pool.add_bytes(words.view_range(at, end))
+            at = end
+            if again is .Ok(t) {
+                keep = .Named(t)
+            } else {
+                d.limit = 0
+                return
+            }
+        }
+        d.steps.push(keep)
+    }
+    d.kept.push(Kept { failure, wording, first: first.to_u32(), last: d.steps.len().to_u32() })
+    let _ = d.put(Node { kind: .Raw, flag: code(reason), a: d.kept.len().to_u32() })
+}
+
+/// Why a value stayed raw.
+@derive(Copy, Eq, Show)
+pub struct Raw {
+    pub reason: RawReason
+    pub history: i8 = 0
+    /// The type of an instanced struct whose payload was rejected.
+    pub instance: Option<PackageIndex> = .None
+    priv kept: u32 = 0
+}
+
+/// The failure behind a raw value, when it has one.
+pub fn Doc.kept(d: Doc, raw: Raw) -> Option<Kept> {
+    if raw.kept == 0 { return .None }
+    .Some(d.kept[raw.kept.to_u64() - 1])
+}
+
+pub fn Doc.kept_steps(d: Doc, kept: Kept) -> [Step] { d.steps[kept.first.to_u64()..kept.last.to_u64()] }

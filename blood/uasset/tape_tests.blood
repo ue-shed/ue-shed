@@ -1,0 +1,352 @@
+namespace uasset
+
+const KINDS: u32 = 33
+
+/// Bytes that the nodes made by [[put_kind]] point at.
+fn tape_input() -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for i in 0u32..64 { out.push_byte((i * 3 + 1).to_u8()) }
+    out
+}
+
+/// Writes one complete value. Together the `KINDS` values hold every kind of node.
+fn put_kind(mut d: Doc, kind: u32) fails { Failure } {
+    let word = Text { start: 0, len: 5 }
+    match kind {
+        0 => d.bool(true),
+        1 => d.int(-5),
+        2 => d.uint(std.u64.MAX),
+        3 => d.float(0x7FA0_0001),
+        4 => d.double(0x7FF4_0000_0000_0001),
+        5 => d.date_time(-6_000_000_000),
+        6 => d.name(test_name(9, 2)),
+        7 => d.enum_value(test_name(10, 0)),
+        8 => d.object(-7),
+        9 => d.string(word),
+        10 => {
+            let t = d.pool.add("/Game/A.A")?
+            d.soft_path(t)
+        }
+        11 => d.guid(4),
+        12 => d.color(0x0403_0201),
+        13 => d.linear_color(8),
+        14 => d.int_point(-1, 2),
+        15 => d.vector(0, true),
+        16 => d.rotator(4, false),
+        17 => d.frame_range(Bound { kind: .Open, value: -1 }, Bound { kind: .Inclusive, value: 9 }),
+        18 => d.row_handle(-2, test_name(11, 1)),
+        19 => {
+            let at = d.open_array(2)
+            d.int(1)
+            d.string(word)
+            d.close(at)
+        }
+        20 => {
+            let at = d.open_set(0)
+            d.close(at)
+        }
+        21 => {
+            let at = d.open_map(2)
+            d.int(1)
+            let inner = d.open_array(1)
+            d.bool(false)
+            d.close(inner)
+            d.int(2)
+            d.raw(.NotRequested)
+            d.close(at)
+        }
+        22 => d.packed(.Int16, 2, 5),
+        23 => {
+            let at = d.open_fields()
+            let rate = d.label("Rate")?
+            d.field(rate)
+            d.float(0)
+            let keys = d.label("Keys")?
+            d.field(keys)
+            let inner = d.open_array(1)
+            d.int(3)
+            d.close(inner)
+            d.close(at)
+        }
+        24 => {
+            let at = d.open_instance(-3, 5, 6)
+            d.close(at)
+        }
+        25 => {
+            let at = d.open_instance(4, 7, 8)
+            d.raw(.UnsupportedType)
+            d.close(at)
+        }
+        26 => {
+            let at = d.open_text(.Base, word)
+            d.string(word)
+            d.string(Text { start: 1, len: 2 })
+            d.string(Text.empty())
+            d.close(at)
+        }
+        27 => {
+            let at = d.open_text(.NamedFormat, Text.empty())
+            let format = d.open_text(.None, word)
+            d.close(format)
+            d.arg(.Gender, .Some(word))
+            d.uint(1)
+            d.arg(.Text, .Some(Text { start: 1, len: 1 }))
+            let inner = d.open_text(.StringTableEntry, word)
+            d.string(word)
+            d.string(word)
+            d.close(inner)
+            d.set_source(at, Text { start: 2, len: 3 })
+            d.close(at)
+        }
+        28 => {
+            let at = d.open_text(.OrderedFormat, word)
+            let format = d.open_text(.None, word)
+            d.close(format)
+            d.arg(.Int, .None)
+            d.int(8)
+            d.close(at)
+        }
+        29 => d.raw_text(-9),
+        30 => {
+            d.trail.push(.Record(test_name(9, 0)))
+            let m = d.mark()
+            let name = d.label("Speed")?
+            d.trail.push(.Named(name))
+            d.bool(true)
+            d.raw_failure(m, .Rejected, Failure.at(12, .InvalidBool(2), .Value), .Whole)
+            d.trail.pop()
+        }
+        31 => d.raw_instance(PackageIndex { raw: -3 }),
+        _ => {
+            let framed = Framed { first: 0, last: 2, class: .Some(ClassExtensions { flags: 2, operation: .Some(255) }), terminator: 40, extras: 0 }
+            let at = d.open_stream(framed)
+            let plain = d.open_record(Tag { name: test_name(9, 0), type_id: TypeId { index: 3 }, at: 10, len: 4, extra: 0, flags: 0 }, Extra {})
+            d.int(4)
+            d.close(plain)
+            let rare = Extra { array_index: -1, struct_guid: .Some(Guid { a: 1, b: 2, c: 3, d: 4 }) }
+            let record = d.open_record(Tag { name: test_name(10, 5), type_id: TypeId { index: 4 }, at: 14, len: 9, extra: 0, flags: 0xFF }, rare)
+            let inner = d.open_array(0)
+            d.close(inner)
+            d.close(record)
+            d.close(at)
+        }
+    }
+}
+
+test "a node is 16 bytes" {
+    assert std.mem.size_of<Node>() == 16
+    assert std.mem.size_of<Tag>() <= 32
+}
+
+test "skipping any value lands on the next one" {
+    let d = Doc.new()
+    let starts: Vec<u32> = []
+    for kind in 0..KINDS {
+        starts.push(d.len())
+        put_kind(mut d, kind)?
+    }
+    starts.push(d.len())
+    for kind in 0..KINDS { assert d.next(starts[kind]) == starts[kind.to_u64() + 1] }
+}
+
+test "rewinding undoes any value" {
+    for kind in 0..KINDS {
+        let d = Doc.new()
+        put_kind(mut d, 30)?
+        put_kind(mut d, 32)?
+        let m = d.mark()
+        let before: Vec<Node> = []
+        for n in d.nodes() { before.push(n) }
+        put_kind(mut d, kind)?
+        d.trail.push(.Object)
+        assert d.mark() != m
+        d.rewind(m)
+        assert d.mark() == m && d.len() == before.len()
+        for i in 0..before.len() { assert d.nodes()[i] == before[i] }
+    }
+}
+
+test "every kind of node is written by some value" {
+    let d = Doc.new()
+    for kind in 0..KINDS { put_kind(mut d, kind)? }
+    for kind in [
+        NodeKind.Stream, .Record, .Rest, .Bool, .Int, .UInt, .Float, .Double, .DateTime, .Name, .Enum, .Object, .Str,
+        .SoftPath, .Guid, .Color, .LinearColor, .IntPoint, .Vector, .Rotator, .FrameRange, .RowHandle, .Array, .Set,
+        .Map, .Packed, .Fields, .Field, .Instance, .FText, .Arg, .Raw,
+    ] {
+        let seen = false
+        for n in d.nodes() { if n.kind == kind { seen = true } }
+        assert seen
+    }
+}
+
+test "a label is stored once and survives rewinds" {
+    let d = Doc.new()
+    let first = d.label("Speed")?
+    assert d.label("Speed")? == first && d.pool.len() == 5
+    let m = d.mark()
+    let late = d.label("Late")?
+    d.rewind(m)
+    // The slot still points at the lost label, where other text is now.
+    let _ = d.pool.add("Text")?
+    let again = d.label("Late")?
+    assert again != late || again.to_str([], d.pool) == "Late"
+    assert again.to_str([], d.pool) == "Late" && first.to_str([], d.pool) == "Speed"
+}
+
+test "a raw value keeps its failure, its path and its words" {
+    let input = unhex(NAME_TABLE)
+    let names = Names.new()
+    let _ = read_test_names(input.view_of(), mut names)?
+    let d = Doc.new()
+    put_kind(mut d, 30)?
+    // Later text must not disturb the words that were put back.
+    let _ = d.pool.add("noise")?
+    let types = Types.new(test_key())
+    let r = d.read(input.view_of(), names, types)
+    let Value.Raw(raw) = r.value(0) else { assert false; return }
+    assert raw.reason == .Rejected
+    let scene = Scene { input: input.view_of(), names, pool: d.pool, object: "" }
+    assert scene.raw_detail(raw, d, Package.new()) == "MalformedData at byte 12 while reading Property.Alpha.Speed.Value: archive bool must be 0 or 1, got 2"
+}
+
+priv fn say_raw(d: Doc, names: Names, input: [u8], at: u32) -> str {
+    let types = Types.new(test_key())
+    let r = d.read(input, names, types)
+    let scene = Scene { input, names, pool: d.pool, object: "Obj" }
+    if r.value(at) is .Raw(raw) { return scene.raw_detail(raw, d, Package.new()) }
+    "not raw"
+}
+
+test "a skipped struct in a container says what Rust says" {
+    // The element of a legacy `Item` array whose struct `Mystery` nothing knows: eight bytes of 0xFF.
+    let input = std.bytes.Bytes.new()
+    for name in ["None", "Item", "Mystery"] {
+        input.push_u32_le(name.len.to_u32() + 1)
+        input.push_str(name)
+        input.push_byte(0)
+    }
+    let names = Names.new()
+    let header = cursor.Cur.over(input.view_of())?
+    for _ in 0..3 { names.read(mut header, .Whole)? }
+    names.classify(input.view_of())
+    let at = input.len()
+    for _ in 0..8 { input.push_byte(0xFF) }
+
+    let d = Doc.new()
+    let frames = Frames.new()
+    let types = Types.new(test_key())
+    d.trail.push(.Record(test_name(1, 0)))
+    let m = d.mark()
+    d.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+    let c = cursor.Cur.over(input.view_of())?
+    c.seek(at, .Whole)?
+    let got = try frames.read(mut c, test_versions(0), names, mut types, mut d.trail)
+    if got is .Err(f) { d.raw_failure(m, .Rejected, f, .NotTagged(test_name(2, 0))) }
+    assert say_raw(d, names, input.view_of(), 0) == "skipped: struct Mystery in a container has no known layout and did not decode as a tagged stream (MalformedData at byte $at while reading Property.Item[0].Tag.Name.NameIndex: name index must be non-negative, got -1)"
+    d.raw_failure(m, .Rejected, Failure.at(at, .UnresolvedType, .Whole), .NoLayout(test_name(2, 0)))
+    assert d.len() == 1 && d.trail.len() == 1
+    assert say_raw(d, names, input.view_of(), 0) == "skipped: struct Mystery in a container is binary or native serialized and has no known layout"
+    d.raw_failure(m, .Rejected, Failure.unplaced(.TrailingBytes { left: 2, type_name: test_name(2, 0) }, .Whole), .Detail)
+    assert say_raw(d, names, input.view_of(), 0) == "2 trailing bytes left in decoded Mystery payload"
+}
+
+test "a changed older step is noticed" {
+    let d = Doc.new()
+    d.trail.push(.Object)
+    let m = d.mark()
+    let late = d.label("late")?
+    d.trail.push(.Named(late))
+    assert d.is_intact(m)
+    d.trail.pop()
+    d.trail.replace(.Named(late))
+    assert !d.is_intact(m)
+    d.trail.pop()
+    assert !d.is_intact(m)
+}
+
+test "only some reasons need words" {
+    for r in [RawReason.Rejected, .LegacyRejected, .FeatureUnavailable] { assert r.has_detail() }
+    for r in [RawReason.NotRequested, .UnsupportedType, .LegacyElementWithoutType, .UnsupportedTextHistory] { assert !r.has_detail() }
+}
+
+test "a failure keeps older labels where they are and saves newer ones" {
+    let d = Doc.new()
+    let old = d.label("Old")?
+    d.trail.push(.Object)
+    d.trail.push(.Named(old))
+    let m = d.mark()
+    let new = d.label("New")?
+    d.trail.push(.Named(new))
+    d.raw_failure(m, .Rejected, Failure.at(1, .InvalidBool(2), .Whole), .Whole)
+    assert d.pool.len() == 6 && !d.is_full()
+    let names = Names.new()
+    assert say_raw(d, names, [], 0) == "MalformedData at byte 1 while reading Obj.Old.New: archive bool must be 0 or 1, got 2"
+}
+
+test "a label from before the mark needs no room in a full pool" {
+    let d = Doc.new()
+    d.pool.limit = 10
+    let label = d.label("1234567890")?
+    d.trail.push(.Named(label))
+    let m = d.mark()
+    d.raw_failure(m, .Rejected, Failure.at(1, .InvalidBool(2), .Whole), .Whole)
+    let names = Names.new()
+    assert !d.is_full()
+    assert say_raw(d, names, [], 0) == "MalformedData at byte 1 while reading .1234567890: archive bool must be 0 or 1, got 2"
+}
+
+test "a full document takes nothing more until it is cleared" {
+    let whole = Doc.new()
+    for kind in 0..KINDS { put_kind(mut whole, kind)? }
+    let need = whole.len().to_u64()
+    for limit in 1..need + 1 {
+        let d = Doc.new()
+        d.max_nodes = limit
+        d.clear()
+        let start = d.mark()
+        for kind in 0..KINDS {
+            // Only a label can fail, and only because the document is full.
+            if (try put_kind(mut d, kind)) is .Err(f) {
+                assert f.fault == .DocumentFull && f.fault.kind() == .ResourceLimit && d.is_full()
+                d.rewind(start)
+            }
+            assert d.len() <= limit
+        }
+        assert d.is_full() == (limit < need)
+        if d.is_full() {
+            d.rewind(start)
+            d.int(1)
+            assert d.is_full() && d.len() == 0
+        }
+        d.clear()
+        d.int(1)
+        assert !d.is_full() && d.len() == 1
+    }
+}
+
+test "a pool without room for a label makes the document full" {
+    let d = Doc.new()
+    d.pool.limit = 4
+    let _ = d.label("Four")?
+    let failed = try d.label("Fives")
+    assert failed is .Err(_) && d.is_full()
+    d.int(1)
+    assert d.len() == 0
+}
+
+test "kept failures and their steps are limited too" {
+    let d = Doc.new()
+    d.max_nodes = 3
+    d.clear()
+    d.trail.push(.Object)
+    d.trail.push(.Field(.Value))
+    let failure = Failure.at(1, .UnresolvedType, .Whole)
+    let first = d.mark()
+    d.raw_failure(first, .Rejected, failure, .Whole)
+    assert !d.is_full() && d.len() == 1
+    // Two more steps would make four.
+    let second = d.mark()
+    d.raw_failure(second, .Rejected, failure, .Whole)
+    assert d.is_full() && d.len() == 1 && d.trail.len() == 2
+}

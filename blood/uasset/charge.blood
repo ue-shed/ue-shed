@@ -1,0 +1,48 @@
+/// Refusing a count before it costs anything.
+///
+/// Rust charges `count * max(wire size, size_of::<Element>())` against 256 MiB, and does so before
+/// it looks at the bytes that are left. The outcome therefore depends on Rust's element sizes. With
+/// at most a million elements only a type over 268 bytes can reach the limit, so only those need a
+/// constant here. `docs/foundation.md` lists every type that was measured.
+namespace uasset.charge
+
+/// `Option<EdGraphPin>` on x86-64.
+pub const GRAPH_PIN: u64 = 520
+
+/// Checks a count already read, for elements of at least `wire` bytes each. The failure is at the
+/// cursor, as in Rust, so call this right after reading the count.
+@inline
+pub fn room(c: uasset.cursor.Cur, count: u32, wire: u64, field: uasset.Field) fails { uasset.Failure } {
+    room_at(c, c.at(), count, wire, 0, field)?
+}
+
+/// [[room]] for an element whose Rust size, `rust`, is one of the constants above.
+pub fn room_for(c: uasset.cursor.Cur, count: u32, wire: u64, rust: u64, field: uasset.Field) fails { uasset.Failure } {
+    room_at(c, c.at(), count, wire, rust, field)?
+}
+
+/// Reads and checks a count whose failures are all placed at the count itself.
+pub fn array(mut c: uasset.cursor.Cur, wire: u64, field: uasset.Field) -> u32 fails { uasset.Failure } {
+    let offset = c.at()
+    let count = c.count(field)?
+    room_at(c, offset, count, wire, 0, field)?
+    count
+}
+
+@inline
+priv fn room_at(c: uasset.cursor.Cur, offset: u32, count: u32, wire: u64, rust: u64, field: uasset.Field) fails { uasset.Failure } {
+    let size = if wire > rust { wire } else { rust }
+    let n = count.to_u64()
+    if n <= uasset.MAX_ELEMENTS && size <= uasset.MAX_ALLOCATION / uasset.MAX_ELEMENTS && n * wire <= c.left() { return }
+    check(c, offset, n, wire, size, field)?
+}
+
+/// The same checks one by one, in Rust's order.
+@inline(never)
+priv fn check(c: uasset.cursor.Cur, offset: u32, count: u64, wire: u64, size: u64, field: uasset.Field) fails { uasset.Failure } {
+    if count > uasset.MAX_ELEMENTS { fail c.fault_at(offset.to_u64(), .CountLimit(count), field) }
+    if count == 0 { return }
+    if size > std.u64.MAX / count { fail c.fault_at(offset.to_u64(), .AllocationOverflow { count, size }, field) }
+    if count * size > uasset.MAX_ALLOCATION { fail c.fault_at(offset.to_u64(), .AllocationLimit(count * size), field) }
+    if count * wire > c.left() { fail c.fault_at(offset.to_u64(), .TooFewBytes { need: count * wire, left: c.left() }, field) }
+}

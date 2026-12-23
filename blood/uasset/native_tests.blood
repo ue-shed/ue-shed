@@ -1,0 +1,521 @@
+namespace uasset
+
+/// A decoder over a made-up name table, and the outcome of one read as text.
+struct NativeBench { w: Decoder }
+
+/// Which operation to try.
+@derive(Copy)
+enum NativeAsk {
+    Math { name: Sym }
+    Core { name: Sym }
+    Known { name: Sym }
+    Typed { t: TypeId }
+    Saved { t: TypeId }
+    At { path: view str }
+    Layout { name: view str }
+    Shaped { name: view str }
+    WithoutBulk { name: view str }
+}
+
+fn NativeBench.new(names: [str], ue5_version: i32) -> NativeBench fails { Failure } {
+    let b = NativeBench { w: Decoder.new(test_key()) }
+    b.w.pack.summary.versions = test_versions(ue5_version)
+    for name in names {
+        let text = b.w.pack.names.pool.add(name)?
+        b.w.pack.names.texts.push(text)
+    }
+    b.w.begin([])
+    b
+}
+
+fn NativeBench.set_custom(mut b: NativeBench, key: Guid, version: i32) {
+    b.w.pack.summary.custom_versions.add(CustomVersion { key, version })
+}
+
+/// The type `StructProperty<name<module>>`, from places in the name table. Entry 0 is `StructProperty`.
+fn NativeBench.struct_type(mut b: NativeBench, name: u32, module: Option<u32>) -> TypeId {
+    let parts: Vec<TypeId> = []
+    if module is .Some(index) { parts.push(b.w.types.of(b.w.pack.names, NameRef { index, number: 0 }, false, [])) }
+    let identity = b.w.types.of(b.w.pack.names, NameRef { index: name, number: 0 }, false, parts.view_of())
+    b.w.types.of(b.w.pack.names, NameRef { index: 0, number: 0 }, false, [identity])
+}
+
+priv fn attempt(mut w: Decoder, mut c: cursor.Cur, ask: NativeAsk) -> bool fails { Failure } {
+    let layout: Option<schema.Layout> = match ask {
+        .Layout(name) | .Shaped(name) | .WithoutBulk(name) => schema.Layout.find(name),
+        _ => .None,
+    }
+    match ask {
+        .Math(name) => w.math_struct(mut c, name)?,
+        .Core(name) => w.core_struct(mut c, name)?,
+        .Known(name) => w.known_struct(mut c, name, Scope {})?,
+        .Typed(t) => w.layout_struct(mut c, t, Scope {})?,
+        .Saved(t) => w.saved_struct(mut c, t),
+        .At(path) => w.follow(mut c, Recipe.at_path(path), Scope {})?,
+        .Layout(_) => {
+            let .Some(l) = layout else { return false }
+            w.layout(mut c, l)?
+        }
+        .Shaped(_) => {
+            let .Some(l) = layout else { return false }
+            w.shaped_layout(mut c, l)?
+        }
+        .WithoutBulk(_) => {
+            let .Some(l) = layout else { return false }
+            let _ = w.layout_without_bulk(mut c, l)?
+            true
+        }
+    }
+}
+
+/// The value and how many bytes it left, `no`, or the error. Checks what every decoder promises: one
+/// value or none, an unmoved cursor after `no`, and a trail as it was.
+fn NativeBench.read(mut b: NativeBench, input: [u8], ask: NativeAsk) -> str fails { Failure } {
+    b.w.doc.clear()
+    b.w.doc.int(7)
+    b.w.doc.trail.push(.Object)
+    let m = b.w.mark()
+    let c = cursor.Cur.over(input)?
+    let got = try attempt(mut b.w, mut c, ask)
+    let left = c.left()
+    match got {
+        .Ok(true) => {
+            assert b.w.doc.next(1) == b.w.doc.len() && b.w.doc.trail.len() == 1
+            let s: str = ""
+            let r = b.w.doc.read(input, b.w.pack.names, b.w.types)
+            show_value(mut s, r, 1)
+            if left > 0 { s.push(" +$left") }
+            s
+        }
+        .Ok(false) => {
+            assert b.w.doc.len() == 1 && b.w.doc.trail.len() == 1 && left == input.len
+            "no"
+        }
+        .Err(f) => {
+            let text = Scene { input, names: b.w.pack.names, pool: b.w.doc.pool, object: "Here" }.error(f, b.w.doc.trail.active())
+            b.w.undo(m)
+            assert b.w.doc.len() == 1 && b.w.doc.trail.len() == 1
+            text
+        }
+    }
+}
+
+/// Whether the outcome is a value.
+fn is_value(outcome: view str) -> bool { outcome.starts_with("{") || outcome.starts_with("[") }
+
+/// Reads every shorter input, none of which may give a value, and every input with one byte changed,
+/// which only has to keep the promises [[NativeBench.read]] checks.
+fn NativeBench.stress(mut b: NativeBench, input: [u8], ask: NativeAsk) fails { Failure } {
+    for end in 0..input.len {
+        let got = b.read(input[..end], ask)?
+        assert got == "no" || got.contains(" while reading Here")
+    }
+    let changed: Vec<u8> = input.to_vec()
+    for i in 0..input.len {
+        for mask in [1u8, 0x80, 0xFF] {
+            changed[i] = input[i] ^ mask
+            let _ = b.read(changed.view_of(), ask)?
+        }
+        changed[i] = input[i]
+    }
+}
+
+/// Values as text: `f1.5` is a float, `d1.5` a double, `4u` unsigned and `#5` name number 5.
+fn show_value(mut s: str, r: Read, at: u32) {
+    match r.value(at) {
+        .Bool(v) => s.push("$v"),
+        .Int(v) => s.push("$v"),
+        .UInt(v) => s.push("${v}u"),
+        .Float(bits) => s.push("f${plain(std.f32.from_bits(bits).to_f64())}"),
+        .Double(bits) => s.push("d${plain(std.f64.from_bits(bits))}"),
+        .DateTime(ticks) => s.push("ticks $ticks"),
+        .Name(name) => s.push(if name.number == 0 { "#${name.index}" } else { "#${name.index}.${name.number}" }),
+        .Object(index) => s.push("object $index"),
+        .Str(text) => s.push("'${std.text.from_utf8_lossy(r.text(text))}'"),
+        .Guid(g) => s.push("guid ${g.a} ${g.b} ${g.c} ${g.d}"),
+        .Color(v) => s.push("rgba ${v.r} ${v.g} ${v.b} ${v.a}"),
+        .LinearColor(v) => {
+            s.push("linear")
+            for bits in [v.r, v.g, v.b, v.a] { s.push(" ${plain(std.f32.from_bits(bits).to_f64())}") }
+        }
+        .IntPoint { x, y } => s.push("point $x $y"),
+        .Vector(v) => show_triple(mut s, "vector", v),
+        .Rotator(v) => show_triple(mut s, "rotator", v),
+        .FrameRange { lower, upper } => s.push("${lower.kind} ${lower.value} to ${upper.kind} ${upper.value}"),
+        .Array(items) => {
+            let shown: u32 = 0
+            s.push("[")
+            let it = items
+            while it.next(r) is .Some(item) {
+                if shown > 0 { s.push(", ") }
+                show_value(mut s, r, item)
+                shown += 1
+            }
+            s.push("]")
+            assert shown == items.count
+        }
+        .Map(entries) => {
+            s.push("[")
+            let it = entries
+            while it.next(r) is .Some(entry) {
+                show_value(mut s, r, entry.key)
+                s.push(" => ")
+                show_value(mut s, r, entry.value)
+                s.push(";")
+            }
+            s.push("]")
+        }
+        .Packed(p) => {
+            s.push("[")
+            for i in 0..p.count {
+                if i > 0 { s.push(", ") }
+                match p.get(r, i) {
+                    .Some(.Int(v)) => s.push("$v"),
+                    .Some(.UInt(v)) => s.push("${v}u"),
+                    .Some(.Float(bits)) => s.push("f${plain(std.f32.from_bits(bits).to_f64())}"),
+                    .Some(.Double(bits)) => s.push("d${plain(std.f64.from_bits(bits))}"),
+                    _ => s.push("?"),
+                }
+            }
+            s.push("]")
+        }
+        .Fields(fields) => {
+            let first = true
+            s.push("{")
+            let it = fields
+            while it.next(r) is .Some(field) {
+                if !first { s.push(", ") }
+                first = false
+                s.push("${std.text.from_utf8_lossy(r.text(field.name))} ")
+                show_value(mut s, r, field.value)
+            }
+            s.push("}")
+        }
+        _ => s.push("?"),
+    }
+}
+
+/// A number without the fraction of a whole one.
+priv fn plain(v: f64) -> str {
+    let text = "$v"
+    if text.ends_with(".0") { text[..text.len - 2].clone() } else { text }
+}
+
+priv fn show_triple(mut s: str, name: view str, v: Triple) {
+    s.push("$name ${plain(std.f64.from_bits(v.x))} ${plain(std.f64.from_bits(v.y))} ${plain(std.f64.from_bits(v.z))}")
+}
+
+fn put_words(mut b: std.bytes.Bytes, words: [i32]) { for word in words { put_i32(mut b, word) } }
+fn put_f32(mut b: std.bytes.Bytes, v: f32) { b.push_u32_le(std.f32.to_bits(v)) }
+fn put_f64(mut b: std.bytes.Bytes, v: f64) { b.push_u64_le(v.to_bits()) }
+
+/// `count` numbers from 1 up, as `f64` or `f32`.
+priv fn numbers(count: u32, wide: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for i in 0..count {
+        if wide { put_f64(mut b, (i + 1).to_f64()) } else { put_f32(mut b, (i + 1).to_f32()) }
+    }
+    b
+}
+
+test "math structs follow the width of large world coordinates" {
+    for (version, wide) in [(0i32, false), (1003, false), (1004, true), (1018, true)] {
+        let b = NativeBench.new([], version)?
+        for (name, count, said) in [
+            (Sym.Vector, 3u32, "vector 1 2 3"), (.Rotator, 3, "rotator 1 2 3"), (.Vector2D, 2, "{X d1, Y d2}"),
+            (.Vector4, 4, "{X d1, Y d2, Z d3, W d4}"), (.Quat, 4, "{X d1, Y d2, Z d3, W d4}"), (.Plane, 4, "{X d1, Y d2, Z d3, W d4}"),
+            (.Matrix, 16, "{XPlane {X d1, Y d2, Z d3, W d4}, YPlane {X d5, Y d6, Z d7, W d8}, ZPlane {X d9, Y d10, Z d11, W d12}, WPlane {X d13, Y d14, Z d15, W d16}}"),
+        ] {
+            let bytes = numbers(count, wide)
+            assert b.read(bytes.view_of(), .Math(name))? == said
+            b.stress(bytes.view_of(), .Math(name))?
+            bytes.push_byte(9)
+            assert b.read(bytes.view_of(), .Math(name))? == "$said +1"
+        }
+        for (name, count, said) in [
+            (Sym.Box, 6u32, "{Min {X d1, Y d2, Z d3}, Max {X d4, Y d5, Z d6}, IsValid 1u}"),
+            (.Box2D, 4, "{Min {X d1, Y d2}, Max {X d3, Y d4}, bIsValid 1u}"),
+        ] {
+            let bytes = numbers(count, wide)
+            bytes.push_byte(1)
+            assert b.read(bytes.view_of(), .Math(name))? == said
+            b.stress(bytes.view_of(), .Math(name))?
+        }
+        assert b.read([1, 2, 3, 4, 5, 6, 7, 8], .Math(.IntVector))? == "no"
+        assert b.read([], .Math(.Other))? == "no"
+    }
+}
+
+test "math structs named after their width keep it, and are unknown to UE4" {
+    let floats = numbers(4, false)
+    let boxed = numbers(4, false)
+    boxed.push_byte(0)
+    let ints = std.bytes.Bytes.new()
+    put_words(mut ints, [-5, 6])
+    for version in [0i32, 1000, 1018] {
+        let b = NativeBench.new([], version)?
+        let old = version == 0
+        assert b.read(floats.view_of(), .Math(.Vector4f))? == if old { "no" } else { "{X f1, Y f2, Z f3, W f4}" }
+        assert b.read(floats.view_of(), .Math(.Vector3f))? == if old { "no" } else { "{X f1, Y f2, Z f3} +4" }
+        assert b.read(boxed.view_of(), .Math(.Box2f))? == if old { "no" } else { "{Min {X f1, Y f2}, Max {X f3, Y f4}, bIsValid 0u}" }
+        assert b.read(ints.view_of(), .Math(.IntVector2))? == if old { "no" } else { "{X -5, Y 6}" }
+        b.stress(boxed.view_of(), .Math(.Box2f))?
+        b.stress(ints.view_of(), .Math(.IntVector2))?
+    }
+}
+
+test "math errors name the component and not the vector around it" {
+    let b = NativeBench.new([], 1018)?
+    let bytes = numbers(16, true)
+    let all = bytes.view_of()
+    assert b.read(all[..12], .Math(.Vector))? == "MalformedData at byte 8 while reading Here.Y: requested 8 bytes with only 4 remaining"
+    assert b.read(all[..16], .Math(.Rotator))? == "MalformedData at byte 16 while reading Here.Roll: requested 8 bytes with only 0 remaining"
+    assert b.read(all[..32], .Math(.Box))? == "MalformedData at byte 32 while reading Here.Y: requested 8 bytes with only 0 remaining"
+    assert b.read(all[..48], .Math(.Box))? == "MalformedData at byte 48 while reading Here.IsValid: requested 1 bytes with only 0 remaining"
+    assert b.read(all[..32], .Math(.Box2D))? == "MalformedData at byte 32 while reading Here.bIsValid: requested 1 bytes with only 0 remaining"
+    assert b.read(all[..127], .Math(.Matrix))? == "MalformedData at byte 120 while reading Here.W: requested 8 bytes with only 7 remaining"
+    assert b.read(all[..33], .Math(.Box2D))? == "{Min {X d1, Y d2}, Max {X d3, Y d4}, bIsValid 0u}"
+    let bad = numbers(6, true)
+    bad.push_byte(2)
+    assert b.read(bad.view_of(), .Math(.Box))? == "MalformedData at byte 49 while reading Here: box validity must be 0 or 1"
+}
+
+test "core structs need exactly their size" {
+    let b = NativeBench.new([], 1018)?
+    let bytes: [u8; 16] = [1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0]
+    let floats = numbers(4, false)
+    assert b.read(bytes[..8], .Core(.IntPoint))? == "point 1 2"
+    assert b.read(bytes[..8], .Core(.DateTime))? == "ticks 8589934593"
+    assert b.read(bytes, .Core(.Guid))? == "guid 1 2 3 4"
+    assert b.read([30, 20, 10, 255], .Core(.Color))? == "rgba 10 20 30 255"
+    assert b.read(floats.view_of(), .Core(.LinearColor))? == "linear 1 2 3 4"
+    assert b.read([1, 5, 0, 0, 0, 2, 0xFF, 0xFF, 0xFF, 0xFF], .Core(.MovieSceneFrameRange))? == "BoundKind.Inclusive 5 to BoundKind.Open -1"
+    assert b.read(bytes, .Core(.Vector))? == "no"
+    for (name, size) in [(Sym.IntPoint, 8u64), (.DateTime, 8), (.Guid, 16), (.Color, 4), (.LinearColor, 16), (.MovieSceneFrameRange, 10)] {
+        for len in 0..17 {
+            if len != size {
+                assert b.read(bytes[..len], .Core(name))? == "MalformedData at byte 0 while reading Here: unsupported F${name.text()} payload size $len"
+            }
+        }
+    }
+    assert b.read([3, 0, 0, 0, 0, 0, 0, 0, 0, 0], .Core(.MovieSceneFrameRange))? == "MalformedData at byte 0 while reading Here.LowerBound: invalid range-bound type 3"
+    assert b.read([0, 0, 0, 0, 0, 200, 0, 0, 0, 0], .Core(.MovieSceneFrameRange))? == "MalformedData at byte 5 while reading Here.UpperBound: invalid range-bound type 200"
+}
+
+priv const TYPED: [str; 14] = [
+    "StructProperty", "/Script/CoreUObject", "Vector2D", "Box", "IntVector", "Vector", "/Script/GameplayTags",
+    "GameplayTagContainer", "/Script/SlateCore", "DeprecateSlateVector2D", "/Script/Fixture", "FrameNumber", "Vector3f", "Quat",
+]
+
+priv fn typed_bench(version: i32) -> NativeBench fails { Failure } { NativeBench.new(TYPED, version)? }
+
+test "a struct type is known by its module and name together" {
+    let b = typed_bench(1018)?
+    let ints = std.bytes.Bytes.new()
+    put_words(mut ints, [1, -2, 3])
+    let (doubles, floats) = (numbers(6, true), numbers(3, false))
+    doubles.push_byte(1)
+    let boxed = doubles.view_of()
+    let flat = "{X d1, Y d2}"
+    let vector = b.struct_type(2, .Some(1))
+    assert b.read(boxed[..16], .Typed(vector))? == flat && b.w.has_layout([], vector)
+    assert b.read(boxed[..16], .At("/Script/CoreUObject.Vector2D"))? == flat
+    let box = b.struct_type(3, .Some(1))
+    assert b.read(boxed, .Typed(box))? == "{Min {X d1, Y d2, Z d3}, Max {X d4, Y d5, Z d6}, IsValid 1u}"
+    let quat = b.struct_type(13, .Some(1))
+    assert b.read(boxed[..32], .Typed(quat))? == "{X d1, Y d2, Z d3, W d4}"
+    let ints_type = b.struct_type(4, .Some(1))
+    assert b.read(ints.view_of(), .Typed(ints_type))? == "{X 1, Y -2, Z 3}"
+    b.stress(ints.view_of(), .Typed(ints_type))?
+    let narrow = b.struct_type(12, .Some(1))
+    assert b.read(floats.view_of(), .Typed(narrow))? == "{X f1, Y f2, Z f3}"
+    let slate = b.struct_type(9, .Some(8))
+    assert b.read(floats.view_of(), .Typed(slate))? == "{X f1, Y f2} +4"
+    let frame = b.struct_type(11, .Some(1))
+    assert b.read(ints.view_of(), .Typed(frame))? == "1 +8"
+    // `Vector` has no layout of its own. Only a path finds it.
+    let plain = b.struct_type(5, .Some(1))
+    assert b.read(boxed[..24], .Typed(plain))? == "no" && !b.w.has_layout([], plain)
+    assert b.read(boxed[..24], .At("/Script/CoreUObject.Vector"))? == "vector 1 2 3"
+    for (name, module) in [(2u32, 10u32), (4, 10), (9, 1), (2, 8)] {
+        let stranger = b.struct_type(name, .Some(module))
+        assert b.read(boxed, .Typed(stranger))? == "no"
+    }
+    let nowhere = b.struct_type(2, .None)
+    assert b.read(boxed, .Typed(nowhere))? == "no"
+    for path in ["", ".", "Vector2D", "/Script/Project.Quat", "/Script/CoreUObject.", "/Script/CoreUObject.Vector2D.X", "/Script/CoreUObject:Quat"] {
+        assert b.read(boxed, .At(path))? == "no"
+    }
+}
+
+test "layouts of properties need the version they were taken from" {
+    let ints = std.bytes.Bytes.new()
+    put_words(mut ints, [1, -2, 3])
+    for version in [0i32, 1000, 1017] {
+        let b = typed_bench(version)?
+        let t = b.struct_type(4, .Some(1))
+        assert b.read(ints.view_of(), .Typed(t))? == "UnsupportedVersion at byte 0 while reading Here: generated native properties require the verified UE 5.7 package revision"
+        assert b.read(ints.view_of(), .At("/Script/CoreUObject.IntVector"))? == b.read(ints.view_of(), .Typed(t))?
+        // The math structs were there before.
+        let vector = b.struct_type(2, .Some(1))
+        assert is_value(b.read(numbers(2, version >= 1004).view_of(), .Typed(vector))?)
+        let narrow = b.struct_type(12, .Some(1))
+        assert b.read(ints.view_of(), .Typed(narrow))? == "no" || version > 0
+        assert b.w.has_layout([], narrow)
+    }
+}
+
+test "gameplay tags must be in the name table" {
+    let b = typed_bench(1018)?
+    let t = b.struct_type(7, .Some(6))
+    let good = std.bytes.Bytes.new()
+    put_words(mut good, [2, 4, 0, 5, 3])
+    assert b.read(good.view_of(), .Typed(t))? == "{GameplayTags [#4, #5.3]}"
+    assert b.read([0, 0, 0, 0, 9], .Typed(t))? == "{GameplayTags []} +1"
+    b.stress(good.view_of(), .Typed(t))?
+    let bad = std.bytes.Bytes.new()
+    put_words(mut bad, [2, 4, 0, 14, 0])
+    assert b.read(bad.view_of(), .Typed(t))? == "MalformedData at byte 20 while reading Here: gameplay tag has an invalid name reference"
+    let negative = std.bytes.Bytes.new()
+    put_words(mut negative, [2, 4, 0, 5, -1])
+    assert b.read(negative.view_of(), .Typed(t))? == "MalformedData at byte 16 while reading Here.GameplayTags[1].Number: name number must be non-negative, got -1"
+    assert b.read([0xFF, 0xFF, 0xFF, 0xFF], .Typed(t))? == "MalformedData at byte 0 while reading Here.GameplayTags.Count: count must be non-negative, got -1"
+    assert b.read([1, 0, 0, 0], .Typed(t))? == "MalformedData at byte 4 while reading Here.GameplayTags: minimum serialized size 8 exceeds remaining bytes 0"
+}
+
+test "a rich curve key is nine plain fields" {
+    let b = NativeBench.new([], 1018)?
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([2, 2, 3])
+    for v in [-1.0f32, 4.5, 1.25, 0.125, -2.5, 0.75] { put_f32(mut bytes, v) }
+    assert b.read(bytes.view_of(), .Known(.RichCurveKey))? == "{InterpMode 2u, TangentMode 2u, TangentWeightMode 3u, Time f-1, Value f4.5, ArriveTangent f1.25, ArriveTangentWeight f0.125, LeaveTangent f-2.5, LeaveTangentWeight f0.75}"
+    b.stress(bytes.view_of(), .Known(.RichCurveKey))?
+    assert b.read(bytes.view_of()[..9], .Known(.RichCurveKey))? == "MalformedData at byte 7 while reading Here.Value: requested 4 bytes with only 2 remaining"
+}
+
+/// A channel of the given keys. Its values are zeros but for the first float.
+priv fn channel_bytes(double: bool, shows_curve: bool, times: [i32], values: i32, ticks: i32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes([1, 2])
+    put_words(mut b, [4, times.len.to_i32()])
+    put_words(mut b, times)
+    put_words(mut b, [if double { 32 } else { 28 }, values])
+    for _ in 0..values {
+        if double { put_f64(mut b, 1.5) } else { put_f32(mut b, 1.5) }
+        for i in 0u8..24 { b.push_byte(if i < 16 { 0 } else { i }) }
+    }
+    if double { put_f64(mut b, 1.25) } else { put_f32(mut b, 1.25) }
+    put_words(mut b, [1, 24, ticks])
+    if shows_curve { put_words(mut b, [1]) }
+    b
+}
+
+test "movie scene channels are read as either version wrote them" {
+    let key = "ArriveTangent f0, LeaveTangent f0, ArriveTangentWeight f0, LeaveTangentWeight f0, TangentWeightMode 16u, InterpMode 20u, TangentMode 21u}"
+    for version in [0i32, 1000, 1016, 1018] {
+        for shows_curve in [false, true] {
+            for (name, double) in [(Sym.MovieSceneFloatChannel, false), (.MovieSceneDoubleChannel, true)] {
+                let b = NativeBench.new([], version)?
+                b.set_custom(custom.FORTNITE_MAIN, if shows_curve { 53 } else { 52 })
+                b.set_custom(custom.SEQUENCER, if shows_curve { 11 } else { 12 })
+                let bytes = channel_bytes(double, shows_curve, [42], 1, 1)
+                let got = b.read(bytes.view_of(), .Known(name))?
+                if version == 0 && (double || shows_curve) {
+                    assert got == "UnsupportedVersion at byte 0 while reading Here: native numeric channels require a verified package and channel custom version"
+                    continue
+                }
+                let v = if double { "d" } else { "f" }
+                let end = if shows_curve { ", ShowCurve true}" } else { "}" }
+                assert got == "{PreInfinityExtrap 1u, PostInfinityExtrap 2u, Times [42], Values [{Value ${v}1.5, $key], DefaultValue ${v}1.25, HasDefaultValue true, TickNumerator 24, TickDenominator 1$end"
+                b.stress(bytes.view_of(), .Known(name))?
+                assert is_value(b.read(channel_bytes(double, shows_curve, [], 0, 1).view_of(), .Known(name))?)
+            }
+        }
+    }
+    for (version, main, sequencer) in [(1018i32, 52i32, 11i32), (1019, 53, 12), (999, 53, 12)] {
+        let b = NativeBench.new([], version)?
+        b.set_custom(custom.FORTNITE_MAIN, main)
+        b.set_custom(custom.SEQUENCER, sequencer)
+        assert b.read([], .Known(.MovieSceneFloatChannel))?.starts_with("UnsupportedVersion at byte 0 while reading Here: ")
+    }
+}
+
+test "a channel's keys must match, be in order and have ticks" {
+    let b = NativeBench.new([], 1018)?
+    b.set_custom(custom.FORTNITE_MAIN, 53)
+    let ask: NativeAsk = .Known(.MovieSceneFloatChannel)
+    let at = "MalformedData at byte"
+    assert is_value(b.read(channel_bytes(false, true, [-3, 5, 5], 3, 1).view_of(), ask)?)
+    assert b.read(channel_bytes(false, true, [1, 2], 1, 1).view_of(), ask)? == "$at 74 while reading Here: channel key times and values have different counts"
+    assert b.read(channel_bytes(false, true, [2, 1], 2, 0).view_of(), ask)? == "$at 102 while reading Here: channel key times are not ordered"
+    assert b.read(channel_bytes(false, true, [], 0, 0).view_of(), ask)? == "$at 38 while reading Here: channel tick denominator must be positive"
+    assert b.read(channel_bytes(false, true, [], 0, -1).view_of(), ask)? == "$at 38 while reading Here: channel tick denominator must be positive"
+    let bytes = channel_bytes(false, true, [42], 1, 1)
+    let wrong: Vec<u8> = bytes.view_of().to_vec()
+    wrong[2] = 8
+    assert b.read(wrong.view_of(), ask)? == "UnsupportedCapability at byte 6 while reading Here: Here.Times: unsupported native array element size 8, expected 4"
+    wrong[2] = 4
+    wrong[14] = 27
+    assert b.read(wrong.view_of(), ask)? == "UnsupportedCapability at byte 18 while reading Here: Here.Values: unsupported native array element size 27, expected 28"
+    wrong[14] = 28
+    wrong[54] = 2
+    assert b.read(wrong.view_of(), ask)? == "MalformedData at byte 54 while reading Here.HasDefaultValue: archive bool must be 0 or 1, got 2"
+}
+
+test "a wrong element size is at the struct and names the array" {
+    let b = NativeBench.new([], 1018)?
+    b.set_custom(custom.FORTNITE_MAIN, 53)
+    let bytes: Vec<u8> = channel_bytes(false, true, [42], 1, 1).view_of().to_vec()
+    bytes[14] = 27
+    let c = cursor.Cur.over(bytes.view_of())?
+    b.w.doc.trail.push(.Object)
+    b.w.doc.trail.push(.Item { field: .Whole, index: 4, tail: .Value })
+    let got = try b.w.known_struct(mut c, .MovieSceneFloatChannel, Scope {})
+    assert got is .Err(_)
+    let .Err(f) = got else { return }
+    let steps = b.w.doc.trail.active()
+    let scene = Scene { input: bytes.view_of(), names: b.w.pack.names, pool: b.w.doc.pool, object: "Here" }
+    assert scene.path(f, steps) == "Here[4].Value"
+    assert scene.detail(f, steps) == "Here[4].Value.Values: unsupported native array element size 27, expected 28"
+    assert scene.error(f, steps) == "UnsupportedCapability at byte 18 while reading Here[4].Value: ${scene.detail(f, steps)}"
+    // Steps that are not the failure's own are no reason to trap.
+    assert scene.path(f, []) == "" && scene.detail(f, []).starts_with(": unsupported")
+}
+
+test "older packages alone read these by their short name" {
+    for version in [0i32, 1011, 1012, 1018] {
+        let b = NativeBench.new([], version)?
+        let floats = numbers(2, false)
+        assert b.read(floats.view_of(), .Known(.DeprecateSlateVector2D))? == "{X f1, Y f2}"
+        assert b.read([254, 255, 255, 255], .Known(.FrameNumber))? == "-2"
+        assert b.read([], .Known(.Vector))? == "no"
+        b.stress(floats.view_of(), .Known(.DeprecateSlateVector2D))?
+        assert b.read([], .Known(.FrameNumber))? == "MalformedData at byte 0 while reading Here: requested 4 bytes with only 0 remaining"
+    }
+}
+
+test "a kept failure still names both element sizes" {
+    let w = test_decoder()
+    w.pack.summary.versions = Versions { ue4: 522, ue5: 1018 }
+    w.pack.summary.custom_versions.add(CustomVersion { key: custom.FORTNITE_MAIN, version: 53 })
+    let data: [u8; 14] = [1, 2, 4, 0, 0, 0, 0, 0, 0, 0, 27, 0, 0, 0]
+    let c = cursor.Cur.over(data[..])?
+    w.doc.int(99)
+    w.doc.trail.push(.Object)
+    let m = w.mark()
+    w.doc.trail.push(.Item { field: .Whole, index: 3, tail: .Value })
+    let got = try w.known_struct(mut c, .MovieSceneFloatChannel, Scope {})
+    assert got is .Err(_)
+    let .Err(f) = got else { return }
+    w.keep_as(.Rejected)
+    w.keep_raw(m, f)
+    assert w.doc.trail.len() == 1 && w.doc.len() == 2 && w.mark_of_failure() == .Fails
+    w.doc.trail.pop()
+    w.doc.int(1)
+    let _ = w.doc.label("Overwrite")?
+    let read = w.doc.read(data[..], w.pack.names, w.types)
+    assert read.value(1) is .Raw(_)
+    let .Raw(raw) = read.value(1) else { return }
+    let scene = Scene { input: data[..], names: w.pack.names, pool: w.doc.pool, object: "Here" }
+    assert scene.raw_detail(raw, w.doc, w.pack) == "UnsupportedCapability at byte 14 while reading Here[3].Value: Here[3].Value.Values: unsupported native array element size 27, expected 28"
+}

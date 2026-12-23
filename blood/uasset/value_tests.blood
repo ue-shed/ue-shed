@@ -1,0 +1,533 @@
+namespace uasset
+
+/// A decoder over a name table that grows as a test names things, and streams that start at byte 0.
+struct Trial { w: Decoder, names: Vec<str> }
+
+fn Trial.new(ue5_version: i32) -> Trial {
+    let s = Trial { w: test_decoder(), names: [] }
+    s.w.pack.summary.versions = test_versions(ue5_version)
+    let _ = s.id("None")
+    s
+}
+
+fn Trial.id(mut s: Trial, name: view str) -> u32 {
+    for i in 0..s.names.len() { if s.names[i] == name { return i.to_u32() } }
+    s.names.push(name.to_owned())
+    (s.names.len() - 1).to_u32()
+}
+
+fn Trial.put(mut s: Trial, mut out: std.bytes.Bytes, name: view str) {
+    let index = s.id(name)
+    put_name(mut out, index, 0)
+}
+
+/// Writes a complete type name, given as `MapProperty<NameProperty,StructProperty<Pose</Game/Pose>>>`.
+fn Trial.put_type(mut s: Trial, mut out: std.bytes.Bytes, spec: view str) {
+    let text: [u8] = spec
+    let open = std.bytes.find_byte(text, 0, text.len, '<')
+    s.put(mut out, spec[0..open])
+    let parts: Vec<(u64, u64)> = []
+    let depth: i32 = 0
+    let from = open + 1
+    for i in open..text.len {
+        if text[i] == '<' { depth += 1 }
+        if (text[i] == ',' && depth == 1) || (text[i] == '>' && depth == 1) {
+            parts.push((from, i))
+            from = i + 1
+        }
+        if text[i] == '>' { depth -= 1 }
+    }
+    put_i32(mut out, parts.len().to_i32())
+    for (a, b) in parts { s.put_type(mut out, spec[a..b]) }
+}
+
+/// Adds a tag with a complete type name, and its payload.
+fn Trial.tag(mut s: Trial, mut out: std.bytes.Bytes, name: view str, kind: view str, flags: u8, payload: [u8]) {
+    s.put(mut out, name)
+    s.put_type(mut out, kind)
+    put_i32(mut out, payload.len.to_i32())
+    out.push_byte(flags)
+    out.push_bytes(payload)
+}
+
+/// Adds a tag as packages before complete type names had them. `parts` are the names that its type adds.
+/// A struct with a `guid` was made in the editor.
+fn Trial.old_tag(mut s: Trial, mut out: std.bytes.Bytes, name: view str, kind: view str, parts: [str], guid: u32, payload: [u8]) {
+    s.put(mut out, name)
+    s.put(mut out, kind)
+    put_i32(mut out, payload.len.to_i32())
+    put_i32(mut out, 0)
+    for i in 0..parts.len { s.put(mut out, parts[i]) }
+    if kind == "StructProperty" { put_guid(mut out, Guid { a: guid, b: 0, c: 0, d: 0 }) }
+    if kind == "BoolProperty" { out.push_byte(1) }
+    out.push_byte(0)
+    out.push_bytes(payload)
+}
+
+fn Trial.end(mut s: Trial, mut out: std.bytes.Bytes) { s.put(mut out, "None") }
+
+/// One tag and the end of its stream.
+fn Trial.one(mut s: Trial, kind: view str, flags: u8, payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    s.tag(mut out, "Value", kind, flags, payload)
+    s.end(mut out)
+    out
+}
+
+/// One tag of the older form and the end of its stream.
+fn Trial.one_old(mut s: Trial, kind: view str, parts: [str], guid: u32, payload: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    s.old_tag(mut out, "Value", kind, parts, guid, payload)
+    s.end(mut out)
+    out
+}
+
+/// Makes the decoder see the names given so far.
+fn Trial.begin(mut s: Trial) {
+    s.w.pack.names.clear()
+    for name in s.names {
+        let added = try s.w.pack.names.pool.add(name)
+        assert added is .Ok(_)
+        if added is .Ok(text) { s.w.pack.names.texts.push(text) }
+    }
+    s.w.begin([])
+}
+
+/// Decodes a stream and says what came of it. Checks what the contract promises about the document, the
+/// trail, the frames and the cursor.
+fn Trial.read(mut s: Trial, input: [u8]) -> str {
+    s.begin()
+    s.reread(input)
+}
+
+fn Trial.reread(mut s: Trial, input: [u8]) -> str {
+    s.w.clear()
+    s.w.doc.trail.push(.Object)
+    s.w.doc.int(7)
+    let scope = s.w.root_scope()
+    let read = try {
+        let c = cursor.Cur.over(input)?
+        let made = s.w.stream(mut c, .Other, scope)?
+        assert made
+        c.left()
+    }
+    assert s.w.text_budget is .None
+    match read {
+        .Ok(left) => {
+            assert s.w.doc.trail.len() == 1 && s.w.frames.len() == 0
+            assert s.w.mark_of_failure() == .Fails
+            assert s.w.doc.next(1) == s.w.doc.len()
+            let out = ""
+            let r = s.w.doc.read(input, s.w.pack.names, s.w.types)
+            sample_value(mut out, r, s.w.pack, 1)
+            if left != 0 { out.push(" and $left left") }
+            out
+        }
+        .Err(f) => {
+            let scene = Scene { input, names: s.w.pack.names, pool: s.w.doc.pool, object: "Obj" }
+            scene.error(f, s.w.doc.trail.active())
+        }
+    }
+}
+
+/// What a single property without a container decodes to.
+fn Trial.value(mut s: Trial, kind: view str, flags: u8, payload: [u8]) -> str {
+    let input = s.one(kind, flags, payload)
+    s.read(input.view_of())
+}
+
+priv fn sample_name(mut out: str, r: Read, name: NameRef) {
+    let text = std.bytes.Bytes.new()
+    if r.names.push_to(r.input, name, mut text) { out.push(std.text.from_utf8_lossy(text.view_of())) } else { out.push("?${name.index}") }
+}
+
+priv fn sample_text(mut out: str, r: Read, text: Text) { out.push("'${std.text.from_utf8_lossy(r.text(text))}'") }
+
+/// A short text for any value that the tests here meet.
+fn sample_value(mut out: str, r: Read, pack: Package, at: u32) {
+    match r.value(at) {
+        .Bool(v) => out.push("$v"),
+        .Int(v) => out.push("$v"),
+        .UInt(v) => out.push("${v}u"),
+        .Float(bits) => out.push("f${std.f32.from_bits(bits)}"),
+        .Double(bits) => out.push("d${std.f64.from_bits(bits)}"),
+        .Name(name) => {
+            out.push(":")
+            sample_name(mut out, r, name)
+        }
+        .Enum(name) => {
+            out.push("::")
+            sample_name(mut out, r, name)
+        }
+        .Object(index) => out.push("#$index"),
+        .Str(text) => sample_text(mut out, r, text),
+        .FText(text) => {
+            out.push("text")
+            sample_text(mut out, r, text.source)
+        }
+        .SoftPath(text) => {
+            out.push("soft")
+            sample_text(mut out, r, text)
+        }
+        .ListedPath(index) => out.push("listed $index"),
+        .Guid(g) => out.push("{${g.a}.${g.b}.${g.c}.${g.d}}"),
+        .IntPoint { x, y } => out.push("($x $y)"),
+        .Color(c) => out.push("rgba(${c.r} ${c.g} ${c.b} ${c.a})"),
+        .RowHandle { table, row } => {
+            out.push("row(#$table ")
+            sample_name(mut out, r, row)
+            out.push(")")
+        }
+        .Array(items) => sample_items(mut out, r, pack, "", items),
+        .Set(items) => sample_items(mut out, r, pack, "set", items),
+        .Packed(p) => {
+            let elem = "${p.elem}"
+            out.push("${elem["Elem".len..]}[${p.count}]")
+        }
+        .Map(entries) => {
+            out.push("map[")
+            let it = entries
+            while it.next(r) is .Some(entry) {
+                sample_value(mut out, r, pack, entry.key)
+                out.push("=")
+                sample_value(mut out, r, pack, entry.value)
+                out.push(";")
+            }
+            out.push("]")
+        }
+        .Stream(stream) => {
+            out.push("<")
+            let it = stream
+            while it.next(r) is .Some(record) {
+                sample_name(mut out, r, record.tag.name)
+                out.push("=")
+                sample_value(mut out, r, pack, record.value)
+                out.push(";")
+            }
+            out.push(">")
+        }
+        .Raw(raw) => {
+            let scene = Scene { input: r.input, names: r.names, pool: r.doc.pool, object: "Obj" }
+            let reason = "${raw.reason}"
+            out.push("raw ${reason["RawReason".len..]}")
+            if raw.reason.has_detail() { out.push("(${scene.raw_detail(raw, r.doc, pack)})") }
+        }
+        _ => out.push("?"),
+    }
+}
+
+priv fn sample_items(mut out: str, r: Read, pack: Package, before: view str, items: Items) {
+    out.push(before)
+    out.push("[")
+    let it = items
+    while it.next(r) is .Some(at) {
+        sample_value(mut out, r, pack, at)
+        out.push(";")
+    }
+    out.push("]")
+}
+
+fn expect_text(got: str, want: view str) {
+    if got != want { let _ = dbg("got  $got\n  want $want") }
+    assert got == want
+}
+
+test "scalars decode by their type" {
+    let s = Trial.new(1018)
+    let _ = s.id("Low")
+    let cases: [(str, str, str)] = [
+        ("Int8Property", "ff", "-1"), ("Int16Property", "feff", "-2"), ("IntProperty", "fdffffff", "-3"),
+        ("Int32Property", "04000000", "4"), ("Int64Property", "fbffffffffffffff", "-5"), ("UInt8Property", "ff", "255u"),
+        ("ByteProperty", "07", "7u"), ("ByteProperty", "0100000000000000", "::Low"), ("UInt16Property", "ffff", "65535u"),
+        ("UInt32Property", "ffffffff", "4294967295u"), ("UInt64Property", "ffffffffffffffff", "18446744073709551615u"),
+        ("FloatProperty", "0000c03f", "f1.5"), ("DoubleProperty", "00000000000002c0", "d-2.25"),
+        ("NameProperty", "0100000003000000", ":Low_2"), ("EnumProperty", "0100000000000000", "::Low"),
+        ("StrProperty", "03000000416200", "'Ab'"), ("StrProperty", "00000000", "''"), ("ObjectProperty", "feffffff", "#-2"),
+        ("ClassProperty", "02000000", "#2"), ("WeakObjectProperty", "00000000", "#0"), ("InterfaceProperty", "01000000", "#1"),
+        ("LazyObjectProperty", "01000000020000000300000004000000", "{1.2.3.4}"), ("BoolProperty", "", "false"),
+    ]
+    for (kind, bytes, want) in cases { expect_text(s.value(kind, 0, unhex(bytes).view_of()), "<Value=$want;>") }
+}
+
+test "a bool is its tag's flag, and the other flags come first" {
+    let s = Trial.new(1018)
+    for flags in 0u8..64 {
+        // These flags bring more fields.
+        if (flags & 0x07) != 0 { continue }
+        for len in 0u64..2 {
+            let want = if (flags & tag_flag.SKIPPED) != 0 {
+                "raw .Rejected(property serialization was skipped)"
+            } else if (flags & tag_flag.BINARY_OR_NATIVE) != 0 {
+                "raw .UnsupportedType"
+            } else if len != 0 {
+                "raw .Rejected(1 trailing bytes left in decoded BoolProperty payload)"
+            } else if (flags & tag_flag.BOOL_TRUE) != 0 { "true" } else { "false" }
+            expect_text(s.value("BoolProperty", flags, unhex(if len == 0 { "" } else { "ab" }).view_of()), "<Value=$want;>")
+        }
+    }
+}
+
+test "what cannot be decoded stays raw or fails the stream" {
+    let s = Trial.new(1018)
+    expect_text(s.value("MysteryProperty", 0, b"abc"), "<Value=raw .UnsupportedType;>")
+    expect_text(s.value("IntProperty", 0, b"abcdef"), "<Value=raw .Rejected(2 trailing bytes left in decoded IntProperty payload);>")
+    let short = s.value("IntProperty", 0, b"ab")
+    expect_text(short, "MalformedData at byte 25 while reading Property.Value.Int32: requested 4 bytes with only 2 remaining")
+    // An older package keeps the property raw and goes on with the next one.
+    let old = Trial.new(0)
+    let out = std.bytes.Bytes.new()
+    old.old_tag(mut out, "Value", "IntProperty", [], 0, b"ab")
+    old.old_tag(mut out, "After", "IntProperty", [], 0, unhex("09000000").view_of())
+    old.end(mut out)
+    expect_text(old.read(out.view_of()), "<Value=raw .LegacyRejected(MalformedData at byte 25 while reading Property.Value.Int32: requested 4 bytes with only 2 remaining);After=9;>")
+}
+
+test "structs nest, and the depth is limited" {
+    let s = Trial.new(1018)
+    let inner = s.one("IntProperty", 0, unhex("2a000000").view_of())
+    expect_text(s.value("StructProperty<Pose</Game/Pose>>", 0, inner.view_of()), "<Value=<Value=42;>;>")
+    // Whoever holds 63 more structs is still fine.
+    for depth in [63u64, 64] {
+        let body = s.one("IntProperty", 0, unhex("2a000000").view_of())
+        for _ in 0..depth { body = s.one("StructProperty<Pose</Game/Pose>>", 0, body.view_of()) }
+        let got = s.value("StructProperty<Pose</Game/Pose>>", 0, body.view_of())
+        if depth == 63 {
+            assert got.contains("=42;")
+        } else {
+            assert got.contains("while reading Property.Value: property value nesting exceeds depth limit 64")
+        }
+    }
+}
+
+test "a struct made in the editor is tagged even when its name is a native one" {
+    let s = Trial.new(0)
+    let inner = s.one_old("IntProperty", [], 0, unhex("2a000000").view_of())
+    let handle = std.bytes.Bytes.new()
+    s.old_tag(mut handle, "DataTable", "ObjectProperty", [], 0, unhex("03000000").view_of())
+    s.old_tag(mut handle, "RowName", "NameProperty", [], 0, unhex("0000000000000000").view_of())
+    s.end(mut handle)
+    for guid in [0u32, 5] {
+        let whole = s.one_old("StructProperty", ["DataTableRowHandle"], guid, handle.view_of())
+        let want = if guid == 0 { "row(#3 None)" } else { "<DataTable=#3;RowName=:None;>" }
+        expect_text(s.read(whole.view_of()), "<Value=$want;>")
+    }
+    let short = s.one_old("StructProperty", ["Pose"], 0, inner.view_of())
+    expect_text(s.read(short.view_of()), "<Value=<Value=42;>;>")
+}
+
+test "a row handle needs both of its fields" {
+    let s = Trial.new(1018)
+    let kind: view str = "StructProperty<DataTableRowHandle</Script/Engine>>"
+    let _ = s.id("Rock")
+    let cases: [([str], str)] = [
+        (["DataTable"], "<DataTable=#3;>"), (["RowName"], "<RowName=:Rock;>"), (["DataTable", "RowName", "Extra"], "row(#3 Rock)"), ([], "<>"),
+    ]
+    for (fields, want) in cases {
+        let body = std.bytes.Bytes.new()
+        for field in fields {
+            if field == "RowName" { s.tag(mut body, field, "NameProperty", 0, unhex("0100000000000000").view_of()) }
+            else { s.tag(mut body, field, "ObjectProperty", 0, unhex("03000000").view_of()) }
+        }
+        s.end(mut body)
+        expect_text(s.value(kind, 0, body.view_of()), "<Value=$want;>")
+    }
+    for (field, message) in [("DataTable", "DataTable is not an object reference"), ("RowName", "RowName is not a name")] {
+        let body = std.bytes.Bytes.new()
+        s.tag(mut body, field, "IntProperty", 0, unhex("03000000").view_of())
+        s.end(mut body)
+        let got = s.value(kind, 0, body.view_of())
+        assert got.starts_with("MalformedData at byte ") && got.ends_with("while reading Property.Value: FDataTableRowHandle.$message")
+    }
+}
+
+test "soft object paths are spelled out or come from the package's table" {
+    let inline: [(i32, str, str)] = [
+        (1018, "0100000000000000020000000000000000000000", "'/Game/Rock.Rock'"),
+        (1018, "010000000000000002000000000000000300000053756200", "'/Game/Rock.Rock:Sub'"),
+        // The last null may be missing.
+        (1018, "0100000000000000020000000000000003000000537562", "'/Game/Rock.Rock:Sub'"),
+        (1018, "0100000000000000000000000000000000000000", "'/Game/Rock'"),
+        (1018, "0000000000000000020000000000000000000000", "''"),
+        (1018, "0100000002000000020000000000000000000000", "'/Game/Rock_1.Rock'"),
+    ]
+    for (version, bytes, want) in inline {
+        let s = Trial.new(version)
+        let _ = (s.id("/Game/Rock"), s.id("Rock"))
+        // One text's null ends the payload and is used up.
+        let fixed: view str = if bytes == "010000000000000002000000000000000300000053756200" { "010000000000000002000000000000000400000053756200" } else { bytes }
+        expect_text(s.value("SoftObjectProperty", 0, unhex(fixed).view_of()), "<Value=soft$want;>")
+    }
+    let s = Trial.new(1018)
+    let _ = (s.id("/Game/Rock"), s.id("Rock"))
+    let missing = s.value("SoftClassProperty", 0, unhex("6300000000000000020000000000000000000000").view_of())
+    assert missing.ends_with("while reading Property.Value: unsupported soft path type unresolved name")
+    let old = Trial.new(1006)
+    let _ = (old.id("/Game/Rock.Rock"), old.id("Rock"))
+    let whole = old.one_old("SoftObjectProperty", [], 0, unhex("01000000000000000400000053756200").view_of())
+    expect_text(old.read(whole.view_of()), "<Value=soft'/Game/Rock.Rock:Sub';>")
+
+    // From the table.
+    s.w.pack.soft_paths.push(SoftPath { package: NameRef { index: 1, number: 0 }, asset: NameRef { index: 2, number: 0 }, sub_path: Text.empty() })
+    expect_text(s.value("SoftObjectProperty", 0, unhex("00000000").view_of()), "<Value=listed 0;>")
+    // Every reference to a long path would make it anew.
+    expect_text(s.value("ArrayProperty<SoftObjectProperty>", 0, unhex("020000000000000000000000").view_of()), "<Value=[listed 0;listed 0;];>")
+    assert s.w.doc.pool.len() == 0
+    for (bytes, message) in [
+        ("0000000000", "table-backed soft object path payload must be exactly 4 bytes, got 5"),
+        ("ffffffff", "soft object path index must be non-negative, got -1"),
+        ("01000000", "soft object path index 1 is out of range (table size 1)"),
+    ] {
+        let got = s.value("SoftObjectProperty", 0, unhex(bytes).view_of())
+        assert got.ends_with("while reading Property.Value: $message")
+    }
+}
+
+test "an older byte array may be one of enum names" {
+    let s = Trial.new(0)
+    let _ = (s.id("Low"), s.id("High"))
+    for (bytes, want) in [
+        ("0200000001000000000000000200000000000000", "[::Low;::High;]"),
+        // The second is no name of the package.
+        ("0200000001000000000000006300000000000000", "raw .Rejected(14 trailing bytes left in decoded ArrayProperty payload)"),
+        ("0200000001000000000000000200000000000080", "raw .Rejected(14 trailing bytes left in decoded ArrayProperty payload)"),
+        ("020000000102", ".UInt8[2]"), ("00000000", ".UInt8[0]"),
+    ] {
+        let whole = s.one_old("ArrayProperty", ["ByteProperty"], 0, unhex(bytes).view_of())
+        expect_text(s.read(whole.view_of()), "<Value=$want;>")
+    }
+}
+
+fn keeps_nothing(q: Question) -> bool { false }
+priv fn keeps_body(q: Question) -> bool { q.word(q.tag.name) == .Some(0) }
+priv fn may_be_body(g: Glance) -> bool { g.word(g.name) == .Some(0) }
+
+/// A stream with a struct `Body` that holds a count, and a count of its own.
+priv fn body_and_other(mut s: Trial) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let inner = s.one("IntProperty", 0, unhex("2a000000").view_of())
+    s.tag(mut out, "Body", "StructProperty<Pose</Game/Pose>>", 0, inner.view_of())
+    s.tag(mut out, "Other", "IntProperty", 0, unhex("07000000").view_of())
+    s.end(mut out)
+    out
+}
+
+test "a filter keeps the places of declined properties or leaves them out" {
+    let cases: [(Filter, str)] = [
+        (Filter {}, "<Body=<Value=42;>;Other=7;>"),
+        (Filter { keep: .Some(keeps_nothing) }, "<Body=raw .NotRequested;Other=raw .NotRequested;>"),
+        (Filter { keep: .Some(keeps_nothing), omit: true }, "<>"),
+        (Filter { names: ["Other"] }, "<Body=raw .NotRequested;Other=7;>"),
+        (Filter { words: ["Body"], keep: .Some(keeps_body) }, "<Body=<Value=raw .NotRequested;>;Other=raw .NotRequested;>"),
+        (Filter { words: ["Body"], keep: .Some(keeps_body), omit: true }, "<Body=<>;>"),
+        (Filter { words: ["Body"], keep: .Some(keeps_body), nested: false, omit: true }, "<Body=<Value=42;>;>"),
+        (Filter { words: ["Body"], keep: .Some(keeps_body), may_keep: .Some(may_be_body), nested: false, omit: true }, "<Body=<Value=42;>;>"),
+        (Filter { words: ["Body"], names: ["Other"], keep: .Some(keeps_body), may_keep: .Some(may_be_body), omit: true }, "<Body=<>;Other=7;>"),
+    ]
+    for (filter, want) in move cases {
+        let s = Trial.new(1018)
+        let input = body_and_other(mut s)
+        s.w.use_filter(move filter)
+        expect_text(s.read(input.view_of()), want)
+    }
+}
+
+test "an empty element of an accepted container was not requested, even if its members are not judged" {
+    for (nested, omit, want) in [(true, true, "raw .NotRequested"), (false, true, "raw .NotRequested"), (true, false, "<>"), (false, false, "<>")] {
+        let s = Trial.new(1018)
+        let list = std.bytes.Bytes.new()
+        put_i32(mut list, 1)
+        s.end(mut list)
+        let input = std.bytes.Bytes.new()
+        s.tag(mut input, "Body", "ArrayProperty<StructProperty<Pose</Game/Pose>>>", 0, list.view_of())
+        s.end(mut input)
+        s.w.use_filter(Filter { words: ["Body"], keep: .Some(keeps_body), nested, omit })
+        expect_text(s.read(input.view_of()), "<Body=[$want;];>")
+    }
+}
+
+test "a filter cannot decline what the parser reads itself" {
+    for omit in [false, true] {
+        let s = Trial.new(1018)
+        let input = std.bytes.Bytes.new()
+        for name in ["Other", "Nodes", "RowStruct", "Keys", "DataTable"] { s.tag(mut input, name, "IntProperty", 0, unhex("01000000").view_of()) }
+        s.end(mut input)
+        s.w.use_filter(Filter { keep: .Some(keeps_nothing), may_keep: .Some(may_be_body), omit })
+        expect_text(s.read(input.view_of()), if omit { "<Nodes=1;RowStruct=1;Keys=1;DataTable=1;>" } else { "<Other=raw .NotRequested;Nodes=1;RowStruct=1;Keys=1;DataTable=1;>" })
+    }
+}
+
+test "a declined property that is damaged fails all the same" {
+    let s = Trial.new(1018)
+    let input = body_and_other(mut s)
+    let cut = input.view_of()[..input.len() - 10]
+    let plain = s.read(cut)
+    s.w.use_filter(Filter { words: ["Body"], keep: .Some(keeps_body), may_keep: .Some(may_be_body), omit: true })
+    expect_text(s.read(cut), plain)
+    assert plain.starts_with("MalformedData at byte ")
+}
+
+/// Every value and container that this piece reads, in one stream.
+fn sample_of_everything(mut s: Trial) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let _ = s.id("Low")
+    let low = s.id("Low")
+    let name = std.bytes.Bytes.new()
+    put_name(mut name, low, 0)
+    let inner = s.one("IntProperty", 0, unhex("2a000000").view_of())
+    let list = std.bytes.Bytes.new()
+    put_i32(mut list, 2)
+    list.push_bytes(inner.view_of())
+    list.push_bytes(inner.view_of())
+    s.tag(mut out, "Structs", "ArrayProperty<StructProperty<Pose</Game/Pose>>>", 0, list.view_of())
+    s.tag(mut out, "Numbers", "ArrayProperty<IntProperty>", 0, unhex("020000000100000002000000").view_of())
+    let map = unhex("0000000001000000")
+    map.push_bytes(name.view_of())
+    map.push_bytes(unhex("03000000416200").view_of())
+    s.tag(mut out, "Map", "MapProperty<NameProperty,StrProperty>", 0, map.view_of())
+    s.tag(mut out, "Set", "SetProperty<BoolProperty>", 0, unhex("01000000000200000001ff").view_of())
+    s.tag(mut out, "Path", "SoftObjectProperty", 0, unhex("0000000000000000000000000000000000000000").view_of())
+    s.tag(mut out, "Text", "StrProperty", 0, unhex("fdffffff4100e9000000").view_of())
+    s.end(mut out)
+    out
+}
+
+test "no cut and no damaged byte makes the decoder trap or leave anything behind" {
+    let s = Trial.new(1018)
+    let input = sample_of_everything(mut s)
+    let whole = s.read(input.view_of())
+    expect_text(whole, "<Structs=[<Value=42;>;<Value=42;>;];Numbers=.Int32[2];Map=map[:Low='Ab';];Set=set[true;true;];Path=soft'';Text='Aé';>")
+    for len in 0..input.len() { assert s.reread(input.view_of()[..len]).starts_with("MalformedData") }
+    let failed: u64 = 0
+    for at in 0..input.len() {
+        for mask in [0x01u8, 0x80, 0xFF] {
+            let damaged = input.view_of().to_vec()
+            damaged[at] = damaged[at] ^ mask
+            let got = s.reread(damaged.view_of())
+            assert got.len > 0
+            if !got.starts_with("<") { failed += 1 }
+        }
+    }
+    assert failed > input.len()
+    expect_text(s.reread(input.view_of()), whole)
+}
+
+test "a record keeps what few tags carry" {
+    let s = Trial.new(1018)
+    let input = std.bytes.Bytes.new()
+    s.tag(mut input, "First", "IntProperty", 0, unhex("01000000").view_of())
+    s.put(mut input, "Second")
+    s.put_type(mut input, "IntProperty")
+    put_i32(mut input, 4)
+    input.push_byte(tag_flag.ARRAY_INDEX)
+    put_i32(mut input, 7)
+    put_i32(mut input, 2)
+    s.end(mut input)
+    expect_text(s.read(input.view_of()), "<First=1;Second=2;>")
+    let r = s.w.doc.read(input.view_of(), s.w.pack.names, s.w.types)
+    let indices: Vec<i32> = []
+    // The node before the stream is the test's own.
+    if r.value(1) is .Stream(records) {
+        while records.next(r) is .Some(record) { indices.push(r.extra(record).array_index) }
+    }
+    assert indices.len() == 2 && indices[0] == 0 && indices[1] == 7
+}

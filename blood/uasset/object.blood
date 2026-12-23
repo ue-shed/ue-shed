@@ -1,0 +1,65 @@
+/// What every export starts with: an object's own properties, and the GUID that may follow them.
+///
+/// Whoever starts an export pushes [[Step.Object]] on the trail first. Every failure outside a property
+/// then names the object.
+namespace uasset
+
+/// A cursor over the bytes of export `i`.
+pub fn Exports.open(t: Exports, input: [u8], i: u32) -> cursor.Cur from { input } fails { Failure } {
+    let serial = t.serial(input, i)
+    cursor.Cur.within(input, serial.offset, serial.len, .Whole)?
+}
+
+/// Reads the properties of export `i` and gives the node of their stream. `c` is at the export's start.
+pub fn Decoder.properties(mut w: Decoder, mut c: cursor.Cur, i: u32) -> u32 fails { Failure } {
+    let facts = w.class_facts(c.input(), w.pack.exports.links[i].class)
+    if facts.is_import_data { skip_text(mut c, .ImportDataJson)? }
+    let owner: Owner = if w.pack.summary.versions.has_legacy_tags() { .Object(facts.legacy) } else { .Other }
+    let node = w.doc.len()
+    let scope = w.root_scope()
+    let _ = of_property(try w.object_stream(mut c, owner, scope))?
+    node
+}
+
+/// Reads the marker and the object GUID that stand before further native data.
+pub fn guid_before_data(mut c: cursor.Cur) -> Option<Guid> fails { Failure } {
+    let at = c.at()
+    let marker = c.i32(.ExportFooterMarker)?
+    if marker == 0 { return .None }
+    if marker != 1 { fail Failure.unplaced(.ObjectGuidMarker { at, marker }, .Whole) }
+    .Some(c.guid(.ExportFooterGuid)?)
+}
+
+/// Reads the marker and GUID at the end of an export, where anything else is a failure.
+pub fn guid_at_end(mut c: cursor.Cur) -> Option<Guid> fails { Failure } {
+    let at = c.at()
+    match c.left() {
+        0 => .None,
+        4 => {
+            let value = c.i32(.ExportFooter)?
+            if value != 0 { fail Failure.unplaced(.FooterNotZero { at, value }, .Whole) }
+            .None
+        }
+        20 => {
+            let marker = c.i32(.ExportFooterMarker)?
+            if marker != 1 { fail Failure.unplaced(.LastObjectGuidMarker { at, marker }, .Whole) }
+            .Some(c.guid(.ExportFooterGuid)?)
+        }
+        left => { fail Failure.unplaced(.TrailingExportBytes(left), .Whole) }
+    }
+}
+
+/// The same for classes that may add data of their own: what is no GUID becomes the tail, up to the end.
+/// Without a tail the empty span is where the marker starts.
+pub fn guid_or_tail(mut c: cursor.Cur) -> (Option<Guid>, Span) {
+    let at = c.at()
+    let len = c.left()
+    let marker = c.peek_u32(0) ?? 0
+    if len == 0 || (len == 4 && marker == 0) || (len == 20 && marker == 1) {
+        let guid: Option<Guid> = if len == 20 { .Some(Guid.load(c.input(), at + 4)) } else { .None }
+        c.follow(at + len)
+        return (guid, Span { at, len: 0 })
+    }
+    c.follow(at + len)
+    (.None, Span { at, len })
+}

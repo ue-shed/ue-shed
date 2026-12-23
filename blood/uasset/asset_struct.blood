@@ -1,0 +1,138 @@
+/// Structs made in the editor, and the members that structs, classes and functions all save.
+namespace uasset
+
+/// The inner types of a field nest at most this deep.
+pub const MAX_FIELD_DEPTH: u32 = 64
+
+fn Decoder.struct_asset(mut w: Decoder, mut c: cursor.Cur, i: u32) -> StructAsset fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let _ = guid_before_data(mut c)?
+    let fields = w.struct_definition(mut c, true)?
+    let flags = c.u32(.StructFlags)?
+    w.doc.trail.push(.Field(.DefaultInstance))
+    let defaults = w.doc.len()
+    let scope = w.root_scope()
+    let _ = of_property(try w.stream(mut c, .Other, scope))?
+    w.doc.trail.pop()
+    check_end(c)?
+    StructAsset { flags, properties, fields, defaults }
+}
+
+/// Reads the members of a struct or class that has no script of its own.
+fn Decoder.struct_definition(mut w: Decoder, mut c: cursor.Cur, keep_shown: bool) -> Rows fails { Failure } {
+    let fields = w.members(mut c, keep_shown)?
+    let bytecode = c.i32(.ScriptBytecodeSize)?
+    let size = c.i32(.ScriptStorageSize)?
+    if bytecode != 0 || size != 0 { fail c.fault(.StructScript(size), .Whole) }
+    fields
+}
+
+/// Reads the parent, the children and the fields. Gives the rows of the fields in
+/// [[Details]]`.fields`, which a caller that has no use for them drops again. Their display names
+/// are only checked unless `keep_shown`.
+fn Decoder.members(mut w: Decoder, mut c: cursor.Cur, keep_shown: bool) -> Rows fails { Failure } {
+    let _ = c.i32(.SuperStruct)?
+    w.skip_children(mut c)?
+    w.doc.trail.push(.Field(.ChildProperties))
+    let at = c.at()
+    let count = c.i32(.Count)?
+    if count < 0 { fail c.fault_at(at.to_u64(), .NegativeFieldCount(count), .Whole) }
+    charge.room(c, count.to_u32(), 1, .Count)?
+    let from = w.details.fields.len().to_u32()
+    for index in 0..count.to_u32() {
+        w.doc.trail.replace(.Item { field: .ChildProperties, index, tail: .Whole })
+        if w.member_field(mut c, 0, keep_shown)? is .Some(field) { w.details.fields.push(field) }
+    }
+    w.doc.trail.pop()
+    Rows { from, to: w.details.fields.len().to_u32() }
+}
+
+priv fn Decoder.skip_children(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    w.doc.trail.push(.Field(.Children))
+    let count = c.count(.Count)?
+    w.doc.trail.pop()
+    charge.room(c, count, 4, .Whole)?
+    c.skip(count.to_u64() * 4, .Whole)?
+}
+
+/// Reads one `FField` with the fields inside it. A field without a type is null and ends there.
+priv fn Decoder.member_field(mut w: Decoder, mut c: cursor.Cur, depth: u32, keep_shown: bool) -> Option<StructField> fails { Failure } {
+    if depth >= MAX_FIELD_DEPTH { fail c.fault(.FieldDepth, .Whole) }
+    let type_name = c.name(.FieldType)?
+    if w.is_null_field(c.input(), type_name) { return .None }
+    let name = c.name(.Name)?
+    let _ = c.u32(.Flags)?
+    let display_name = w.field_metadata(mut c, keep_shown)?
+    let _ = c.i32(.ArrayDim)?
+    let _ = c.i32(.ElementSizeOfField)?
+    let _ = c.u64(.PropertyFlags)?
+    let _ = c.u16(.RepIndex)?
+    let _ = c.name(.RepNotifyFunc)?
+    let _ = c.u8(.BlueprintReplicationCondition)?
+    let refers_to = w.type_details(mut c, type_name, depth)?
+    .Some(StructField { name, type_name, refers_to, display_name })
+}
+
+/// Reads what the type of a field adds, and gives the object it refers to first.
+priv fn Decoder.type_details(mut w: Decoder, mut c: cursor.Cur, type_name: NameRef, depth: u32) -> Option<PackageIndex> fails { Failure } {
+    match w.pack.names.sym(type_name) {
+        .BoolProperty => c.skip(6, .BoolLayout)?,
+        .ByteProperty => { return .Some(reference(mut c, .EnumRef)?) }
+        .EnumProperty => {
+            let index = reference(mut c, .EnumRef)?
+            w.inner_field(mut c, .UnderlyingProp, depth)?
+            return .Some(index)
+        }
+        .StructProperty => { return .Some(reference(mut c, .StructRef)?) }
+        .ObjectProperty | .WeakObjectProperty | .LazyObjectProperty | .SoftObjectProperty => { return .Some(reference(mut c, .PropertyClass)?) }
+        .ClassProperty | .SoftClassProperty => {
+            let index = reference(mut c, .PropertyClass)?
+            let _ = c.i32(.MetaClass)?
+            return .Some(index)
+        }
+        .InterfaceProperty => { return .Some(reference(mut c, .InterfaceClass)?) }
+        .DelegateProperty | .MulticastDelegateProperty | .MulticastInlineDelegateProperty
+        | .MulticastSparseDelegateProperty => { return .Some(reference(mut c, .SignatureFunction)?) }
+        .FieldPathProperty => { let _ = c.name(.PropertyClass)? }
+        .ArrayProperty => w.inner_field(mut c, .Inner, depth)?,
+        .SetProperty | .OptionalProperty => w.inner_field(mut c, .Element, depth)?,
+        .MapProperty => {
+            w.inner_field(mut c, .Key, depth)?
+            w.inner_field(mut c, .Value, depth)?
+        }
+        .IntProperty | .Int8Property | .Int16Property | .Int64Property | .UInt16Property | .UInt32Property
+        | .UInt64Property | .FloatProperty | .DoubleProperty | .StrProperty | .NameProperty | .TextProperty => {}
+        _ => { fail c.fault(.UnknownFieldType(type_name), .Whole) }
+    }
+    .None
+}
+
+priv fn reference(mut c: cursor.Cur, field: Field) -> PackageIndex fails { Failure } { PackageIndex { raw: c.i32(field)? } }
+
+priv fn Decoder.inner_field(mut w: Decoder, mut c: cursor.Cur, place: Field, depth: u32) fails { Failure } {
+    w.doc.trail.push(.Field(place))
+    let _ = w.member_field(mut c, depth + 1, false)?
+    w.doc.trail.pop()
+}
+
+priv fn Decoder.is_null_field(w: Decoder, input: [u8], type_name: NameRef) -> bool {
+    let .Some(base) = w.pack.names.base(input, type_name) else { return true }
+    type_name.number == 0 && (base.len == 0 || std.bytes.eq(base, b"None"))
+}
+
+/// Reads the metadata of a field. With `keep_shown` it gives the `DisplayName`, the last one if there are
+/// several.
+priv fn Decoder.field_metadata(mut w: Decoder, mut c: cursor.Cur, keep_shown: bool) -> Option<Text> fails { Failure } {
+    if c.u32(.HasMetaData)? == 0 { return .None }
+    let shown: Option<Text> = .None
+    w.doc.trail.push(.Field(.FieldMetadata))
+    let count = c.i32(.Count)?
+    if count < 0 { fail c.fault(.NegativeFieldMetadata(count), .Whole) }
+    for index in 0..count.to_u32() {
+        w.doc.trail.replace(.Item { field: .FieldMetadata, index, tail: .Whole })
+        let key = c.name(.Key)?
+        if keep_shown && w.pack.names.sym(key) == .DisplayName { shown = .Some(w.doc.pool.read(mut c, .Value)?) } else { skip_text(mut c, .Value)? }
+    }
+    w.doc.trail.pop()
+    shown
+}

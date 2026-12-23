@@ -1,0 +1,372 @@
+namespace uasset
+
+/// A small package that tests shape: a header of any version and 64 bytes of export data.
+struct Draft {
+    v: Versions
+    names: Vec<str>
+    customs: Vec<CustomVersion>
+    imports: Vec<DraftImport>
+    exports: Vec<DraftExport>
+    soft: Vec<DraftSoft>
+    /// Soft package references, by name.
+    refs: Vec<u32>
+    /// Which imports and soft references the game uses, 32 at most.
+    import_bits: u32
+    soft_bits: u32
+    /// The build dependencies, by name.
+    built: Vec<u32>
+    /// What follows the counts of the gatherable text table and of the metadata.
+    gathered: std.bytes.Bytes
+    gathered_count: u32
+    metadata: std.bytes.Bytes
+    registry: bool
+}
+
+@derive(Copy)
+struct DraftImport { outer: i32 = 0, name: u32, number: u32 = 0, package: u32 = 0 }
+
+@derive(Copy)
+struct DraftExport { class: i32 = 0, outer: i32 = 0, name: u32, size: i64 = 8, at: i64 = 0 }
+
+@derive(Copy)
+struct DraftSoft { package: u32, asset: u32, sub: u32 }
+
+struct Places { names: u32, soft: u32, gathered: u32, imports: u32, exports: u32, refs: u32, registry: u32, metadata: u32, end: u32 }
+
+const NONE: u32 = 0
+const PACKAGE_PATH: u32 = 1
+const CLASS: u32 = 2
+const THING: u32 = 3
+const PART: u32 = 4
+const OTHER_PATH: u32 = 5
+const ENGINE: u32 = 6
+const TITLE: u32 = 7
+const LOWER_PATH: u32 = 8
+
+/// One import with a class, one export of it with a child, one soft path and one soft reference.
+fn Draft.new(ue4_version: i32, ue5_version: i32) -> Draft {
+    Draft {
+        v: Versions { legacy_file: if ue5_version > 0 { -9 } else { -7 }, legacy_ue3: .Some(864), ue4: ue4_version, ue5: ue5_version, licensee: 0, flags: 0 }
+        names: ["None", "/Script/Example", "Class", "Thing", "Part", "/Game/Other", "/Script/Engine", "Title", "/game/other"]
+        customs: []
+        imports: [
+            DraftImport { name: PACKAGE_PATH },
+            DraftImport { outer: -1, name: THING },
+        ]
+        exports: [DraftExport { class: -2, name: THING }, DraftExport { class: -2, outer: 1, name: PART, at: 8 }]
+        soft: [DraftSoft { package: OTHER_PATH, asset: THING, sub: PART }]
+        refs: [OTHER_PATH]
+        import_bits: 3
+        soft_bits: 1
+        built: []
+        gathered: std.bytes.Bytes.new()
+        gathered_count: 0
+        metadata: std.bytes.Bytes.new()
+        registry: true
+    }
+}
+
+fn put_i32(mut b: std.bytes.Bytes, v: i32) { b.push_u32_le(v.to_u32()) }
+
+fn put_text(mut b: std.bytes.Bytes, s: view str) {
+    b.push_u32_le((s.len + 1).to_u32())
+    b.push_str(s)
+    b.push_byte(0)
+}
+
+fn put_name(mut b: std.bytes.Bytes, index: u32, number: u32) {
+    b.push_u32_le(index)
+    b.push_u32_le(number)
+}
+
+fn put_guid(mut b: std.bytes.Bytes, g: Guid) {
+    b.push_u32_le(g.a)
+    b.push_u32_le(g.b)
+    b.push_u32_le(g.c)
+    b.push_u32_le(g.d)
+}
+
+fn put_table(mut b: std.bytes.Bytes, count: u64, at: u32) {
+    b.push_u32_le(count.to_u32())
+    b.push_u32_le(at)
+}
+
+fn put_engine(mut b: std.bytes.Bytes) {
+    b.push_u16_le(5)
+    b.push_u16_le(8)
+    b.push_u16_le(1)
+    b.push_u32_le(77)
+    put_text(mut b, "++Example+Release")
+}
+
+fn Draft.has_editor_data(d: Draft) -> bool { !d.v.has_flag(package_flag.FILTER_EDITOR_ONLY) }
+
+fn Draft.put_summary(d: Draft, mut b: std.bytes.Bytes, at: Places) {
+    let v = d.v
+    b.push_u32_le(PACKAGE_TAG)
+    put_i32(mut b, v.legacy_file)
+    if v.legacy_file != -4 { put_i32(mut b, 864) }
+    put_i32(mut b, v.ue4)
+    if v.legacy_file <= -8 { put_i32(mut b, v.ue5) }
+    put_i32(mut b, v.licensee)
+    if v.ue5 >= 1016 {
+        for i in 1u8..21 { b.push_byte(i) }
+        b.push_u32_le(at.end)
+    }
+    b.push_u32_le(d.customs.len().to_u32())
+    for c in d.customs {
+        if v.legacy_file == -2 { b.push_u32_le(c.key.d) } else { put_guid(mut b, c.key) }
+        put_i32(mut b, c.version)
+        if v.legacy_file >= -5 && v.legacy_file <= -3 { put_text(mut b, "Example") }
+    }
+    if v.ue5 < 1016 { b.push_u32_le(at.end) }
+    put_text(mut b, "/Game/Example")
+    b.push_u32_le(v.flags)
+    put_table(mut b, d.names.len(), at.names)
+    if v.ue5 >= 1008 { put_table(mut b, d.soft.len(), at.soft) }
+    if d.has_editor_data() && v.ue4 >= 516 { put_text(mut b, "0123ABCD") }
+    if v.ue4 >= 459 { put_table(mut b, d.gathered_count.to_u64(), at.gathered) }
+    put_table(mut b, d.exports.len(), at.exports)
+    put_table(mut b, d.imports.len(), at.imports)
+    if v.ue5 >= 1015 { for _ in 0..4 { b.push_u32_le(0) } }
+    if v.ue5 >= 1014 { b.push_u32_le(if d.metadata.len() > 0 { at.metadata } else { 0 }) }
+    b.push_u32_le(0)
+    if v.ue4 >= 384 { put_table(mut b, d.refs.len(), at.refs) }
+    if v.ue4 >= 510 { b.push_u32_le(0) }
+    b.push_u32_le(0)
+    if v.ue5 >= 1018 { put_table(mut b, 0, 0) }
+    if v.ue5 < 1016 { for i in 1u8..17 { b.push_byte(i) } }
+    if d.has_editor_data() && v.ue4 >= 518 {
+        put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+        if v.ue4 < 520 { put_guid(mut b, Guid { a: 5, b: 6, c: 7, d: 8 }) }
+    }
+    b.push_u32_le(1)
+    put_table(mut b, d.exports.len(), d.names.len().to_u32())
+    if v.ue4 >= 336 { put_engine(mut b) } else { b.push_u32_le(1234) }
+    if v.ue4 >= 444 { put_engine(mut b) }
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(0x55)
+    b.push_u32_le(1)
+    put_text(mut b, "/Game/Cooked")
+    if v.legacy_file > -7 { b.push_u32_le(0) }
+    b.push_u32_le(if d.registry { at.registry } else { 0 })
+    b.push_u64_le(at.end.to_u64())
+    if v.ue4 >= 224 { b.push_u32_le(0) }
+    if v.ue4 >= 326 {
+        b.push_u32_le(2)
+        put_i32(mut b, 7)
+        put_i32(mut b, -8)
+    }
+    if v.ue4 >= 507 {
+        put_i32(mut b, -1)
+        b.push_u32_le(0)
+    }
+    if v.ue5 >= 1001 { b.push_u32_le(d.names.len().to_u32()) }
+    if v.ue5 >= 1002 { b.push_u64_le(std.u64.MAX) }
+    if v.ue5 >= 1009 { put_i32(mut b, -1) }
+}
+
+fn Draft.build(d: Draft) -> std.bytes.Bytes {
+    let at = Places { names: 0, soft: 0, gathered: 0, imports: 0, exports: 0, refs: 0, registry: 0, metadata: 0, end: 0 }
+    let out = std.bytes.Bytes.new()
+    // The first pass finds the places, and the second writes them into the summary.
+    for _ in 0..2 {
+        out.clear()
+        d.put_summary(mut out, at)
+        at = d.put_tables(mut out, at.end)
+    }
+    for i in 0u8..64 { out.push_byte(i) }
+    out
+}
+
+/// `data` is where the export data starts, from the pass before.
+fn Draft.put_tables(d: Draft, mut b: std.bytes.Bytes, data: u32) -> Places {
+    let v = d.v
+    let at = Places { names: b.len().to_u32(), soft: 0, gathered: 0, imports: 0, exports: 0, refs: 0, registry: 0, metadata: 0, end: 0 }
+    for name in d.names {
+        put_text(mut b, name)
+        if v.ue4 >= 504 { b.push_u32_le(0) }
+    }
+    at.soft = b.len().to_u32()
+    for path in d.soft {
+        put_name(mut b, path.package, 0)
+        put_name(mut b, path.asset, 0)
+        if path.sub == NONE { b.push_u32_le(0) } else { put_text(mut b, d.names[path.sub]) }
+    }
+    at.gathered = b.len().to_u32()
+    b.push_bytes(d.gathered.view_of())
+    at.imports = b.len().to_u32()
+    for i in d.imports {
+        put_name(mut b, PACKAGE_PATH, 0)
+        put_name(mut b, CLASS, 0)
+        put_i32(mut b, i.outer)
+        put_name(mut b, i.name, i.number)
+        if d.has_editor_data() && v.ue4 >= 520 { put_name(mut b, i.package, 0) }
+        if v.ue5 >= 1003 { b.push_u32_le(0) }
+    }
+    at.exports = b.len().to_u32()
+    for e in d.exports {
+        put_i32(mut b, e.class)
+        put_i32(mut b, 0)
+        if v.ue4 >= 508 { put_i32(mut b, 0) }
+        put_i32(mut b, e.outer)
+        put_name(mut b, e.name, 0)
+        b.push_u32_le(9)
+        if v.ue4 >= 511 {
+            b.push_u64_le(e.size.to_u64())
+            b.push_u64_le(e.at.wrapping_add(data.to_i64()).to_u64())
+        } else {
+            b.push_u32_le(e.size.to_u32())
+            b.push_u32_le((e.at + data.to_i64()).to_u32())
+        }
+        b.push_u32_le(1)
+        b.push_u32_le(0)
+        b.push_u32_le(1)
+        if v.ue5 < 1005 { put_guid(mut b, Guid { a: 0, b: 0, c: 0, d: 0 }) }
+        if v.ue5 >= 1006 { b.push_u32_le(1) }
+        b.push_u32_le(12)
+        if v.ue4 >= 365 { b.push_u32_le(1) }
+        if v.ue4 >= 485 { b.push_u32_le(1) }
+        if v.ue5 >= 1003 { b.push_u32_le(0) }
+        if v.ue4 >= 507 { for _ in 0..5 { put_i32(mut b, -1) } }
+        if v.ue5 >= 1010 {
+            b.push_u64_le(2)
+            b.push_u64_le(6)
+        }
+    }
+    at.refs = b.len().to_u32()
+    if v.ue4 >= 384 { for name in d.refs { if v.ue4 >= 514 { put_name(mut b, name, 0) } else { put_text(mut b, "/Game/Other.Thing") } } }
+    at.registry = b.len().to_u32()
+    if v.ue4 >= 521 { b.push_u64_le(at.registry.to_u64() + 8) }
+    b.push_u32_le(d.imports.len().to_u32())
+    if d.imports.len() > 0 { b.push_u32_le(d.import_bits) }
+    b.push_u32_le(d.refs.len().to_u32())
+    if d.refs.len() > 0 { b.push_u32_le(d.soft_bits) }
+    if v.ue5 >= 1013 {
+        b.push_u32_le(d.built.len().to_u32())
+        for name in d.built {
+            put_name(mut b, name, 0)
+            b.push_u32_le(0)
+        }
+    }
+    at.metadata = b.len().to_u32()
+    b.push_bytes(d.metadata.view_of())
+    at.end = b.len().to_u32()
+    at
+}
+
+/// The whole error of a refused input, or `ok`.
+fn package_outcome(mut p: Package, input: [u8], file_len: u64) -> str {
+    let failure: Option<Failure> = .None
+    p.read_header(input, file_len) catch { f => failure = .Some(f) }
+    let .Some(f) = failure else { return "ok" }
+    Scene { input, names: p.names, pool: p.names.pool, object: "" }.error(f, [])
+}
+
+fn path_of(p: Package, input: [u8], raw: i32) -> str {
+    let out = std.bytes.Bytes.new()
+    if !p.push_path(input, PackageIndex { raw }, mut out) { return "nowhere" }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// Every version at which some field of the header comes or goes.
+const UE4_GATES: [i32; 22] = [214, 224, 319, 326, 336, 365, 384, 444, 459, 485, 504, 507, 508, 510, 511, 514, 516, 518, 519, 520, 521, 522]
+
+test "a header reads at every version" {
+    let p = Package.new()
+    for i in 0u64..41 {
+        let d = if i < 22 { Draft.new(UE4_GATES[i], 0) } else { Draft.new(522, 978 + i.to_i32()) }
+        for flags in [0u32, package_flag.FILTER_EDITOR_ONLY] {
+            d.v.flags = flags
+            let file = d.build()
+            let input = file.view_of()
+            let said = package_outcome(mut p, input, input.len)
+            assert "${d.v.ue4}/${d.v.ue5} $said" == "${d.v.ue4}/${d.v.ue5} ok"
+            assert p.summary.header_size.to_u64() == input.len - 64
+            assert p.summary.versions == d.v
+            assert p.names.len() == 9 && p.imports.len() == 2 && p.exports.len() == 2
+            let row = p.exports.row(input, 1)
+            assert row.serial == Serial { offset: input.len - 56, len: 8 }
+            assert row.forced && !row.not_for_client && row.not_for_server && row.package_flags == 12
+            assert (row.script is .Some(_)) == (d.v.ue5 >= 1010)
+            assert path_of(p, input, 2) == "/Game/Example.Thing.Part"
+            assert path_of(p, input, -2) == "/Script/Example.Thing"
+            assert p.summary.chunk_ids.len() == (if d.v.ue4 >= 326 { 2u64 } else { 0 })
+            assert p.soft_paths.len() == (if d.v.ue5 >= 1008 { 1u64 } else { 0 })
+        }
+    }
+}
+
+test "legacy layouts of the custom versions read" {
+    let p = Package.new()
+    for legacy in [-2i32, -3, -4, -5, -6, -7] {
+        let d = Draft.new(522, 0)
+        d.v.legacy_file = legacy
+        d.customs.push(CustomVersion { key: Guid { a: 0, b: 0, c: 0, d: 9 }, version: 41 })
+        let file = d.build()
+        let input = file.view_of()
+        assert package_outcome(mut p, input, input.len) == "ok"
+        assert custom_version(p.summary.custom_versions.all(), Guid { a: 0, b: 0, c: 0, d: 9 }) == .Some(41)
+        assert (p.summary.versions.legacy_ue3 is .None) == (legacy == -4)
+        assert (p.summary.custom_versions.all()[0].friendly_name is .Some(_)) == (legacy >= -5 && legacy <= -3)
+    }
+}
+
+test "no truncation traps or reads past its end" {
+    let p = Package.new()
+    let x = Index.new()
+    for v in [(214i32, 0i32), (400, 0), (522, 0), (522, 1004), (522, 1012), (522, 1018)] {
+        let d = Draft.new(v.0, v.1)
+        d.customs.push(CustomVersion { key: custom.EDITOR, version: 40 })
+        let file = d.build()
+        let input = file.view_of()
+        let header = input.len - 64
+        assert package_outcome(mut p, input, input.len) == "ok"
+        let tables_end = p.summary.asset_registry_offset.to_u64()
+        if p.summary.soft_package_references is .Some(refs) { tables_end = refs.offset.to_u64() }
+        for n in 0..header {
+            let said = package_outcome(mut p, input[..n], input.len)
+            assert (said == "ok") == (n >= tables_end)
+            let same: Option<Failure> = .None
+            x.read(input[..n], input.len) catch { f => same = .Some(f) }
+            assert (same is .None) == (said == "ok")
+            assert package_outcome(mut p, input[..n], n) != "ok"
+        }
+        assert package_outcome(mut p, input[..header], input.len) == "ok"
+    }
+}
+
+test "no corrupt byte traps" {
+    let p = Package.new()
+    let d = Dependencies.new()
+    let draft = Draft.new(522, 1018)
+    let file = draft.build()
+    for at in 0..file.len() - 64 {
+        let was = file.view_of()[at]
+        for change in [0x01u8, 0x80, 0xFF] {
+            file.set(at, was ^ change)
+            if package_outcome(mut p, file.view_of(), file.len()) == "ok" {
+                let _ = path_of(p, file.view_of(), 2)
+                d.read(p, file.view_of(), "/Game/Example") catch { _ => {} }
+            }
+        }
+        file.set(at, was)
+    }
+}
+
+test "a package reads again without allocating" {
+    let p = Package.new()
+    let d = Dependencies.new()
+    let draft = Draft.new(522, 1018)
+    let file = draft.build()
+    let input = file.view_of()
+    p.read(input)?
+    d.read(p, input, "/Game/Example")?
+    let before = std.perf.heap_allocs()
+    for _ in 0..10 {
+        p.read(input)?
+        d.read(p, input, "/Game/Example")?
+    }
+    assert std.perf.heap_allocs() == before
+}

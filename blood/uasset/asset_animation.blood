@@ -1,0 +1,81 @@
+/// Skeletons and animation sequences.
+namespace uasset
+
+fn Decoder.skeleton(mut w: Decoder, mut c: cursor.Cur, i: u32) -> Skeleton fails { Failure } {
+    let properties = w.properties(mut c, i)?
+    let guid = guid_before_data(mut c)?
+    if w.pack.summary.versions.has_legacy_tags() { fail c.fault(.SkeletonVersion, .Whole) }
+    let bones = w.bones(mut c)?
+    let reference_pose: Option<u32> = .None
+    if w.pack.summary.versions.ue5 == LATEST_UE5 { reference_pose = w.reference_pose(mut c, bones)? }
+    Skeleton { guid, properties, bones, reference_pose, tail: rest(c) }
+}
+
+priv fn Decoder.bones(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { Failure } {
+    let has_export_name = w.pack.summary.has_editor_data()
+    let count = amount(mut c, .Bones, .BoneCount)?
+    charge.room(c, count, if has_export_name { 16 } else { 12 }, .BoneCount)?
+    let from = w.details.bones.len().to_u32()
+    w.doc.trail.push(.Item { field: .Bones, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Bones, index, tail: .Whole })
+        let name = c.name(.Name)?
+        let parent = c.i32(.ParentIndex)?
+        if has_export_name { skip_text(mut c, .BoneExportName)? }
+        w.details.bones.push(Bone { name, parent })
+    }
+    w.doc.trail.pop()
+    Rows { from, to: w.details.bones.len().to_u32() }
+}
+
+/// Reads the pose of every bone and the map from names to bones, which have to agree.
+priv fn Decoder.reference_pose(mut w: Decoder, mut c: cursor.Cur, bones: Rows) -> Option<u32> fails { Failure } {
+    let .Some(layout) = schema.Layout.find(b"FReferenceSkeletonPose") else { return .None }
+    let node = w.doc.len()
+    let _ = of_property(try w.layout(mut c, layout))?
+    if w.doc.is_full() { return .None }
+    let fault = check_pose(w.doc.read(c.input(), w.pack.names, w.types), node, w.details.bones[bones.from.to_u64()..bones.to.to_u64()], mut w.seen)
+    if fault is .Some(f) { fail c.fault(f, .Whole) }
+    .Some(node)
+}
+
+/// `seen` is scratch.
+priv fn check_pose(r: Read, node: u32, bones: [Bone], mut seen: Vec<bool>) -> Option<Fault> {
+    let .Fields(fields) = r.value(node) else { return .None }
+    let (.Some(first), .Some(second)) = (fields.next(r), fields.next(r)) else { return .None }
+    let (.Array(poses), .Map(lookup)) = (r.value(first.value), r.value(second.value)) else { return .None }
+    if poses.count != bones.len || lookup.count != bones.len { return .Some(.PoseCounts) }
+    seen.clear()
+    for _ in 0..bones.len { seen.push(false) }
+    while lookup.next(r) is .Some(entry) {
+        let (.Name(name), .Int(index)) = (r.value(entry.key), r.value(entry.value)) else { return .None }
+        if index < 0 || index.to_u64() >= bones.len { return .Some(.PoseNames) }
+        let at = index.to_u64()
+        if seen[at] || bones[at].name != name { return .Some(.PoseNames) }
+        seen[at] = true
+    }
+    .None
+}
+
+/// Editor data was stripped from the sequence.
+priv const NO_EDITOR_DATA: u8 = 1
+
+fn Decoder.anim_sequence(mut w: Decoder, mut c: cursor.Cur, i: u32) -> AnimSequence fails { Failure } {
+    let v = w.pack.summary.versions
+    if v.ue4 != LATEST_UE4 || v.ue5 != LATEST_UE5 { fail c.fault(.AnimVersion { ue4: v.ue4, ue5: v.ue5 }, .Whole) }
+    if !w.pack.summary.has_editor_data() { fail c.fault(.FilteredAnim, .Whole) }
+    let properties = w.properties(mut c, i)?
+    let guid = guid_before_data(mut c)?
+    let skeleton = c.guid(.SkeletonGuid)?
+    let global_strip = c.u8(.GlobalStrip)?
+    let class_strip = c.u8(.ClassStrip)?
+    if (global_strip & NO_EDITOR_DATA) == 0 {
+        let tracks = amount(mut c, .AnimTracks, .RawTrackCount)?
+        if tracks != 0 { fail c.fault(.OldAnimTracks(tracks), .Whole) }
+    }
+    let compressed = c.u32(.CompressedFlag)?
+    if compressed > 1 { fail c.fault(.SavedCompression(compressed), .Whole) }
+    if compressed == 1 { fail c.fault(.CompressedAnim, .Whole) }
+    if c.left() != 0 { fail c.fault(.TrailingAnimBytes(c.left()), .Whole) }
+    AnimSequence { guid, properties, skeleton, global_strip, class_strip, raw_tracks: 0, has_compressed_data: false }
+}

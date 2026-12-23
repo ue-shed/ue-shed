@@ -1,0 +1,450 @@
+/// Framing: reading every tag of a property stream before any value, because the order decides
+/// which error a damaged file reports.
+namespace uasset
+
+/// Bits of a tag's flags.
+namespace uasset.tag_flag
+
+pub const ARRAY_INDEX: u8 = 0x01
+pub const PROPERTY_GUID: u8 = 0x02
+pub const EXTENSIONS: u8 = 0x04
+pub const BINARY_OR_NATIVE: u8 = 0x08
+pub const BOOL_TRUE: u8 = 0x10
+pub const SKIPPED: u8 = 0x20
+
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub struct Tag {
+    pub name: NameRef
+    pub type_id: TypeId
+    /// The payload: `len` bytes at `at` in the input.
+    pub at: u32
+    pub len: u32
+    /// An index for [[Frames.extra]], or 0 when the tag has nothing rare.
+    pub extra: u32
+    pub flags: u8
+}
+
+@inline
+pub fn Tag.has(t: Tag, flag: u8) -> bool { (t.flags & flag) != 0 }
+
+/// All of a tag but its value.
+@derive(Copy)
+pub struct Header {
+    pub name: NameRef
+    pub type_id: TypeId
+    pub flags: u8
+    pub extra: Extra = Extra {}
+}
+
+/// What few tags carry.
+@derive(Copy, Eq, Show)
+pub struct Extra {
+    pub array_index: i32 = 0
+    pub property_guid: Option<Guid> = .None
+    pub struct_guid: Option<Guid> = .None
+    pub extensions: Option<TagExtensions> = .None
+}
+
+@inline
+fn Extra.is_empty(e: Extra) -> bool {
+    e.array_index == 0 && e.property_guid is .None && e.struct_guid is .None && e.extensions is .None
+}
+
+@derive(Copy, Eq, Show)
+pub struct TagExtensions {
+    pub flags: u8
+    pub operation: Option<u8> = .None
+    pub logic: Option<bool> = .None
+}
+
+/// What a root object stream carries before its first tag since `TAG_EXTENSIONS`.
+@derive(Copy, Eq, Show)
+pub struct ClassExtensions {
+    pub flags: u8
+    pub operation: Option<u8> = .None
+}
+
+/// One framed stream: the tags `first..last` of a [[Frames]].
+@derive(Copy, Eq, Show)
+pub struct Framed {
+    pub first: u32
+    pub last: u32
+    pub class: Option<ClassExtensions>
+    /// Where the eight bytes of the final `None` are.
+    pub terminator: u32
+    /// Whether a filter already chose the tags, so that nobody asks it again.
+    pub judged: bool = false
+    priv extras: u32
+}
+
+/// Framed tags as a stack: a nested stream goes on top of the one around it and comes off when it
+/// is done, so decoding a whole package reuses one list.
+pub struct Frames {
+    priv tags: Vec<Tag>
+    priv extras: Vec<Extra>
+    /// Tags seen lately, by [[Head.slot]].
+    priv seen: Vec<SeenTag>
+    /// The type parameters of `seen`, as the file spells them.
+    priv spelled: std.bytes.Bytes
+    /// The eight bytes that last ended a stream.
+    priv none: Option<u64>
+}
+
+pub fn Frames.new() -> Frames {
+    let f = Frames { tags: [], extras: [], seen: [], spelled: std.bytes.Bytes.new(), none: .None }
+    f.forget()
+    f
+}
+
+/// Forgets the tags seen.
+priv fn Frames.forget(mut f: Frames) {
+    f.seen.clear()
+    f.spelled.clear()
+    f.none = .None
+    for _ in 0..SEEN_TAGS { f.seen.push(SeenTag {}) }
+}
+
+priv const SEEN_TAGS: u64 = 256
+priv const MAX_SPELLED: u64 = 65536
+
+/// The part every tag starts with: its name, and its type's name and parameter count.
+@derive(Copy, Eq)
+priv struct Head { name: u64 = 0, type_name: u64 = 0, params: u32 = 0 }
+
+priv const HEAD_LEN: u32 = 20
+
+/// What the name and the type of a tag led to. All of it is good when their bytes are the same again,
+/// because it depends on nothing else. Streams of one kind repeat their tags, whichever each leaves out.
+@derive(Copy)
+priv struct SeenTag {
+    head: Head = Head {}
+    /// The length of the name and the type, or 0 for an empty slot.
+    len: u32 = 0
+    /// Where the bytes after the head are in `spelled`.
+    rest: u32 = 0
+    name: NameRef = NameRef { index: 0, number: 0 }
+    /// [[NO_TYPE]] when the filter declined the tag before its type was read.
+    type_id: TypeId = NO_TYPE
+    /// Whether the filter had a say in `type_id`.
+    judged: bool = false
+    /// What the filter then said about the tag with `flags` and nothing rare, if it was asked.
+    keep: Option<bool> = .None
+    flags: u8 = 0
+}
+
+/// The slot of a tag that is in none.
+priv const NOT_SEEN: u64 = SEEN_TAGS
+
+@inline
+priv fn Head.load(input: [u8], at: u32) -> Head {
+    let from = at.to_u64()
+    Head {
+        name: std.bytes.load_u64_le(input, from)
+        type_name: std.bytes.load_u64_le(input, from + 8)
+        params: std.bytes.load_u32_le(input, from + 16)
+    }
+}
+
+@inline
+priv fn Head.slot(h: Head) -> u64 { (h.name ^ h.type_name.rotate_left(32)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56 }
+
+/// The slot that knows the tag at `at`, or [[NOT_SEEN]].
+@inline
+priv fn Frames.recall(f: Frames, input: [u8], at: u32, end: u32, judge: bool) -> u64 {
+    if end - at < HEAD_LEN { return NOT_SEEN }
+    let head = Head.load(input, at)
+    let slot = head.slot()
+    let len = f.seen[slot].len
+    if f.seen[slot].head != head || len == 0 || len > end - at { return NOT_SEEN }
+    if len > HEAD_LEN {
+        let more = (len - HEAD_LEN).to_u64()
+        let (from, rest) = (at.to_u64() + HEAD_LEN.to_u64(), f.seen[slot].rest.to_u64())
+        if !std.bytes.eq(input[from..from + more], f.spelled.view_range(rest, rest + more)) { return NOT_SEEN }
+    }
+    // Streams that the filter leaves alone share the slots with those it judges.
+    let is_known = if judge { f.seen[slot].judged } else { f.seen[slot].type_id != NO_TYPE }
+    if is_known { slot } else { NOT_SEEN }
+}
+
+/// Remembers the tag at `from`, whose type ends at `c`.
+priv fn Frames.remember(mut f: Frames, c: cursor.Cur, from: u32, name: NameRef, type_id: TypeId, judged: bool) {
+    let head = Head.load(c.input(), from)
+    let len = c.at() - from
+    let more = (len - HEAD_LEN).to_u64()
+    if more > MAX_SPELLED { return }
+    if f.spelled.len() + more > MAX_SPELLED { f.forget() }
+    let rest = f.spelled.len().to_u32()
+    let at = from.to_u64() + HEAD_LEN.to_u64()
+    f.spelled.push_bytes(c.input()[at..at + more])
+    f.seen[head.slot()] = SeenTag { head, len, rest, name, type_id, judged }
+}
+
+/// Takes everything off the stack and forgets the tags seen. What they led to holds for one table of names
+/// and one of types, so whoever clears or changes either calls this too. [[Frames.rewind]] only empties the stack.
+pub fn Frames.clear(mut f: Frames) {
+    f.tags.clear()
+    f.extras.clear()
+    f.forget()
+}
+
+@inline
+pub fn Frames.tag(f: Frames, i: u32) -> Tag { f.tags[i] }
+
+/// The rare parts of a tag; all defaults when it has none.
+pub fn Frames.extra(f: Frames, tag: Tag) -> Extra {
+    if tag.extra == 0 { return Extra {} }
+    f.extras[tag.extra.to_u64() - 1]
+}
+
+/// How many tags are on the stack, for [[Frames.rewind]].
+@inline
+pub fn Frames.len(f: Frames) -> u32 { f.tags.len().to_u32() }
+
+/// Takes every tag past `len` off the stack, as whoever catches a failure must.
+pub fn Frames.rewind(mut f: Frames, len: u32) {
+    // The rare parts lie in tag order, so the first tag that goes and has any says where they end.
+    for i in len.to_u64()..f.tags.len() {
+        if f.tags[i].extra != 0 {
+            f.extras.truncate(f.tags[i].extra.to_u64() - 1)
+            break
+        }
+    }
+    f.tags.truncate(len.to_u64())
+}
+
+/// Takes `framed` and everything framed after it off the stack.
+@inline
+pub fn Frames.close(mut f: Frames, framed: Framed) {
+    f.tags.truncate(framed.first.to_u64())
+    f.extras.truncate(framed.extras.to_u64())
+}
+
+/// Frames the stream of a struct or a row, leaving `c` after its terminator.
+///
+/// After a failure the stack is as it was, and the trail names the place.
+pub fn Frames.read(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail) -> Framed fails { Failure } {
+    f.read_judged(mut c, v, names, mut types, mut trail, .None, false, { _, _ => true }, { _, _ => true })?
+}
+
+/// [[Frames.read]] or [[Frames.read_object]] without the tags that a filter declines, be it by
+/// `glance(name, type name)` before the type is read or by `keep` after. Such a tag is read in full and
+/// its payload must fit, so the filter never changes which error the framing of a stream reports.
+///
+/// The answers are remembered until [[Frames.clear]]. Until then every call must bring the same two functions,
+/// and their answers may only depend on what the arguments say about the tag.
+fn Frames.read_where(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail, is_object: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> Framed fails { Failure } {
+    let class: Option<ClassExtensions> = if is_object { read_class(mut c, v)? } else { .None }
+    f.read_judged(mut c, v, names, mut types, mut trail, class, true, glance, keep)?
+}
+
+/// `glance` and `keep` are only asked when `judge` is set.
+priv fn Frames.read_judged(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail, class: Option<ClassExtensions>, judge: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> Framed fails { Failure } {
+    let first = f.tags.len().to_u32()
+    let extras = f.extras.len().to_u32()
+    let read = try f.read_tags(mut c, v, names, mut types, mut trail, judge, glance, keep)
+    if read is .Err(e) {
+        f.tags.truncate(first.to_u64())
+        f.extras.truncate(extras.to_u64())
+        fail e
+    }
+    let terminator = read?
+    Framed { first, last: f.tags.len().to_u32(), class, terminator, judged: judge, extras }
+}
+
+/// Frames the stream of a whole object, which may start with class extensions.
+pub fn Frames.read_object(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail) -> Framed fails { Failure } {
+    let class = read_class(mut c, v)?
+    f.read_judged(mut c, v, names, mut types, mut trail, class, false, { _, _ => true }, { _, _ => true })?
+}
+
+priv fn read_class(mut c: cursor.Cur, v: Versions) -> Option<ClassExtensions> fails { Failure } {
+    check_version(c, v)?
+    if v.is_ue5(ue5.TAG_EXTENSIONS) { .Some(read_class_extensions(mut c)?) } else { .None }
+}
+
+/// Reads the rest of one legacy tag, whose `name` was already read. Legacy arrays of structs store
+/// such a tag before their elements. The tag is not part of any [[Framed]].
+pub fn Frames.read_legacy_tag(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, name: NameRef) -> (Tag, Extra) fails { Failure } {
+    names.check(name, c, .TagName)?
+    read_legacy(mut c, v, names, mut types, name, true)?
+}
+
+priv const RARE: u8 = tag_flag.ARRAY_INDEX | tag_flag.PROPERTY_GUID | tag_flag.EXTENSIONS
+
+/// Reads to the terminator and returns its offset.
+///
+/// A tag that was seen before, fits and has nothing rare takes the short way. Any other is left to the
+/// ordinary reader from its start, which so finds every fault.
+priv fn Frames.read_tags(mut f: Frames, mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, mut trail: Trail, judge: bool, glance: (NameRef, NameRef) -> bool, keep: (Header, Types) -> bool) -> u32 fails { Failure } {
+    check_version(c, v)?
+    let legacy = v.has_legacy_tags()
+    let end = c.end()
+    let start = c.at()
+    while true {
+        let slot = if legacy { NOT_SEEN } else { f.recall(c.input(), start, end, judge) }
+        if slot != NOT_SEEN {
+            let after = start + f.seen[slot].len
+            if end - after >= REST_LEN {
+                let size = std.bytes.load_u32_le(c.input(), after.to_u64())
+                let flags = c.input()[after.to_u64() + 4]
+                let at = after + REST_LEN
+                // A negative size is larger than any input.
+                if (flags & RARE) == 0 && size <= end - at {
+                    start = at + size
+                    if f.seen[slot].type_id == NO_TYPE { continue }
+                    if judge && !f.is_kept(slot, flags, types, keep) { continue }
+                    f.tags.push(Tag { name: f.seen[slot].name, type_id: f.seen[slot].type_id, at, len: size, extra: 0, flags })
+                    continue
+                }
+            }
+        }
+        c.follow(start)
+        if f.none is .Some(none) && end - start >= 8 && std.bytes.load_u64_le(c.input(), start.to_u64()) == none {
+            c.follow(start + 8)
+            return start
+        }
+        let name = c.name(.TagName)?
+        names.check(name, c, .TagName)?
+        if names.sym(name) == .None_ {
+            f.none = .Some(std.bytes.load_u64_le(c.input(), start.to_u64()))
+            return start
+        }
+        // A type that cannot be read is never declined, so the ordinary read reports it.
+        let wanted = if judge && c.peek_name() is .Some(top) { glance(name, top) } else { true }
+        let (tag, extra) = if legacy {
+            read_legacy(mut c, v, names, mut types, name, wanted)?
+        } else {
+            let type_id = NO_TYPE
+            if wanted { type_id = types.read(mut c, names, mut trail)? } else { types.skip(mut c, names, mut trail)? }
+            if slot == NOT_SEEN { f.remember(c, start, name, type_id, judge) }
+            read_rest(mut c, v, name, type_id)?
+        }
+        if wanted && (!judge || keep(Header { name, type_id: tag.type_id, flags: tag.flags, extra }, types)) { f.push(tag, extra) }
+        start = c.at()
+    }
+    0
+}
+
+/// The size and the flags of a tag.
+priv const REST_LEN: u32 = 5
+
+/// Whether the filter keeps a tag with nothing rare. It is asked once for each slot and flags.
+@inline
+priv fn Frames.is_kept(mut f: Frames, slot: u64, flags: u8, types: Types, keep: (Header, Types) -> bool) -> bool {
+    if f.seen[slot].flags == flags && f.seen[slot].keep is .Some(known) { return known }
+    let answer = keep(Header { name: f.seen[slot].name, type_id: f.seen[slot].type_id, flags }, types)
+    f.seen[slot].keep = .Some(answer)
+    f.seen[slot].flags = flags
+    answer
+}
+
+/// Reads what follows the type of a tag.
+priv fn read_rest(mut c: cursor.Cur, v: Versions, name: NameRef, type_id: TypeId) -> (Tag, Extra) fails { Failure } {
+    let size_at = c.at()
+    let size = c.i32(.TagSize)?
+    if size < 0 { fail c.fault_at(size_at.to_u64(), .NegativePayload(size), .TagSize) }
+    let flags = c.u8(.TagFlags)?
+    let extra = Extra {}
+    if (flags & RARE) != 0 { extra = read_extra(mut c, v, flags)? }
+    let at = c.at()
+    c.skip(size.to_u64(), .TagPayload)?
+    (Tag { name, type_id, at, len: size.to_u32(), extra: 0, flags }, extra)
+}
+
+/// Pushes a tag that may have rare parts.
+priv fn Frames.push(mut f: Frames, tag: Tag, extra: Extra) {
+    if extra.is_empty() {
+        f.tags.push(tag)
+        return
+    }
+    f.extras.push(extra)
+    f.tags.push(Tag { extra: f.extras.len().to_u32(), ..tag })
+}
+
+@inline
+priv fn check_version(c: cursor.Cur, v: Versions) fails { Failure } {
+    if v.ue4 < 522 || (!v.has_legacy_tags() && !v.is_ue5(ue5.COMPLETE_TYPE_NAME)) {
+        fail c.fault(.TagVersion, .Whole)
+    }
+}
+
+priv fn read_extra(mut c: cursor.Cur, v: Versions, flags: u8) -> Extra fails { Failure } {
+    let extra = Extra {}
+    if (flags & tag_flag.ARRAY_INDEX) != 0 { extra.array_index = c.i32(.TagArrayIndex)? }
+    if (flags & tag_flag.PROPERTY_GUID) != 0 { extra.property_guid = .Some(c.guid(.TagPropertyGuid)?) }
+    if (flags & tag_flag.EXTENSIONS) != 0 {
+        if !v.is_ue5(ue5.TAG_EXTENSIONS) { fail c.fault(.EarlyTagExtension, .TagExtensions) }
+        extra.extensions = .Some(read_extensions(mut c, .TagExtensions, .TagOverrideOperation, .TagOverridableLogic)?)
+    }
+    extra
+}
+
+priv fn read_extensions(mut c: cursor.Cur, whole: Field, operation: Field, logic: Field) -> TagExtensions fails { Failure } {
+    let at = c.at()
+    let flags = c.u8(whole)?
+    if (flags & 0x01) != 0 { fail c.fault_at(at.to_u64(), .ReservedTagExtension, whole) }
+    if (flags & 0x02) == 0 { return TagExtensions { flags } }
+    let saved = c.u8(operation)?
+    let logic_at = c.at()
+    let raw = c.u32(logic)?
+    if raw > 1 { fail c.fault_at(logic_at.to_u64(), .InvalidSavedBool(raw), logic) }
+    TagExtensions { flags, operation: .Some(saved), logic: .Some(raw == 1) }
+}
+
+priv fn read_class_extensions(mut c: cursor.Cur) -> ClassExtensions fails { Failure } {
+    let at = c.at()
+    let flags = c.u8(.ClassExtensions)?
+    if (flags & 0x01) != 0 { fail c.fault_at(at.to_u64(), .ReservedClassExtension, .ClassExtensions) }
+    if (flags & 0x02) == 0 { return ClassExtensions { flags } }
+    ClassExtensions { flags, operation: .Some(c.u8(.ClassOverridableOperation)?) }
+}
+
+/// A legacy tag spells its type out in fields that depend on the type. Without `keep` every field is
+/// still checked, but the type stays out of the table.
+priv fn read_legacy(mut c: cursor.Cur, v: Versions, names: Names, mut types: Types, name: NameRef, keep: bool) -> (Tag, Extra) fails { Failure } {
+    let top = c.name(.TagType)?
+    names.check(top, c, .Whole)?
+    let size_at = c.at()
+    let size = c.i32(.TagSize)?
+    if size < 0 { fail c.fault_at(size_at.to_u64(), .NegativeLegacyPayload, .Whole) }
+    let extra = Extra { array_index: c.i32(.TagArrayIndex)? }
+    let flags: u8 = 0
+    let params: [TypeId; 2] = [NO_TYPE, NO_TYPE]
+    let count: u64 = 0
+    let sym = names.sym(top)
+    let saved: u32 = match sym {
+        .StructProperty | .ByteProperty | .EnumProperty | .ArrayProperty | .SetProperty | .OptionalProperty => 1,
+        .MapProperty => 2,
+        _ => 0,
+    }
+    for _ in 0..saved {
+        let param = c.name(.TagTypeParameter)?
+        // A struct whose name is missing keeps the reference as evidence.
+        if sym != .StructProperty { names.check(param, c, .Whole)? }
+        // A byte with no enum says `None`.
+        if keep && !(sym == .ByteProperty && names.sym(param) == .None_) {
+            params[count] = types.of(names, param, false, [])
+            count += 1
+        }
+    }
+    let user_struct = false
+    if sym == .StructProperty {
+        let id = c.guid(.TagStructGuid)?
+        extra.struct_guid = .Some(id)
+        user_struct = !id.is_zero()
+    }
+    if sym == .BoolProperty && c.u8(.TagBoolVal)? != 0 { flags |= tag_flag.BOOL_TRUE }
+    if c.u8(.TagHasPropertyGuid)? != 0 {
+        flags |= tag_flag.PROPERTY_GUID
+        extra.property_guid = .Some(c.guid(.TagPropertyGuid)?)
+    }
+    if v.is_ue5(ue5.TAG_EXTENSIONS) {
+        extra.extensions = .Some(read_extensions(mut c, .LegacyTagExtensions, .OverrideOperation, .OverridableLogic)?)
+    }
+    let at = c.at()
+    c.skip(size.to_u64(), .TagPayload)?
+    let type_id = if keep { types.of(names, top, user_struct, params[..count]) } else { NO_TYPE }
+    (Tag { name, type_id, at, len: size.to_u32(), extra: 0, flags }, extra)
+}

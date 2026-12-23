@@ -1,0 +1,383 @@
+namespace uasset
+
+const DATA_TABLE: str = "/Script/Engine.DataTable"
+const CURVE_TABLE: str = "/Script/Engine.CurveTable"
+const STRING_TABLE: str = "/Script/Engine.StringTable"
+const USER_ENUM: str = "/Script/Engine.UserDefinedEnum"
+const USER_STRUCT: str = "/Script/CoreUObject.UserDefinedStruct"
+
+test "a data table has its rows, its row struct and its parents" {
+    let s = Sheet.new(1018)
+    let row = s.class("/Script/Example.Row")
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    let raw = std.bytes.Bytes.new()
+    put_i32(mut raw, row)
+    s.put_tag(mut b, "RowStruct", ["ObjectProperty"], raw.view_of(), 0)
+    // One parent is null and one points nowhere.
+    let parents = std.bytes.Bytes.new()
+    for index in [4i32, row, 0, 99, row] { put_i32(mut parents, index) }
+    s.put_tag(mut b, "ParentTables", ["ArrayProperty", "ObjectProperty"], parents.view_of(), 0)
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(1)
+    put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    b.push_u32_le(2)
+    put_name(mut b, THING, 0)
+    s.put_tag(mut b, "Speed", ["IntProperty"], [7, 0, 0, 0], 0)
+    put_name(mut b, NONE, 0)
+    put_name(mut b, THING, 3)
+    put_name(mut b, NONE, 0)
+    let said = s.try_one(DATA_TABLE, b)?
+    assert said.starts_with("table {1.2.3.4} '/Script/Example.Row'") && said.ends_with(" Thing=<Speed=7;> Thing_2=<>")
+    assert said.contains("'/Script/Example.Row''/Script/Example.Row''/Script/Example.Row'<")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    let composite = s.try_one("/Script/Engine.CompositeDataTable", b)?
+    assert composite.starts_with("composite {1.2.3.4}") && composite.len == said.len + "composite".len - "table".len
+    // However often a table is named, its path is not copied.
+    assert s.w.doc.pool.len() == 0
+}
+
+test "a table says what is wrong with its rows" {
+    let b = no_properties()
+    let start = b.len()
+    b.push_u32_le(0xFFFF_FFFE)
+    expect_text(Sheet.said(DATA_TABLE, b)?, "MalformedData! negative DataTable row count -2 at byte 1071")
+    b.truncate(start)
+    b.push_u32_le(2)
+    expect_text(Sheet.said(DATA_TABLE, b)?, "MalformedData! MalformedData at byte 1075 while reading /Game/Example.Thing.Rows.Count: minimum serialized size 16 exceeds remaining bytes 0")
+    b.truncate(start)
+    b.push_u32_le(0)
+    b.push_byte(9)
+    expect_text(Sheet.said(DATA_TABLE, b)?, "MalformedData! source-modeled export /Game/Example.Thing left 1 trailing bytes")
+    b.truncate(start)
+    b.push_u32_le(1)
+    put_name(mut b, THING, 0)
+    put_name(mut b, 9999, 0)
+    expect_text(Sheet.said(DATA_TABLE, b)?, "MalformedData! MalformedData while reading /Game/Example.Thing.Rows[0].Value.Tag.Name: name index 9999 is outside name map")
+}
+
+/// A curve table with one row, whose `Keys` have the given type and payload.
+priv fn curves(mode: u8, types: [str], keys: std.bytes.Bytes) -> str fails { Failure } {
+    let s = Sheet.new(1018)
+    let b = no_properties()
+    b.push_u32_le(1)
+    b.push_byte(mode)
+    put_name(mut b, THING, 0)
+    s.put_tag(mut b, "Other", ["IntProperty"], [7, 0, 0, 0], 0)
+    s.put_tag(mut b, "Keys", types, keys.view_of(), 0)
+    // Only the first counts.
+    s.put_tag(mut b, "Keys", ["IntProperty"], [7, 0, 0, 0], 0)
+    put_name(mut b, NONE, 0)
+    let said = s.try_one(CURVE_TABLE, b)?
+    if !said.contains("!") { s.sweep(s.last())? }
+    if !said.contains("!") { assert s.warm_allocs(s.last())? == 0 }
+    said
+}
+
+test "a curve table has the keys of its curves" {
+    let simple = std.bytes.Bytes.new()
+    for v in [2u32, 1, 2, 3, 4] { simple.push_u32_le(v) }
+    let array = ["ArrayProperty", "StructProperty"]
+    expect_text(curves(1, array, simple)?, "curves CurveMode.Simple Thing CurveKey.Simple { time: 1, value: 2 } CurveKey.Simple { time: 3, value: 4 }")
+    expect_text(curves(0, array, simple)?, "curves CurveMode.Empty Thing")
+    let rich = std.bytes.Bytes.new()
+    rich.push_u32_le(1)
+    rich.push_bytes([1, 2, 3])
+    for v in 10u32..16 { rich.push_u32_le(v) }
+    expect_text(curves(2, array, rich)?, "curves CurveMode.Rich Thing CurveKey.Rich { 0: RichKey { interp: 1, tangent: 2, weight: 3, time: 10, value: 11, arrive: 12, arrive_weight: 13, leave: 14, leave_weight: 15 } }")
+
+    expect_text(curves(3, array, simple)?, "MalformedData! unsupported CurveTable mode 3")
+    expect_text(curves(2, array, simple)?, "MalformedData! MalformedData at byte 1247 while reading /Game/Example.Thing.Rows[0].Keys.Count: minimum serialized size 54 exceeds remaining bytes 16")
+    expect_text(curves(1, ["StructProperty"], simple)?, "MalformedData! /Game/Example.Thing.Rows[0].Keys is not an ArrayProperty")
+    simple.push_byte(0)
+    expect_text(curves(1, array, simple)?, "MalformedData! /Game/Example.Thing.Rows[0].Keys left 1 trailing bytes after SimpleCurve key decode")
+    simple.clear()
+    simple.push_u32_le(0xFFFF_FFFF)
+    expect_text(curves(1, array, simple)?, "MalformedData! negative SimpleCurve key count -1")
+    expect_text(curves(2, array, simple)?, "MalformedData! negative RichCurve key count -1")
+}
+
+test "a string table keeps its strings in order and its metadata sorted" {
+    let s = Sheet.new(1018)
+    let b = no_properties()
+    put_text(mut b, "Space")
+    b.push_u32_le(2)
+    for text in ["b", "B text", "", "a", "A text", "note"] { put_text(mut b, text) }
+    let metadata = b.len()
+    b.push_u32_le(3)
+    // Of the two for "b" the last stays, and so does the last value of a name.
+    for (key, names) in [("b", [THING, PART]), ("a", [THING, THING]), ("b", [PART, CLASS])] {
+        put_text(mut b, key)
+        b.push_u32_le(2)
+        for i in 0..2 {
+            put_name(mut b, names[i], 0)
+            put_text(mut b, "$key$i")
+        }
+    }
+    let said = s.try_one(STRING_TABLE, b)?
+    expect_text(said, "strings 'Space''b''B text''''a''A text''note' 'a''Thing''a1' 'b''Class''b1''Part''b0'")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+
+    // A name that the table does not have is told only after everything was read.
+    b.truncate(metadata)
+    b.push_u32_le(1)
+    put_text(mut b, "k")
+    b.push_u32_le(2)
+    for name in [777u32, 888] {
+        put_name(mut b, name, 5)
+        put_text(mut b, "v")
+    }
+    expect_text(Sheet.said(STRING_TABLE, b)?, "MalformedData! /Game/Example.Thing.MetaData: unresolved metadata name NameRef { index: NameIndex(777), number: 5 }")
+    b.truncate(b.len() - 1)
+    expect_text(Sheet.said(STRING_TABLE, b)?, "MalformedData! MalformedData at byte 1171 while reading /Game/Example.Thing.MetaData[0].Value[1].Value.Length: minimum serialized size 2 exceeds remaining bytes 1")
+}
+
+/// A string table whose one string has a note under each of `names`. The values count up from 0.
+priv fn noted_with(names: [NameRef]) -> std.bytes.Bytes {
+    let b = no_properties()
+    put_text(mut b, "Space")
+    put_u32s(mut b, [0, 1])
+    put_text(mut b, "k")
+    b.push_u32_le(names.len.to_u32())
+    for i in 0..names.len {
+        put_name(mut b, names[i].index, names[i].number)
+        put_text(mut b, "$i")
+    }
+    b
+}
+
+test "names of metadata that read the same are one, whatever they are made of" {
+    let s = Sheet.new(1018)
+    let literal = s.name("Thing_0")
+    let numbered = NameRef { index: THING, number: 1 }
+    let plain = NameRef { index: literal, number: 0 }
+    let other = NameRef { index: THING, number: 11 }
+    expect_text(s.try_one(STRING_TABLE, noted_with([numbered, other, plain]))?, "strings 'Space' 'k''Thing_0''2''Thing_10''1'")
+    expect_text(s.try_one(STRING_TABLE, noted_with([plain, other, numbered]))?, "strings 'Space' 'k''Thing_0''2''Thing_10''1'")
+    expect_text(s.try_one(STRING_TABLE, noted_with([plain, NameRef { index: 777, number: 5 }, numbered]))?, "MalformedData! /Game/Example.Thing.MetaData: unresolved metadata name NameRef { index: NameIndex(777), number: 5 }")
+}
+
+test "a name of metadata takes no room, however often it is used" {
+    let s = Sheet.new(1018)
+    // Two bytes of UTF-8, which the file's one-byte letters read as two letters.
+    let wide = s.name("Caf\u{e9}")
+    let uses: Vec<NameRef> = []
+    for i in 0u32..40 { uses.push(NameRef { index: if i < 20 { THING } else { wide }, number: i % 3 }) }
+    let said = s.try_one(STRING_TABLE, noted_with(uses.view_of()))?
+    expect_text(said, "strings 'Space' 'k''Caf\u{c3}\u{a9}''39''Caf\u{c3}\u{a9}_0''37''Caf\u{c3}\u{a9}_1''38''Thing''18''Thing_0''19''Thing_1''17'")
+    expect_text("${s.w.doc.pool.len()} ${s.w.details.notes.len()}", "0 6")
+}
+
+test "an enum shows the first name given to each entry" {
+    let s = Sheet.new(1018)
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    let map = std.bytes.Bytes.new()
+    map.push_u32_le(0)
+    map.push_u32_le(3)
+    for (name, text) in [(THING, "one"), (PART, "two"), (THING, "three")] {
+        put_name(mut map, name, 0)
+        // A text without a history, only with its string.
+        map.push_u32_le(0)
+        map.push_byte(255)
+        map.push_u32_le(1)
+        put_text(mut map, text)
+    }
+    s.put_tag(mut b, "DisplayNameMap", ["MapProperty", "NameProperty", "TextProperty"], map.view_of(), 0)
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(3)
+    for (name, value) in [(PART, 5u64), (THING, std.u64.MAX), (CLASS, 7)] {
+        put_name(mut b, name, 0)
+        b.push_u64_le(value)
+    }
+    let form = b.len()
+    b.push_byte(2)
+    b.push_byte(7)
+    let said = s.try_one(USER_ENUM, b)?
+    expect_text(said, "enum EnumForm.EnumClass Part=5'two' Thing=-1'one' Class=7")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    b.set(form + 1, 8)
+    expect_text(s.try_one(USER_ENUM, b)?, "MalformedData! unsupported Enum UnderlyingType 8 at byte 1742")
+    b.set(form, 3)
+    expect_text(s.try_one(USER_ENUM, b)?, "MalformedData! unsupported Enum CppForm 3 at byte 2134")
+}
+
+/// A saved field up to what its type adds.
+fn Sheet.put_field(mut s: Sheet, mut b: std.bytes.Bytes, type_name: view str, name: u32, shown: [str]) {
+    put_name(mut b, s.name(type_name), 0)
+    put_name(mut b, name, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(if shown.len == 0 { 0 } else { 1 })
+    if shown.len > 0 {
+        b.push_u32_le((shown.len + 1).to_u32())
+        put_name(mut b, TITLE, 0)
+        put_text(mut b, "tip")
+        for text in shown {
+            put_name(mut b, s.name("DisplayName"), 0)
+            put_text(mut b, text)
+        }
+    }
+    b.push_u32_le(1)
+    b.push_u32_le(4)
+    b.push_u64_le(0)
+    b.push_u16_le(0)
+    put_name(mut b, NONE, 0)
+    b.push_byte(0)
+}
+
+/// What a struct with the fields in `fields` decodes to.
+priv fn Sheet.try_struct(mut s: Sheet, count: u32, fields: std.bytes.Bytes) -> str fails { Failure } {
+    let b = no_properties()
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_u32_le(0)
+    b.push_u32_le(count)
+    b.push_bytes(fields.view_of())
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(9)
+    put_name(mut b, NONE, 0)
+    s.try_one(USER_STRUCT, b)?
+}
+
+test "a struct has its fields and what each refers to" {
+    let s = Sheet.new(1018)
+    let b = std.bytes.Bytes.new()
+    s.put_field(mut b, "IntProperty", THING, ["old", "new"])
+    s.put_field(mut b, "BoolProperty", THING, [])
+    b.push_bytes([0u8; 6])
+    s.put_field(mut b, "EnumProperty", THING, [])
+    put_i32(mut b, -1)
+    s.put_field(mut b, "ByteProperty", PART, [])
+    put_i32(mut b, 0)
+    for name in ["StructProperty", "ObjectProperty", "WeakObjectProperty", "SoftObjectProperty", "InterfaceProperty", "DelegateProperty", "MulticastInlineDelegateProperty"] {
+        s.put_field(mut b, name, THING, [])
+        put_i32(mut b, -2)
+    }
+    s.put_field(mut b, "SoftClassProperty", THING, [])
+    put_i32(mut b, 99)
+    put_i32(mut b, -2)
+    s.put_field(mut b, "FieldPathProperty", THING, [])
+    put_name(mut b, CLASS, 0)
+    s.put_field(mut b, "MapProperty", THING, [])
+    s.put_field(mut b, "NameProperty", PART, [])
+    s.put_field(mut b, "ArrayProperty", PART, [])
+    s.put_field(mut b, "StructProperty", PART, [])
+    put_i32(mut b, -2)
+    // A null field is no field.
+    put_name(mut b, NONE, 0)
+    let said = s.try_struct(14, b)?
+    expect_text(said, "struct 9 IntProperty Thing'new' BoolProperty Thing EnumProperty Thing #-1 StructProperty Thing #-2 ObjectProperty Thing #-2 WeakObjectProperty Thing #-2 SoftObjectProperty Thing #-2 InterfaceProperty Thing #-2 DelegateProperty Thing #-2 MulticastInlineDelegateProperty Thing #-2 SoftClassProperty Thing #99 FieldPathProperty Thing MapProperty Thing<>")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+}
+
+test "a struct says what is wrong with its fields" {
+    let s = Sheet.new(1018)
+    let b = std.bytes.Bytes.new()
+    s.put_field(mut b, "OddProperty", THING, [])
+    expect_text(s.try_struct(1, b)?, "UnsupportedCapability! struct field property type OddProperty is not supported yet")
+    expect_text(s.try_struct(0xFFFF_FFFF, b)?, "MalformedData! negative struct field count -1 at byte 1431")
+
+    // The deepest nesting that is read, and one more.
+    for (depth, is_read) in [(MAX_FIELD_DEPTH - 1, true), (MAX_FIELD_DEPTH, false)] {
+        b.clear()
+        for _ in 0..depth { s.put_field(mut b, "ArrayProperty", THING, []) }
+        s.put_field(mut b, "IntProperty", THING, [])
+        let said = s.try_struct(1, b)?
+        if is_read { expect_text(said, "struct 9 ArrayProperty Thing<>") } else { assert said.contains("!") && said.contains(".Inner.Inner") }
+    }
+}
+
+test "a struct with a script is refused" {
+    let b = no_properties()
+    for v in [0u32, 0, 0, 0, 5, 6] { b.push_u32_le(v) }
+    expect_text(Sheet.said(USER_STRUCT, b)?, "UnsupportedCapability! struct /Game/Example.Thing carries 5 bytes of script bytecode (unsupported)")
+}
+
+/// Transforms and the map from names to bones, after as many bones.
+priv fn skeleton(names: [u32], entries: [(u32, i32)], poses: u32) -> str fails { Failure } {
+    let s = Sheet.new(LATEST_UE5)
+    let b = no_properties()
+    b.push_u32_le(names.len.to_u32())
+    for i in 0..names.len {
+        put_name(mut b, names[i], 0)
+        put_i32(mut b, i.to_i32() - 1)
+        put_text(mut b, "bone")
+    }
+    b.push_u32_le(poses)
+    for _ in 0..poses { for _ in 0..10 { b.push_u64_le(0) } }
+    b.push_u32_le(entries.len.to_u32())
+    for (name, at) in entries {
+        put_name(mut b, name, 0)
+        put_i32(mut b, at)
+    }
+    b.push_bytes([1, 2, 3])
+    let said = s.try_one("/Script/Engine.Skeleton", b)?
+    if !said.contains("!") { s.sweep(s.last())? }
+    if !said.contains("!") { assert s.warm_allocs(s.last())? == 0 }
+    said
+}
+
+test "the pose of a skeleton has to fit its bones" {
+    let bones = [THING, PART]
+    expect_text(skeleton(bones, [(PART, 1), (THING, 0)], 2)?, "skeleton Thing<-1 Part<0 pose tail 3")
+    expect_text(skeleton(bones, [(PART, 1), (THING, 0)], 1)?, "MalformedData! /Game/Example.Thing: reference pose, bone and lookup counts disagree")
+    for entries in [[(PART, 0i32), (THING, 1)], [(PART, 1), (PART, 1)], [(PART, 1), (THING, -1)], [(PART, 2), (THING, 0)]] {
+        expect_text(skeleton(bones, entries, 2)?, "MalformedData! /Game/Example.Thing: invalid reference skeleton name-to-index map")
+    }
+    expect_text(skeleton(bones, [(PART, 1)], 2)?, "MalformedData! /Game/Example.Thing: reference pose, bone and lookup counts disagree")
+}
+
+test "a skeleton of UE 4.27 is refused and one of another version keeps its pose in the tail" {
+    let b = std.bytes.Bytes.new()
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    let old = Sheet.new(0)
+    expect_text(old.try_one("/Script/Engine.Skeleton", b)?, "UnsupportedVersion! Skeleton native serialization requires a verified UE 5.7/5.8 package revision")
+    let newer = Sheet.new(1012)
+    let c = no_properties()
+    c.push_u32_le(0)
+    c.push_bytes([1, 2, 3])
+    expect_text(newer.try_one("/Script/Engine.Skeleton", c)?, "skeleton tail 3")
+}
+
+/// An animation whose bytes after the skeleton's GUID are `rest`.
+priv fn animation(ue5_version: i32, flags: u32, rest: view str) -> str fails { Failure } {
+    let s = Sheet.new(ue5_version)
+    s.d.v.flags = flags
+    let b = no_properties()
+    put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    b.push_bytes(unhex(rest).view_of())
+    s.try_one("/Script/Engine.AnimSequence", b)?
+}
+
+test "an animation is read when nothing in it is compressed" {
+    expect_text(animation(LATEST_UE5, 0, "00000000000000000000")?, "anim {1.2.3.4} 0 0")
+    // Without editor data there is no track count.
+    expect_text(animation(LATEST_UE5, 0, "010200000000")?, "anim {1.2.3.4} 1 2")
+    expect_text(animation(LATEST_UE5, 0, "00000300000000000000")?, "UnsupportedCapability! legacy raw animation tracks are not supported yet (found 3)")
+    expect_text(animation(LATEST_UE5, 0, "0000ffffffff00000000")?, "MalformedData! negative legacy animation track count -1")
+    expect_text(animation(LATEST_UE5, 0, "00000000000001000000")?, "UnsupportedCapability! serialized compressed animation data is outside the uncooked editor-package boundary")
+    expect_text(animation(LATEST_UE5, 0, "00000000000002000000")?, "MalformedData! invalid archive bool for compressed animation data: 2")
+    expect_text(animation(LATEST_UE5, 0, "0000000000000000000009")?, "MalformedData! AnimSequence export /Game/Example.Thing left 1 trailing bytes")
+    expect_text(animation(1012, 0, "00000000000000000000")?, "UnsupportedVersion! AnimSequence native serialization is verified only for UE 5.7 package versions (ue4=522, ue5=1012)")
+    expect_text(animation(LATEST_UE5, package_flag.FILTER_EDITOR_ONLY, "00000000000000000000")?, "UnsupportedCapability! cooked or editor-data-stripped AnimSequence packages are outside the supported boundary")
+}
+
+test "a data asset ends with its GUID" {
+    let b = std.bytes.Bytes.new()
+    put_no_properties(mut b)
+    let path = "/Script/Engine.DataAsset"
+    expect_text(Sheet.said(path, b)?, "data <>")
+    b.push_u32_le(1)
+    put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    expect_text(Sheet.said(path, b)?, "data {1.2.3.4} <>")
+    b.push_byte(0)
+    expect_text(Sheet.said(path, b)?, "MalformedData! UObject export /Game/Example.Thing left 21 trailing bytes")
+}

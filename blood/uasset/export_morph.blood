@@ -1,0 +1,75 @@
+/// Morph targets: how far each vertex of a mesh moves.
+namespace uasset
+
+/// The GUID and the models of a morph target, if they take up the whole export. A probe.
+fn Decoder.morph_record(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool {
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_morph(mut probe, mut guid)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_morph(mut w: Decoder, mut c: cursor.Cur, mut guid: Option<Guid>) -> bool fails { Failure } {
+    guid = own_guid(mut c)?
+    // Strip flags, and whether the data is cooked. An editor saves neither.
+    if c.u16(.Whole)? != 0 || c.bool(.Whole)? { return false }
+    let open = w.doc.open_fields()
+    w.member("MorphLODModels")?
+    let count = c.count(.Whole)?
+    charge.room(c, count, 24, .Whole)?
+    let models = w.doc.open_array(count)
+    for _ in 0..count { if !w.morph_model(mut c)? { return false } }
+    w.doc.close(models)
+    w.doc.close(open)
+    c.left() == 0
+}
+
+priv fn Decoder.morph_model(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let is_stripped = c.bool(.Whole)?
+    if is_stripped { return false }
+    let open = w.doc.open_fields()
+    w.member("Vertices")?
+    w.morph_vertices(mut c)?
+    w.member("NumBaseMeshVerts")?
+    let base = c.i32(.Whole)?
+    w.doc.int(base.to_i64())
+    w.member("SectionIndices")?
+    let count = c.count(.Whole)?
+    charge.room(c, count, 4, .Whole)?
+    let sections = c.run(count.to_u64() * 4, .Whole)?
+    w.doc.packed(.Int32, sections, count)
+    w.member("GeneratedByEngine")?
+    let is_generated = c.bool(.Whole)?
+    w.doc.bool(is_generated)
+    w.member("SourceFilename")?
+    let source = w.doc.pool.read(mut c, .Whole)?
+    w.doc.string(source)
+    w.doc.close(open)
+    true
+}
+
+/// Two vectors of three `f32` and the index of the vertex.
+priv const VERTEX: u32 = 28
+
+priv fn Decoder.morph_vertices(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, VERTEX.to_u64(), .Whole)?
+    let from = c.run(count.to_u64() * VERTEX.to_u64(), .Whole)?
+    let position = w.doc.label("PositionDelta")?
+    let tangent = w.doc.label("TangentZDelta")?
+    let source = w.doc.label("SourceIdx")?
+    let open = w.doc.open_array(count)
+    for i in 0..count {
+        let at = from + i * VERTEX
+        let vertex = w.doc.open_fields()
+        w.doc.field(position)
+        w.doc.vector(at, false)
+        w.doc.field(tangent)
+        w.doc.vector(at + 12, false)
+        w.doc.field(source)
+        w.doc.uint(std.bytes.load_u32_le(c.input(), at.to_u64() + 24).to_u64())
+        w.doc.close(vertex)
+    }
+    w.doc.close(open)
+}

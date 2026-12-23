@@ -1,0 +1,68 @@
+/// The `export` lines.
+namespace dump
+
+/// The decoder and storage for its lines, reused from package to package.
+pub struct Exports {
+    pub decoder: uasset.Decoder
+    /// For paths, which are built when they are written.
+    priv path: std.bytes.Bytes
+}
+
+/// The key only has to be secret where somebody else chooses the files and waits for the result.
+const HOST_KEY: std.crypto.SipKey = std.crypto.SipKey.from_bytes([7; 16])
+
+pub fn Exports.new(text_filter: bool) -> Exports {
+    let decoder = uasset.Decoder.new(HOST_KEY)
+    if text_filter { decoder.use_filter(dump.text_filter()) }
+    Exports { decoder, path: std.bytes.Bytes.new() }
+}
+
+/// Writes a line for every export of the package in the decoder, or only for `wanted`. The exports before
+/// that one are decoded all the same.
+pub fn Exports.write(mut e: Exports, mut o: Output, index: u64, input: [u8], wanted: Option<u64>)
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    e.decoder.begin(input)
+    for i in 0..e.decoder.pack.exports.len() {
+        if wanted is .Some(only) && i > only { break }
+        let failure: Option<uasset.Failure> = .None
+        let asset = e.decoder.export(input, i) catch { f => {
+            failure = .Some(f)
+            .None
+        } }
+        if wanted is .None || wanted == .Some(i.to_u64()) { e.write_line(mut o, index, input, i, asset, failure) }
+        e.decoder.clear()
+        o.flush_full()?
+    }
+}
+
+priv fn Exports.write_line(mut e: Exports, mut o: Output, index: u64, input: [u8], i: u32, asset: Option<uasset.Asset>, failure: Option<uasset.Failure>) {
+    o.value.begin()
+    let outcome = write_result(mut o.value, Source.of(e.decoder, input, i), asset, failure, mut e.path)
+    o.lines.open_tag("export")
+    o.lines.u64(index)
+    o.lines.u32(i)
+    write_class(mut o.lines, e.decoder.pack, input, e.decoder.pack.exports.links[i].class, mut e.path)
+    let failed: Option<uasset.Kind> = if failure is .Some(f) { .Some(f.fault.kind()) } else { .None }
+    o.finish_line(outcome.word(), failed)
+}
+
+/// What became of an export.
+@derive(Copy, Eq, Show)
+pub enum Outcome { Decoded, Skipped, Failed }
+
+/// The word that its result starts with.
+fn Outcome.word(o: Outcome) -> view str {
+    match o { .Decoded => "decoded", .Skipped => "skipped", .Failed => "error" }
+}
+
+pub fn write_result(mut k: Canon, s: Source, asset: Option<uasset.Asset>, failure: Option<uasset.Failure>, mut path: std.bytes.Bytes) -> Outcome {
+    if failure is .Some(f) {
+        write_asset_error(mut k, s, f)
+        return .Failed
+    }
+    let outcome: Outcome = if asset is .None { .Skipped } else { .Decoded }
+    k.open_tag(outcome.word())
+    if asset is .Some(a) { write_asset(mut k, s, a, mut path) }
+    k.close()
+    outcome
+}

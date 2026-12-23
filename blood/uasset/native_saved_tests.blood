@@ -1,0 +1,388 @@
+namespace uasset
+
+/// The names every case here can point at; entry 1 is the struct's.
+priv fn saved_names(name: view str) -> Vec<str> {
+    [
+        "StructProperty", name.to_owned(), "/Script/Engine", "/Script/CoreUObject", "/Script/GameplayTags",
+        "/Script/NiagaraShader", "/Script/NiagaraCore", "/Script/Fixture", "Input", "Platform",
+    ]
+}
+
+priv fn saved_bench(name: view str, version: i32) -> NativeBench fails { Failure } {
+    NativeBench.new(saved_names(name).view_of(), version)?
+}
+
+/// Everything a probe must refuse without a trace, and the good bytes with one more behind them.
+priv fn check_saved(mut b: NativeBench, input: [u8], ask: NativeAsk, said: view str) fails { Failure } {
+    assert b.read(input, ask)? == said
+    for end in 0..input.len { assert b.read(input[..end], ask)? == "no" }
+    b.stress(input, ask)?
+    let longer: Vec<u8> = input.to_vec()
+    longer.push(9)
+    assert b.read(longer.view_of(), ask)? == "$said +1"
+}
+
+/// Reads `input` with the word at `at` replaced.
+priv fn read_changed(mut b: NativeBench, input: [u8], ask: NativeAsk, at: u64, word: i32) -> str fails { Failure } {
+    let changed: Vec<u8> = input.to_vec()
+    let bits = word.to_u32()
+    for i in 0u64..4 { changed[at + i] = ((bits >> (i * 8).to_u32()) & 0xFF).to_u8() }
+    b.read(changed.view_of(), ask)?
+}
+
+priv const MATERIAL_INPUTS: [str; 8] = [
+    "ExpressionInput", "MaterialAttributesInput", "ColorMaterialInput", "ScalarMaterialInput", "VectorMaterialInput",
+    "Vector2MaterialInput", "ShadingModelMaterialInput", "SubstrateMaterialInput",
+]
+
+priv fn material_bytes(name: view str, named: bool, linear: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_words(mut b, [0, 2])
+    if named { put_words(mut b, [8, 0]) } else { put_text(mut b, "Input") }
+    put_words(mut b, [1, 1, 0, 1, 0])
+    if name == "ExpressionInput" || name == "MaterialAttributesInput" { return b }
+    put_words(mut b, [1])
+    if name == "ColorMaterialInput" && !linear {
+        b.push_bytes([30, 20, 10, 255])
+    } else if name == "ScalarMaterialInput" {
+        put_f32(mut b, 0.5)
+    } else if name == "ShadingModelMaterialInput" || name == "SubstrateMaterialInput" {
+        put_words(mut b, [-1])
+    } else {
+        let count: u32 = if name == "ColorMaterialInput" { 4 } else if name == "VectorMaterialInput" { 3 } else { 2 }
+        for i in 0..count { put_f32(mut b, (i + 1).to_f32()) }
+    }
+    b
+}
+
+priv fn material_bench(name: view str, version: i32, pins: i32, color: i32) -> NativeBench fails { Failure } {
+    let b = saved_bench(name, version)?
+    b.set_custom(custom.CORE_OBJECT, 1)
+    b.set_custom(custom.FRAMEWORK, pins)
+    b.set_custom(custom.FORTNITE_MAIN, color)
+    b
+}
+
+test "material inputs follow the versions of their name and color" {
+    for version in [0i32, 1017, 1018] {
+        for pins in [30i32, 31] {
+            for color in [170i32, 171] {
+                for name in MATERIAL_INPUTS {
+                    let b = material_bench(name, version, pins, color)?
+                    let t = b.struct_type(1, .Some(2))
+                    let linear = version != 0 && color >= 171
+                    let bytes = material_bytes(name, pins >= 31, linear)
+                    if version == 0 && name == "SubstrateMaterialInput" {
+                        assert b.read(bytes.view_of(), .Saved(t))? == "no"
+                        continue
+                    }
+                    let constant: str = match Sym.of(name) {
+                        .ColorMaterialInput => if linear { "linear 1 2 3 4" } else { "rgba 10 20 30 255" },
+                        .ScalarMaterialInput => "f0.5",
+                        .VectorMaterialInput => "{X f1, Y f2, Z f3}",
+                        .Vector2MaterialInput => "{X f1, Y f2}",
+                        .ShadingModelMaterialInput | .SubstrateMaterialInput => "4294967295u",
+                        _ => "",
+                    }
+                    let input = if pins >= 31 { "#8" } else { "'Input'" }
+                    let end = if constant.is_empty() { "}" } else { ", UseConstant true, Constant $constant}" }
+                    check_saved(mut b, bytes.view_of(), .Saved(t), "{Expression object 0, OutputIndex 2, InputName $input, Mask 1, MaskR 1, MaskG 0, MaskB 1, MaskA 0$end")?
+                }
+            }
+        }
+    }
+}
+
+test "material inputs of other origins are left alone" {
+    let bytes = material_bytes("ScalarMaterialInput", true, false)
+    let input = bytes.view_of()
+    let b = material_bench("ScalarMaterialInput", 1018, 31, 171)?
+    let t = b.struct_type(1, .Some(2))
+    assert is_value(b.read(input, .Saved(t))?) && b.w.is_speculative(t)
+    // The object, the name's index, its number and the flag.
+    for (at, word) in [(0u64, std.i32.MAX), (0, -1), (8, std.i32.MAX), (8, 10), (12, -1), (36, 2)] {
+        assert read_changed(mut b, input, .Saved(t), at, word)? == "no"
+    }
+    for module in [Option<u32>.Some(7), .None] {
+        let other = b.struct_type(1, module)
+        assert b.read(input, .Saved(other))? == "no" && !b.w.is_speculative(other)
+    }
+    let good = b.w.pack.summary.versions
+    for versions in [
+        Versions { flags: package_flag.COOKED, ..good }, Versions { flags: package_flag.FILTER_EDITOR_ONLY, ..good },
+        Versions { ue5: 1019, ..good }, Versions { ue5: 999, ..good }, Versions { ue4: 521, ..good },
+    ] {
+        b.w.pack.summary.versions = versions
+        assert b.read(input, .Saved(t))? == "no" && !b.w.is_speculative(t)
+    }
+    b.w.pack.summary.versions = Versions { ue5: 0, ..good }
+    let unnamed = b.struct_type(1, .None)
+    assert is_value(b.read(input, .Saved(unnamed))?)
+    b.w.pack.summary.versions = good
+    b.w.pack.summary.put_customs([(.CoreObject, 0), (.Framework, 31), (.FortniteMain, 171)])
+    assert b.read(input, .Saved(t))? == "no"
+}
+
+priv fn platform_bytes(name: Sym, stripped: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    put_words(mut b, [if stripped { 1 } else { 0 }])
+    for i in 0u32..2 {
+        if i == 1 {
+            if stripped { break }
+            put_words(mut b, [1, 9, 0])
+        }
+        match name {
+            .PerPlatformFloat => put_f32(mut b, 1.25),
+            .PerPlatformInt => put_words(mut b, [-42]),
+            .PerPlatformBool => put_words(mut b, [1]),
+            _ => put_words(mut b, [24, 1]),
+        }
+    }
+    b
+}
+
+test "per platform values keep their default and overrides" {
+    for version in [0i32, 1000, 1011, 1012, 1018] {
+        for (name, value) in [
+            (Sym.PerPlatformFloat, "f1.25"), (.PerPlatformInt, "-42"), (.PerPlatformBool, "true"),
+            (.PerPlatformFrameRate, "{Numerator 24, Denominator 1}"),
+        ] {
+            let b = saved_bench(name.text(), version)?
+            let rate = name == .PerPlatformFrameRate
+            for module in [Option<u32>.Some(2), .Some(3), .Some(7), .None] {
+                let t = b.struct_type(1, module)
+                let known = module == .Some(3) || (!rate && (module == .Some(2) || (module is .None && version < 1012)))
+                let full = platform_bytes(name, false)
+                if !known {
+                    assert b.read(full.view_of(), .Saved(t))? == "no"
+                    continue
+                }
+                check_saved(mut b, full.view_of(), .Saved(t), "{OverridesSerialized true, Default $value, PerPlatform [#9 => $value;]}")?
+                check_saved(mut b, platform_bytes(name, true).view_of(), .Saved(t), "{OverridesSerialized false, Default $value}")?
+                assert b.w.is_speculative(t) == (version != 0 && !(module is .None))
+            }
+        }
+    }
+    let b = saved_bench("PerPlatformBool", 1018)?
+    let t = b.struct_type(1, .Some(3))
+    let bytes = platform_bytes(.PerPlatformBool, false)
+    for (at, word) in [(0u64, 2i32), (4, 2), (8, -1), (8, std.i32.MAX), (8, 2), (12, 10), (20, 2)] {
+        assert read_changed(mut b, bytes.view_of(), .Saved(t), at, word)? == "no"
+    }
+    for version in [999i32, 1019] {
+        b.w.pack.summary.versions.ue5 = version
+        assert b.read(bytes.view_of(), .Saved(t))? == "no"
+    }
+}
+
+test "mesh sampling holds floats and signed aliases" {
+    let bytes = std.bytes.Bytes.new()
+    put_words(mut bytes, [2])
+    put_f32(mut bytes, 0.25)
+    put_f32(mut bytes, 0.75)
+    put_words(mut bytes, [2, 1, -1])
+    put_f32(mut bytes, 3.5)
+    for version in [0i32, 1000, 1011, 1017, 1018] {
+        let b = saved_bench("SkeletalMeshSamplingLODBuiltData", version)?
+        let t = b.struct_type(1, if version == 0 { .None } else { .Some(2) })
+        check_saved(mut b, bytes.view_of(), .Saved(t), "{AreaWeightedTriangleSampler {Prob [f0.25, f0.75], Alias [1, -1], TotalWeight f3.5}}")?
+        check_saved(mut b, [0u8; 12], .Saved(t), "{AreaWeightedTriangleSampler {Prob [], Alias [], TotalWeight f0}}")?
+        for (at, word) in [(0u64, -1i32), (0, std.i32.MAX), (12, -1), (12, std.i32.MAX)] {
+            assert read_changed(mut b, bytes.view_of(), .Saved(t), at, word)? == "no"
+        }
+        let stranger = b.struct_type(1, .Some(7))
+        assert b.read(bytes.view_of(), .Saved(stranger))? == "no"
+        b.w.pack.summary.versions.ue5 = 1019
+        assert b.read(bytes.view_of(), .Saved(t))? == "no"
+    }
+}
+
+test "older tag containers are names from the table" {
+    let bytes = std.bytes.Bytes.new()
+    put_words(mut bytes, [2, 8, 0, 9, 0])
+    for version in [0i32, 1000, 1004, 1011, 999, 1012, 1018, 1019] {
+        let b = saved_bench("GameplayTagContainer", version)?
+        for module in [Option<u32>.None, .Some(4)] {
+            let t = b.struct_type(1, module)
+            if version == 0 || (version >= 1000 && version <= 1011) {
+                check_saved(mut b, bytes.view_of(), .Saved(t), "{GameplayTags [#8, #9]}")?
+                check_saved(mut b, [0u8; 4], .Saved(t), "{GameplayTags []}")?
+                for (at, word) in [(0u64, -1i32), (0, std.i32.MAX), (4, 10), (8, -1)] {
+                    assert read_changed(mut b, bytes.view_of(), .Saved(t), at, word)? == "no"
+                }
+            } else {
+                assert b.read(bytes.view_of(), .Saved(t))? == "no"
+            }
+        }
+        let stranger = b.struct_type(1, .Some(7))
+        assert b.read(bytes.view_of(), .Saved(stranger))? == "no"
+    }
+}
+
+priv fn shader_function(mut b: std.bytes.Bytes, version: i32, niagara: i32) {
+    put_words(mut b, [8, 0])
+    put_text(mut b, "Instance")
+    put_words(mut b, [1, 8, 0, 9, 0])
+    if version != 0 && niagara >= 77 { put_words(mut b, [1, 9, 0, 0, 0]) }
+    if version != 0 && niagara >= 91 { b.push_u16_le(0x1234) }
+}
+
+priv fn shown_function(version: i32, niagara: i32) -> str {
+    let s: str = "{DefinitionName #8, InstanceName 'Instance', Specifiers [{Key #8, Value #9}]"
+    if version != 0 && niagara >= 77 { s.push(", VariadicInputs [{Name #9, UnderlyingType object 0}], VariadicOutputs []") }
+    if version != 0 && niagara >= 91 { s.push(", MiscUsageBitMask 4660u") }
+    s.push("}")
+    s
+}
+
+test "shader parameters follow Niagara's own version" {
+    for version in [0i32, 1017, 1018] {
+        for niagara in [-1i32, 54, 55, 68, 69, 76, 77, 90, 91, 93, 94] {
+            let b = saved_bench("NiagaraDataInterfaceGPUParamInfo", version)?
+            if niagara >= 0 { b.set_custom(custom.NIAGARA, niagara) }
+            let t = b.struct_type(1, .Some(5))
+            let bytes = std.bytes.Bytes.new()
+            put_text(mut bytes, "Symbol")
+            put_text(mut bytes, "Class")
+            let said: str = "{DataInterfaceHLSLSymbol 'Symbol', DIClassName 'Class'"
+            if niagara >= 55 {
+                put_words(mut bytes, [1])
+                shader_function(mut bytes, version, niagara)
+                said.push(", GeneratedFunctions [${shown_function(version, niagara)}]")
+            }
+            said.push("}")
+            let known = niagara <= if version == 0 { 68 } else { 93 }
+            assert b.w.is_speculative(t) == known
+            if known { check_saved(mut b, bytes.view_of(), .Saved(t), said)? } else { assert b.read(bytes.view_of(), .Saved(t))? == "no" }
+            let stranger = b.struct_type(1, .Some(6))
+            assert b.read(bytes.view_of(), .Saved(stranger))? == "no"
+            let unnamed = b.struct_type(1, .None)
+            assert is_value(b.read(bytes.view_of(), .Saved(unnamed))?) == (known && version == 0)
+        }
+    }
+}
+
+test "a shader function and a variable reference stand alone too" {
+    let b = saved_bench("NiagaraDataInterfaceGeneratedFunction", 1018)?
+    b.set_custom(custom.NIAGARA, 93)
+    let t = b.struct_type(1, .Some(5))
+    let bytes = std.bytes.Bytes.new()
+    shader_function(mut bytes, 1018, 93)
+    check_saved(mut b, bytes.view_of(), .Saved(t), shown_function(1018, 93))?
+    for (at, word) in [(0u64, -1i32), (0, 10), (4, -1), (21, -1), (21, std.i32.MAX)] {
+        assert read_changed(mut b, bytes.view_of(), .Saved(t), at, word)? == "no"
+    }
+    for version in [0i32, 1018] {
+        let r = saved_bench("NiagaraVariableCommonReference", version)?
+        let reference = r.struct_type(1, .Some(6))
+        let words = std.bytes.Bytes.new()
+        put_words(mut words, [8, 2, 0])
+        if version == 0 {
+            assert r.read(words.view_of(), .Saved(reference))? == "no"
+            continue
+        }
+        check_saved(mut r, words.view_of(), .Saved(reference), "{Name #8.2, UnderlyingType object 0}")?
+        for (at, word) in [(0u64, std.i32.MAX), (8, std.i32.MAX), (8, std.i32.MIN), (8, 1)] {
+            assert read_changed(mut r, words.view_of(), .Saved(reference), at, word)? == "no"
+        }
+    }
+}
+
+priv fn put_curve(mut b: std.bytes.Bytes, axes: u32) {
+    put_words(mut b, [1])
+    put_f32(mut b, 2.0)
+    for i in 0..axes * 3 { if axes == 1 { put_f32(mut b, (i + 1).to_f32()) } else { put_f64(mut b, (i + 1).to_f64()) } }
+    b.push_byte(2)
+    put_words(mut b, [1])
+    put_f32(mut b, 4.0)
+}
+
+test "a spline is four curves or nothing" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(1)
+    for axes in [3u32, 4, 3, 1] { put_curve(mut bytes, axes) }
+    let flat = "{Points [{InVal f2, OutVal {X d1, Y d2, Z d3}, ArriveTangent {X d4, Y d5, Z d6}, LeaveTangent {X d7, Y d8, Z d9}, InterpMode 2u}], IsLooped true, LoopKeyOffset f4}"
+    let turned = "{Points [{InVal f2, OutVal {X d1, Y d2, Z d3, W d4}, ArriveTangent {X d5, Y d6, Z d7, W d8}, LeaveTangent {X d9, Y d10, Z d11, W d12}, InterpMode 2u}], IsLooped true, LoopKeyOffset f4}"
+    let single = "{Points [{InVal f2, OutVal f1, ArriveTangent f2, LeaveTangent f3, InterpMode 2u}], IsLooped true, LoopKeyOffset f4}"
+    for version in [0i32, 1000, 1016, 1017, 1018, 1019] {
+        let b = saved_bench("Spline", version)?
+        let t = b.struct_type(1, .Some(2))
+        let known = version == 1017 || version == 1018
+        assert b.w.is_speculative(t) == known
+        if known {
+            check_saved(mut b, bytes.view_of(), .Saved(t), "{Implementation 1u, PositionCurve $flat, RotationCurve $turned, ScaleCurve $flat, ReparamTable $single}")?
+            assert b.read([0], .Saved(t))? == "{Implementation 0u}"
+            assert b.read([2], .Saved(t))? == "no"
+            let stranger = b.struct_type(1, .Some(7))
+            assert b.read(bytes.view_of(), .Saved(stranger))? == "no"
+        } else {
+            assert b.read(bytes.view_of(), .Saved(t))? == "no"
+        }
+    }
+}
+
+test "a long curve fits as soon as its points do" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(1)
+    for _ in 0..3 {
+        put_words(mut bytes, [0, 0])
+        put_f32(mut bytes, 0.0)
+    }
+    put_words(mut bytes, [40])
+    for _ in 0..40 { bytes.push_bytes([0u8; 17]) }
+    put_words(mut bytes, [0])
+    put_f32(mut bytes, 0.0)
+    let b = saved_bench("Spline", 1018)?
+    let t = b.struct_type(1, .Some(2))
+    assert is_value(b.read(bytes.view_of(), .Saved(t))?)
+    assert b.read(bytes.view_of()[..bytes.len() - 1], .Saved(t))? == "no"
+}
+
+test "a key handle map is saved as nothing" {
+    for version in [0i32, 999, 1000, 1016, 1018, 1019] {
+        let b = saved_bench("KeyHandleMap", version)?
+        let (t, stranger, unnamed) = (b.struct_type(1, .Some(2)), b.struct_type(1, .Some(7)), b.struct_type(1, .None))
+        let known = version >= 1000 && version <= 1018
+        assert b.read([99], .Saved(t))? == if known { "{} +1" } else { "no" }
+        assert b.read([], .Saved(t))? == if known { "{}" } else { "no" }
+        assert b.read([], .Saved(stranger))? == "no" && b.read([], .Saved(unnamed))? == "no"
+        assert b.w.is_speculative(t) == known && !b.w.has_layout([], t)
+    }
+}
+
+test "types that newer decoders added are speculative" {
+    let names = [
+        "StructProperty", "/Script/CoreUObject", "/Script/Engine", "/Script/SlateCore", "/Script/Niagara", "/Script/Landscape",
+        "Vector3f", "Vector4f", "IntVector2", "Box2f", "PostProcessSettings", "HierarchicalSimplification", "ConstraintInstance",
+        "FontOutlineSettings", "NiagaraVariant", "NiagaraTypeDefinition", "VMExternalFunctionBindingInfo",
+        "LandscapeLayerComponentData", "AnimNotifyEvent", "Vector", "RichCurveKey",
+    ]
+    for version in [0i32, 1011, 1018] {
+        let b = NativeBench.new(names, version)?
+        for name in 6u32..21 {
+            let home: u32 = if name < 10 { 1 } else if name < 13 { 2 } else if name == 13 { 3 } else if name < 17 { 4 } else { 5 }
+            for module in 1u32..6 {
+                let t = b.struct_type(name, .Some(module))
+                assert b.w.is_speculative(t) == (name < 18 && module == home)
+            }
+            let unnamed = b.struct_type(name, .None)
+            assert !b.w.is_speculative(unnamed)
+        }
+        assert !b.w.is_speculative(NO_TYPE)
+    }
+}
+
+test "a missing or numbered struct name decides as in Rust" {
+    let b = NativeBench.new(["StructProperty", "FrameNumber", "/Script/CoreUObject", "Vector2D", "Unheard"], 1018)?
+    let plain = b.w.types.of(b.w.pack.names, NameRef { index: 0, number: 0 }, false, [])
+    assert b.w.has_layout([], plain) && !b.w.is_speculative(plain) && b.read([], .Saved(plain))? == "no"
+    let missing = b.struct_type(77, .None)
+    assert b.w.has_layout([], missing) && b.read([0u8; 8], .Typed(missing))? == "no"
+    let short = b.struct_type(1, .None)
+    let unheard = b.struct_type(4, .Some(2))
+    assert b.w.has_layout([], short) && !b.w.has_layout([], unheard)
+    let module = b.w.types.of(b.w.pack.names, NameRef { index: 2, number: 0 }, false, [])
+    let numbered = b.w.types.of(b.w.pack.names, NameRef { index: 3, number: 1 }, false, [module])
+    let t = b.w.types.of(b.w.pack.names, NameRef { index: 0, number: 0 }, false, [numbered])
+    assert !b.w.has_layout([], t) && b.read([0u8; 16], .Typed(t))? == "no"
+}

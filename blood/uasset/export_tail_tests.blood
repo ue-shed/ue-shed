@@ -1,0 +1,455 @@
+namespace uasset
+
+priv const ACTOR: str = "/Script/Engine.Actor"
+priv const COMPONENT: str = "/Script/Engine.ActorComponent"
+priv const SCENE: str = "/Script/Engine.SceneComponent"
+priv const MESH: str = "/Script/Engine.StaticMeshComponent"
+priv const INSTANCED: str = "/Script/Engine.InstancedStaticMeshComponent"
+priv const TREE: str = "/Script/Engine.HierarchicalInstancedStaticMeshComponent"
+priv const MORPH: str = "/Script/Engine.MorphTarget"
+
+fn put_u32s(mut b: std.bytes.Bytes, words: [u32]) { for v in words { b.push_u32_le(v) } }
+
+test "an object without native data has a GUID or a tail" {
+    let path = "/Script/Engine.Texture2D"
+    let b = std.bytes.Bytes.new()
+    put_no_properties(mut b)
+    expect_text(Sheet.said(path, b)?, "object <> tail 0")
+    b.push_u32_le(1)
+    put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    expect_text(Sheet.said(path, b)?, "object {1.2.3.4} <> tail 0")
+    b.push_byte(1)
+    expect_text(Sheet.said(path, b)?, "object <> tail 21")
+}
+
+test "an actor has a label that is never cooked" {
+    let b = no_properties()
+    b.push_u32_le(0)
+    b.push_bytes([1, 2])
+    expect_text(Sheet.said(ACTOR, b)?, "object <>(ActorLabelIsCooked=false;) tail 2")
+    b.set(13, 1)
+    expect_text(Sheet.said(ACTOR, b)?, "UnsupportedFormat! /Game/Example.Thing: AActor.CookedLabel contains cooked data in an uncooked package")
+    b.set(13, 2)
+    expect_text(Sheet.said(ACTOR, b)?, "MalformedData! MalformedData at byte 1067 while reading /Game/Example.Thing: archive bool must be 0 or 1, got 2")
+    b.set(9, 2)
+    expect_text(Sheet.said(ACTOR, b)?, "MalformedData! /Game/Example.Thing: invalid object GUID marker 2")
+
+    // The object that others are created from saves no records.
+    let s = Sheet.new(LATEST_UE5)
+    let _ = s.try_one(ACTOR, b)?
+    let row = s.last()
+    s.set_row(row, s.w.pack.exports.layout.outer + 12, 0x10)?
+    expect_text(s.say(row), "object <> tail 10")
+}
+
+test "a component lists what its construction script changed" {
+    let b = no_properties()
+    b.push_u32_le(2)
+    for parent in [-1i32, 0] {
+        put_i32(mut b, parent)
+        put_name(mut b, THING, 0)
+        put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    }
+    let s = Sheet.new(LATEST_UE5)
+    expect_text(s.try_one(COMPONENT, b)?, "object <>(UCSModifiedProperties=[(MemberParent=#-1;MemberName=:Thing;MemberGuid={1.2.3.4};);(MemberParent=#0;MemberName=:Thing;MemberGuid={1.2.3.4};);];) tail 0")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    // The first bad reference is told, but only when all bytes are there.
+    b.put_u32_le(17, 99)
+    b.put_u32_le(21 + 28, 999)
+    expect_text(Sheet.said(COMPONENT, b)?, "MalformedData! /Game/Example.Thing: modified member parent is outside the package tables")
+    b.put_u32_le(17, 0)
+    expect_text(Sheet.said(COMPONENT, b)?, "MalformedData! /Game/Example.Thing: modified member name is outside the name table")
+    b.truncate(b.len() - 1)
+    expect_text(Sheet.said(COMPONENT, b)?, "MalformedData! MalformedData at byte 1080 while reading /Game/Example.Thing: minimum serialized size 56 exceeds remaining bytes 55")
+}
+
+/// A scene component whose own flag about its bounds has the given type.
+priv fn bounds(type_name: str, flags: u8, payload: [u8], rest: [u8]) -> str fails { Failure } {
+    let s = Sheet.new(LATEST_UE5)
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    s.put_tag(mut b, "bComputeBoundsOnceForGame", [type_name.clone()], payload, flags)
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(0)
+    b.push_bytes(rest)
+    s.try_one(SCENE, b)?
+}
+
+test "a scene component has static bounds only when its own flag says so" {
+    let is_true: u8 = 0x10
+    expect_text(bounds("BoolProperty", is_true, [], [0, 0, 0, 0, 9])?, "object <bComputeBoundsOnceForGame=true;>(UCSModifiedProperties=[];StaticBoundsIsCooked=false;) tail 1")
+    expect_text(bounds("BoolProperty", 0, [], [0, 0, 0, 0, 9])?, "object <bComputeBoundsOnceForGame=false;>(UCSModifiedProperties=[];) tail 5")
+    expect_text(bounds("BoolProperty", is_true, [], [1, 0, 0, 0])?, "UnsupportedFormat! /Game/Example.Thing: USceneComponent.StaticBoundsCooked contains cooked data in an uncooked package")
+    expect_text(bounds("IntProperty", 0, [1, 0, 0, 0], [])?, "MalformedData! /Game/Example.Thing: bComputeBoundsOnceForGame is not a saved boolean")
+}
+
+/// A mesh with one LOD that has painted colors.
+priv fn mesh_body() -> std.bytes.Bytes {
+    let b = no_properties()
+    // No changed properties, and one LOD that nothing was stripped from.
+    put_u32s(mut b, [0, 1])
+    b.push_u16_le(0)
+    put_guid(mut b, Guid { a: 1, b: 2, c: 3, d: 4 })
+    b.push_byte(1)
+    b.push_u16_le(0)
+    put_u32s(mut b, [4, 2, 4, 2, 0x0403_0201, 0x0807_0605])
+    // Painted vertices, and the flag of the paint texture.
+    put_u32s(mut b, [0, 0])
+    b
+}
+
+test "a mesh has the colors painted on it" {
+    let s = Sheet.new(LATEST_UE5)
+    expect_text(s.try_one(MESH, mesh_body())?, "object <>(UCSModifiedProperties=[];LODData=[(OriginalMapBuildDataId={1.2.3.4};OverrideVertexColors=(Stride=4;NumVertices=2;VertexData=[rgba(3 2 1 4);rgba(7 6 5 8);];);PaintedVertices=[];);];MeshPaintTextureIsCooked=false;) tail 0")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    s.w.filter.omit_bulk = true
+    expect_text(s.say(s.last()), "object <>(UCSModifiedProperties=[];LODData=[(OriginalMapBuildDataId={1.2.3.4};OverrideVertexColors=(Stride=4;NumVertices=2;VertexData=[];);PaintedVertices=[];);];MeshPaintTextureIsCooked=false;) tail 0")
+    // A buffer that says it is there has colors.
+    let empty = no_properties()
+    put_u32s(mut empty, [0, 1])
+    empty.push_bytes([0u8; 18])
+    empty.push_byte(1)
+    empty.push_u16_le(0)
+    put_u32s(mut empty, [4, 0, 4, 0, 0, 0])
+    expect_text(Sheet.said(MESH, empty)?, "object <>(UCSModifiedProperties=[];) tail 49")
+    // A form that is not known leaves all LODs in the tail, and what was read before them stays.
+    let odd = mesh_body()
+    odd.set(21, 1)
+    expect_text(Sheet.said(MESH, odd)?, "object <>(UCSModifiedProperties=[];) tail 57")
+}
+
+test "an instanced mesh has its instances and their tree" {
+    let b = no_properties()
+    // No changes, no LODs, three flags of which the last says that data follows.
+    put_u32s(mut b, [0, 0, 0, 0, 1])
+    // Instances and custom data, both as size and count.
+    put_u32s(mut b, [128, 1])
+    for _ in 0..16 { b.push_u64_le(0) }
+    put_u32s(mut b, [4, 1, 5])
+    let s = Sheet.new(LATEST_UE5)
+    let whole = s.try_one(INSTANCED, b)?
+    expect_text(whole, "object <>(UCSModifiedProperties=[];LODData=[];MeshPaintTextureIsCooked=false;RenderDataIsCooked=false;HasSkipSerializationPropertiesData=true;PerInstanceSMData=[(Transform=(M00=d0.0;M01=d0.0;M02=d0.0;M03=d0.0;M10=d0.0;M11=d0.0;M12=d0.0;M13=d0.0;M20=d0.0;M21=d0.0;M22=d0.0;M23=d0.0;M30=d0.0;M31=d0.0;M32=d0.0;M33=d0.0;););];PerInstanceSMCustomData=.Float[1];) tail 0")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    s.w.filter.omit_bulk = true
+    expect_text(s.say(s.last()), "object <>(UCSModifiedProperties=[];LODData=[];MeshPaintTextureIsCooked=false;RenderDataIsCooked=false;HasSkipSerializationPropertiesData=true;PerInstanceSMData=[];PerInstanceSMCustomData=[];) tail 0")
+    let skipped = no_properties()
+    put_u32s(mut skipped, [0, 0, 0, 0, 0])
+    expect_text(Sheet.said(INSTANCED, skipped)?, "object <>(UCSModifiedProperties=[];LODData=[];MeshPaintTextureIsCooked=false;RenderDataIsCooked=false;HasSkipSerializationPropertiesData=false;) tail 0")
+    // A tree of nodes, of which there are none.
+    put_u32s(mut skipped, [64, 0])
+    expect_text(Sheet.said(TREE, skipped)?, "object <>(UCSModifiedProperties=[];LODData=[];MeshPaintTextureIsCooked=false;RenderDataIsCooked=false;HasSkipSerializationPropertiesData=false;ClusterTree=[];) tail 0")
+}
+
+test "a mesh of UE 4.27 has no LODs or a tail" {
+    let b = std.bytes.Bytes.new()
+    put_name(mut b, NONE, 0)
+    put_u32s(mut b, [0, 0, 0])
+    let s = Sheet.new(0)
+    expect_text(s.try_one(MESH, b)?, "object <>(UCSModifiedProperties=[];LODData=[];) tail 0")
+    b.put_u32_le(16, 1)
+    let t = Sheet.new(0)
+    expect_text(t.try_one(MESH, b)?, "object <>(UCSModifiedProperties=[];) tail 4")
+}
+
+priv fn morph_body() -> std.bytes.Bytes {
+    let b = no_properties()
+    b.push_u16_le(0)
+    // Not cooked, one model that is not stripped, one vertex.
+    put_u32s(mut b, [0, 1, 0, 1])
+    for v in [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0] { b.push_u32_le(v.to_bits()) }
+    put_u32s(mut b, [77, 10, 2, 0, 3, 1])
+    put_text(mut b, "a.fbx")
+    b
+}
+
+test "a morph target has its vertices, or a tail when anything is left over" {
+    let s = Sheet.new(LATEST_UE5)
+    expect_text(s.try_one(MORPH, morph_body())?, "object <>(MorphLODModels=[(Vertices=[(PositionDelta=Triple { x: 4607182418800017408, y: 4611686018427387904, z: 4613937818241073152 };TangentZDelta=Triple { x: 4616189618054758400, y: 4617315517961601024, z: 4618441417868443648 };SourceIdx=77u;);];NumBaseMeshVerts=10;SectionIndices=.Int32[2];GeneratedByEngine=true;SourceFilename='a.fbx';);];) tail 0")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    // The object that others are created from has none.
+    let row = s.last()
+    s.set_row(row, s.w.pack.exports.layout.outer + 12, 0x10)?
+    let all = morph_body().len() - 9
+    expect_text(s.say(row), "object <> tail $all")
+    let longer = morph_body()
+    longer.push_byte(0)
+    let size = longer.len() - 9
+    expect_text(Sheet.said(MORPH, longer)?, "object <> tail $size")
+}
+
+test "a Niagara system of UE 4.27 has the data of its emitters" {
+    let s = Sheet.new(0)
+    let b = std.bytes.Bytes.new()
+    put_name(mut b, NONE, 0)
+    put_u32s(mut b, [0, 2])
+    s.put_old_tag(mut b, "Speed", ["IntProperty"], [7, 0, 0, 0])
+    put_name(mut b, NONE, 0)
+    put_name(mut b, NONE, 0)
+    b.push_bytes([1, 2, 3])
+    let system = "/Script/Niagara.NiagaraSystem"
+    expect_text(s.try_one(system, b)?, "object <>(EmitterCompiledData=[<Speed=7;>;<>;];) tail 3")
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+    let newer = Sheet.new(0)
+    newer.custom(custom.NIAGARA, 50)
+    let _ = newer.name("Speed")
+    let _ = newer.name("IntProperty")
+    let size = b.len() - 8
+    expect_text(newer.try_one(system, b)?, "object <> tail $size")
+}
+
+/// A tag of UE 4.27. The inner types follow the first.
+fn Sheet.put_old_tag(mut s: Sheet, mut b: std.bytes.Bytes, name: view str, types: [str], payload: [u8]) {
+    put_name(mut b, s.name(name), 0)
+    put_name(mut b, s.name(types[0]), 0)
+    b.push_u32_le(payload.len.to_u32())
+    b.push_u32_le(0)
+    for inner in types[1..] { put_name(mut b, s.name(inner), 0) }
+    b.push_byte(0)
+    b.push_bytes(payload)
+}
+
+test "a generated class of UE 4.27 has the GUIDs of its variables" {
+    let map = std.bytes.Bytes.new()
+    put_u32s(mut map, [1, THING, 0, 1, PART, 0, 1, 2, 3, 4])
+    let size = map.len()
+    map.push_byte(0)
+    for (bytes, is_read) in [(size, true), (size - 1, false), (size + 1, false)] {
+        let s = Sheet.new(0)
+        let b = std.bytes.Bytes.new()
+        s.put_old_tag(mut b, "PropertyGuids", ["MapProperty", "NameProperty", "StructProperty"], map.view_of()[..bytes])
+        put_name(mut b, NONE, 0)
+        let said = s.try_one(BLUEPRINT_CLASS, b)?
+        if is_read {
+            expect_text(said, "object <PropertyGuids=map[:Part={1.2.3.4};];> tail 0")
+            s.sweep(s.last())?
+            // Once, to keep the first failure while the map is read as declared.
+            assert s.warm_allocs(s.last())? == 1
+        } else { assert !said.contains("{1.2.3.4}") }
+    }
+}
+
+/// A generated class with one field, one function and one interface.
+priv fn Sheet.class_body(mut s: Sheet) -> std.bytes.Bytes {
+    let b = no_properties()
+    put_u32s(mut b, [0, 0, 1])
+    s.put_field(mut b, "IntProperty", THING, [])
+    // No script; the functions.
+    put_u32s(mut b, [0, 0, 1, PART, 0, 1])
+    put_i32(mut b, 0x55)
+    put_i32(mut b, -1)
+    put_name(mut b, TITLE, 0)
+    put_i32(mut b, 1)
+    put_u32s(mut b, [1, 0, 8, 1])
+    b.push_u32_le(1)
+    put_name(mut b, NONE, 0)
+    put_u32s(mut b, [0, 1])
+    b
+}
+
+test "a generated class has its fields and functions" {
+    let s = Sheet.new(LATEST_UE5)
+    let body = s.class_body()
+    expect_text(s.try_one(BLUEPRINT_CLASS, body)?, "object <>(ChildProperties=[(Name=:Thing;Type=:IntProperty;);];FuncMap=map[:Part=#1;];ClassFlags=85u;ClassWithin=#-1;ClassConfigName=:Title;ClassGeneratedBy=#1;Interfaces=[(Class=#0;PointerOffset=8;ImplementedByK2=true;);];DeprecatedForceScriptOrder=true;ClassDefaultObject=#1;) tail 0")
+    assert s.w.details.fields.is_empty()
+    s.sweep(s.last())?
+    assert s.warm_allocs(s.last())? == 0
+
+    // One that is not understood leaves nothing behind, and nothing of what was there is lost.
+    let bad = Sheet.new(LATEST_UE5)
+    let odd = bad.class_body()
+    odd.put_u32_le(odd.len() - 4, 99)
+    let class = bad.class(USER_STRUCT)
+    let b = no_properties()
+    put_u32s(mut b, [0, 0, 1])
+    bad.put_field(mut b, "IntProperty", THING, [])
+    put_u32s(mut b, [0, 0, 9, NONE, 0])
+    let first = bad.add(class, "Thing", b.view_of())
+    let maker = bad.class(BLUEPRINT_CLASS)
+    let second = bad.add(maker, "Made_C", odd.view_of())
+    bad.build()?
+    let want = bad.say(first)
+    let .Some(asset) = bad.w.export(bad.file.view_of(), first)? else { assert false; return }
+    let size = odd.len() - 9
+    let .Some(made) = bad.w.export(bad.file.view_of(), second)? else { assert false; return }
+    expect_text(say_asset(bad.w, bad.file.view_of(), made), "object <> tail $size")
+    assert say_asset(bad.w, bad.file.view_of(), asset) == want
+}
+
+test "exports decode without allocating once warm" {
+    let s = Sheet.new(LATEST_UE5)
+    let body = s.class_body()
+    let animation = no_properties()
+    animation.push_bytes([0u8; 26])
+    let bodies = [
+        (BLUEPRINT_CLASS, body), (MESH, mesh_body()), (MORPH, morph_body()),
+        ("/Script/Engine.AnimSequence", animation), ("/Script/Engine.DataAsset", no_properties()),
+    ]
+    for (path, bytes) in bodies {
+        let class = s.class(path)
+        let _ = s.add(class, "Thing", bytes.view_of())
+    }
+    s.build()?
+    let before: u64 = 0
+    for turn in 0..4 {
+        if turn == 1 { before = std.perf.heap_allocs() }
+        s.w.clear()
+        for i in 0u32..5 { let _ = s.w.export(s.file.view_of(), i)? }
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+/// `units` letters that a text has to be pooled for, three bytes each.
+priv fn put_wide(mut b: std.bytes.Bytes, units: i32) {
+    put_i32(mut b, -units - 1)
+    for _ in 0..units { b.push_u16_le(0x4E2D) }
+    b.push_u16_le(0)
+}
+
+/// A field whose display name has to be pooled, with what its type adds in `more`.
+priv fn Sheet.put_wide_field(mut s: Sheet, mut b: std.bytes.Bytes, type_name: view str, more: [u8]) {
+    let field = std.bytes.Bytes.new()
+    s.put_field(mut field, type_name, THING, [])
+    // The type, the name and the flags come before the metadata, whose place is empty.
+    b.push_bytes(field.view_of()[..20])
+    put_u32s(mut b, [1, 1])
+    put_name(mut b, s.name("DisplayName"), 0)
+    put_wide(mut b, 10)
+    b.push_bytes(field.view_of()[24..])
+    b.push_bytes(more)
+}
+
+/// A function without a script, whose one field has a display name.
+priv fn Sheet.function_body(mut s: Sheet) -> std.bytes.Bytes {
+    let b = no_properties()
+    put_u32s(mut b, [0, 0, 1])
+    s.put_wide_field(mut b, "IntProperty", [])
+    put_u32s(mut b, [0, 0, 0, 0, 0])
+    b
+}
+
+/// A generated class with such a field.
+priv fn Sheet.wide_class_body(mut s: Sheet) -> std.bytes.Bytes {
+    let whole = s.class_body()
+    let plain = std.bytes.Bytes.new()
+    s.put_field(mut plain, "IntProperty", THING, [])
+    let start = no_properties().len() + 12
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(whole.view_of()[..start])
+    s.put_wide_field(mut b, "IntProperty", [])
+    b.push_bytes(whole.view_of()[start + plain.len()..])
+    b
+}
+
+test "only the fields of a struct keep their display names" {
+    let s = Sheet.new(LATEST_UE5)
+    let inner = std.bytes.Bytes.new()
+    s.put_wide_field(mut inner, "NameProperty", [])
+    let b = no_properties()
+    put_u32s(mut b, [0, 0, 1])
+    s.put_wide_field(mut b, "ArrayProperty", inner.view_of())
+    put_u32s(mut b, [0, 0, 9, NONE, 0])
+    let said = s.try_one(USER_STRUCT, b)?
+    assert said.contains(" ArrayProperty Thing'\u{4E2D}")
+    assert s.w.doc.pool.len() == 30
+
+    let function = s.function_body()
+    expect_text(s.try_one(FUNCTION, function)?, "function 0 tail ${function.len() - 9}")
+    assert s.w.doc.pool.len() == 0
+    let plain = s.class_body()
+    let want = s.try_one(BLUEPRINT_CLASS, plain)?
+    let room = s.w.doc.pool.len()
+    let class = s.wide_class_body()
+    assert s.try_one(BLUEPRINT_CLASS, class)? == want && s.w.doc.pool.len() == room
+    // The names are still checked: half a surrogate pair is no text.
+    for (path, body, said) in [(FUNCTION, function, "UTF-16"), (BLUEPRINT_CLASS, class, "<> tail ${class.len() - 9}")] {
+        let bad = body.clone()
+        let at = std.bytes.find(bad.view_of(), 0, bad.len(), [0x2D, 0x4E])
+        assert at < bad.len()
+        bad.set(at + 1, 0xD8)
+        let broken = s.try_one(path, bad)?
+        if !broken.contains(said) { expect_text(broken, said) }
+    }
+}
+
+/// Decodes export `i` with ever less room for texts than it needs. Each time it has to fail for that.
+priv fn Sheet.starve(mut s: Sheet, i: u32) -> u64 {
+    let want = s.say(i)
+    let need = s.w.doc.pool.len()
+    for room in 0..need {
+        s.w.doc.pool.limit = room
+        let said = s.say(i)
+        if !said.starts_with("ResourceLimit!") { expect_text("$room of $need: $said", "ResourceLimit!") }
+    }
+    s.w.doc.pool.limit = MAX_BYTES
+    s.w.clear()
+    assert s.say(i) == want
+    need
+}
+
+test "no room for a text never passes for a record that is not there" {
+    let s = Sheet.new(LATEST_UE5)
+    // A morph target imported from a file with a long name.
+    let morph = morph_body()
+    morph.truncate(morph.len() - 10)
+    put_wide(mut morph, 40)
+    let said = s.try_one(MORPH, morph)?
+    assert said.contains("SourceFilename='\u{4E2D}")
+    assert s.starve(s.last()) > 120
+    let class = s.class_body()
+    let _ = s.try_one(BLUEPRINT_CLASS, class)?
+    assert s.starve(s.last()) > 0
+    let _ = s.try_one(MESH, mesh_body())?
+    assert s.starve(s.last()) > 0
+    // An event with a pin that a user added.
+    let event = no_properties()
+    put_u32s(mut event, [0, 1])
+    put_user_pin(mut event, LATEST_UE5, 1, "")
+    event.truncate(event.len() - 5)
+    put_wide(mut event, 5)
+    let i = s.add(s.class("/Script/BlueprintGraph.K2Node_CustomEvent"), "Thing", event.view_of())
+    s.build()?
+    expect_text(s.say(i), "node 0 tail 0")
+    assert s.w.details.user_pins.len() == 1 && s.starve(i) == 15
+}
+
+test "no room for a text never keeps a property raw" {
+    // An array with a format, which is only read when the array is tried again, and words of its own.
+    let texts = std.bytes.Bytes.new()
+    texts.push_u32_le(2)
+    texts.push_bytes(ordered("{0} now", ["Go"]).view_of())
+    put_u32s(mut texts, [0])
+    texts.push_byte(0)
+    for _ in 0..2 { put_text(mut texts, "Key") }
+    put_wide(mut texts, 20)
+    let new = Sheet.new(LATEST_UE5)
+    // Texts had no notes yet.
+    new.custom(custom.FORTNITE_MAIN, 259)
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0)
+    new.put_tag(mut b, "Lines", ["ArrayProperty", "TextProperty"], texts.view_of(), 0)
+    put_name(mut b, NONE, 0)
+    let said = new.try_one("/Script/Engine.Texture2D", b)?
+    assert said.contains("Go now")
+    assert new.starve(new.last()) > 60
+
+    // In an older package a property that does not read stays raw.
+    let old = Sheet.new(0)
+    let words = std.bytes.Bytes.new()
+    put_wide(mut words, 20)
+    let b = std.bytes.Bytes.new()
+    old.put_old_tag(mut b, "Line", ["StrProperty"], words.view_of())
+    put_name(mut b, NONE, 0)
+    let said = old.try_one("/Script/Engine.Texture2D", b)?
+    assert said.contains("\u{4E2D}")
+    assert old.starve(old.last()) == 60
+    // What goes wrong after that may only be a consequence, so it is not what the export fails with.
+    // Here a string table ends after its properties.
+    assert old.try_one(STRING_TABLE, b)?.starts_with("MalformedData!")
+    assert old.starve(old.last()) == 60
+}

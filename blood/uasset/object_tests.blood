@@ -1,0 +1,163 @@
+namespace uasset
+
+priv fn footer_text(guid: Option<Guid>) -> str {
+    if guid is .Some(g) { "${g.a}.${g.b}.${g.c}.${g.d}" } else { "none" }
+}
+
+priv fn failure_text(input: [u8], f: Failure) -> str {
+    let names = Names.new()
+    let pool = Pool.new()
+    let scene = Scene { input, names, pool, object: "Obj" }
+    scene.error(f, [Step.Object])
+}
+
+/// What a footer reads as, and the bytes it leaves.
+priv fn footer(input: [u8], is_last: bool) -> str {
+    let read = try {
+        let c = cursor.Cur.over(input)?
+        let guid = if is_last { guid_at_end(mut c)? } else { guid_before_data(mut c)? }
+        "${footer_text(guid)} left ${c.left()}"
+    }
+    match read { .Ok(text) => text, .Err(f) => failure_text(input, f) }
+}
+
+test "an export ends with nothing, a zero or a GUID" {
+    for (bytes, want) in [
+        ("", "none left 0"), ("00000000", "none left 0"),
+        ("0100000001000000020000000300000004000000", "1.2.3.4 left 0"),
+        ("07000000", "expected zero UObject export footer at byte 0, got 7"),
+        ("0200000001000000020000000300000004000000", "expected UObject export footer object-guid marker 1 at byte 0, got 2"),
+        ("0000000000", "UObject export Obj left 5 trailing bytes"),
+        ("00", "UObject export Obj left 1 trailing bytes"),
+    ] { expect_text(footer(unhex(bytes).view_of(), true), want) }
+}
+
+test "a GUID may stand before further data" {
+    for (bytes, want) in [
+        ("00000000ab", "none left 1"), ("0100000001000000020000000300000004000000ab", "1.2.3.4 left 1"),
+        ("ffffffff", "unexpected object-guid footer marker -1 at byte 0"),
+    ] { expect_text(footer(unhex(bytes).view_of(), false), want) }
+    assert footer(b"ab", false).contains("at byte 0 while reading Obj.")
+    assert footer(unhex("010000000100").view_of(), false).contains("at byte 4 while reading Obj.")
+}
+
+test "what is no GUID at the end is a tail" {
+    for (bytes, guid, at, len) in [
+        ("", "none", 0u32, 0u32), ("00000000", "none", 0, 0), ("0100000001000000020000000300000004000000", "1.2.3.4", 0, 0),
+        ("01000000", "none", 0, 4), ("0000000000", "none", 0, 5), ("0000000001000000020000000300000004000000", "none", 0, 20), ("ab", "none", 0, 1),
+    ] {
+        // Other bytes before it do not count.
+        let input = unhex("ffffff")
+        input.push_bytes(unhex(bytes).view_of())
+        let c = cursor.Cur.over(input.view_of())?
+        c.skip(3, .Whole)?
+        let (found, tail) = guid_or_tail(mut c)
+        expect_text(footer_text(found), guid)
+        assert tail == Span { at: at + 3, len } && c.left() == 0
+    }
+}
+
+/// A package whose first export holds `body`.
+priv fn package_of(mut d: Draft, body: [u8]) -> std.bytes.Bytes {
+    d.exports[0].size = body.len.to_i64()
+    let out = d.build()
+    out.truncate(out.len() - 64)
+    out.push_bytes(body)
+    out.push_bytes([0u8; 64])
+    out
+}
+
+priv fn property_count(input: [u8]) -> str {
+    let w = test_decoder()
+    let read = try {
+        w.pack.read(input)?
+        w.begin(input)
+        w.doc.trail.push(.Object)
+        let c = w.pack.exports.open(input, 0)?
+        let node = w.properties(mut c, 0)?
+        let r = w.doc.read(input, w.pack.names, w.types)
+        let out = ""
+        sample_value(mut out, r, w.pack, node)
+        "$out left ${c.left()}"
+    }
+    match read {
+        .Ok(text) => text,
+        .Err(f) => {
+            let scene = Scene { input, names: w.pack.names, pool: w.doc.pool, object: "Obj" }
+            scene.error(f, w.doc.trail.active())
+        }
+    }
+}
+
+/// The properties of an object: a count, and before them the byte that newer packages start with.
+priv fn object_body(ue5_version: i32, int_name: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    if ue5_version >= 1011 { out.push_byte(0) }
+    put_name(mut out, TITLE, 0)
+    put_name(mut out, int_name, 0)
+    if ue5_version >= 1012 { put_i32(mut out, 0) }
+    put_i32(mut out, 4)
+    if ue5_version < 1012 { put_i32(mut out, 0) }
+    out.push_byte(0)
+    put_i32(mut out, 9)
+    put_name(mut out, NONE, 0)
+    out
+}
+
+test "the properties of an export start at its data" {
+    for (ue4, ue5) in [(522i32, 0i32), (522, 1010), (522, 1012), (522, 1018)] {
+        let d = Draft.new(ue4, ue5)
+        d.names.push("IntProperty")
+        let body = object_body(ue5, 9)
+        body.push_bytes(b"tail")
+        expect_text(property_count(package_of(mut d, body.view_of()).view_of()), "<Title=9;> left 4")
+        // An export that ends early does not run into the next one.
+        for len in 0..body.len() - 4 { assert !property_count(package_of(mut d, body.view_of()[..len]).view_of()).starts_with("<") }
+    }
+}
+
+test "import data of the editor starts with a JSON text" {
+    for class in ["Thing", "FbxStaticMeshImportData", "ImportData", "ImportDataAsset"] {
+        for json in [false, true] {
+            for cooked in [false, true] {
+                let d = Draft.new(522, 1018)
+                d.names[THING] = class.clone()
+                if cooked { d.v.flags = package_flag.FILTER_EDITOR_ONLY }
+                d.names.push("IntProperty")
+                let body = std.bytes.Bytes.new()
+                if json { put_text(mut body, "{}") }
+                body.push_bytes(object_body(1018, 9).view_of())
+                let got = property_count(package_of(mut d, body.view_of()).view_of())
+                assert got.starts_with("<Title=9;>") == (json == (class.ends_with("ImportData") && !cooked))
+            }
+        }
+    }
+}
+
+test "a number makes a class another one than import data" {
+    for number in [0u32, 3] {
+        let d = Draft.new(522, 1018)
+        d.names[THING] = "ImportData"
+        d.imports[1].number = number
+        d.names.push("IntProperty")
+        let got = property_count(package_of(mut d, object_body(1018, 9).view_of()).view_of())
+        assert got.starts_with("<Title=9;>") == (number != 0)
+    }
+}
+
+test "an export outside of the input fails" {
+    let d = Draft.new(522, 1018)
+    d.names.push("IntProperty")
+    let body = object_body(1018, 9)
+    let whole = package_of(mut d, body.view_of())
+    let w = test_decoder()
+    w.pack.read(whole.view_of())?
+    let start = whole.len() - 64 - body.len()
+    // Only the export's own bytes may be missing: the tables were read from this input.
+    for len in start..start + body.len() {
+        let input = whole.view_of()[..len]
+        w.pack.read_header(input, whole.len())?
+        let opened = try w.pack.exports.open(input, 0)
+        assert opened is .Err(_)
+    }
+}

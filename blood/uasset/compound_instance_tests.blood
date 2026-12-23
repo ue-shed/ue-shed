@@ -1,0 +1,157 @@
+namespace uasset
+
+/// Imports, from the third on: `/Script/CoreUObject` and four structs in it, then a struct of another module.
+fn instance_draft(ue5_version: i32, version: i32) -> Draft {
+    let d = bench_draft(ue5_version, [
+        CustomVersion { key: custom.INSTANCED_STRUCT, version }, CustomVersion { key: custom.PROPERTY_BAG, version: 3 },
+    ])
+    let core = name_index(d.names.view_of(), "/Script/CoreUObject")
+    d.imports.push(DraftImport { name: core })
+    for text in ["IntPoint", "Guid", "FrameNumber", "InstancedStruct"] {
+        let name = name_index(d.names.view_of(), text)
+        d.imports.push(DraftImport { outer: -3, name })
+    }
+    d.import_bits = 0
+    d
+}
+
+const THING_TYPE: i32 = -2
+const POINT_TYPE: i32 = -4
+const GUID_TYPE: i32 = -5
+const FRAME_TYPE: i32 = -6
+const INSTANCE_TYPE: i32 = -7
+
+fn instance_of(type_index: i32, payload: [u8]) -> std.bytes.Bytes {
+    let out = words([type_index, payload.len.to_i32()])
+    out.push_bytes(payload)
+    out
+}
+
+test "an instanced struct holds nothing, a native struct or a tagged one" {
+    let b = Bench.of(instance_draft(1018, 0))?
+    assert b.run(.Instance, words([0, 0]).view_of()) == "instance of #0 in 0"
+    assert b.run(.Instance, words([0, 4, 9]).view_of()) == "instance of #0 in 4: raw: InstancedStruct has no type for its saved payload"
+    let point = words([3, 4])
+    let guid = words([1, 2, 3, 4])
+    let frame = words([240])
+    let empty = words([0, 0])
+    let tagged = std.bytes.Bytes.new()
+    b.put_value(mut tagged, "Count", "IntProperty", [5, 0, 0, 0])
+    b.put(mut tagged, "None")
+    let cases = [
+        (POINT_TYPE, point, "8: (3, 4)"), (GUID_TYPE, guid, "16: {1 2 3 4}"), (FRAME_TYPE, frame, "4: 240"),
+        (THING_TYPE, tagged, "${tagged.len()}: <Count=5>"), (INSTANCE_TYPE, empty, "8: instance of #0 in 0"),
+    ]
+    for (type_index, value, shown) in cases {
+        let payload = instance_of(type_index, value.view_of())
+        assert b.run(.Instance, payload.view_of()) == "instance of #$type_index in $shown"
+        assert b.is_bounded(.Instance, payload.view_of())
+    }
+}
+
+test "an instanced struct whose payload does not read keeps its span" {
+    let b = Bench.of(instance_draft(1018, 0))?
+    let said = "raw: unsupported InstancedStruct payload for /Script/Example.Thing"
+    // Not a stream, a stream with bytes behind it, and one with a value that fails.
+    let native = words([-1, 7])
+    let trailing = words([0, 0, 7])
+    let failing = std.bytes.Bytes.new()
+    b.put_value(mut failing, "Count", "IntProperty", [5, 0])
+    b.put(mut failing, "None")
+    for value in [native, trailing, failing] {
+        let payload = instance_of(THING_TYPE, value.view_of())
+        assert b.run(.Instance, payload.view_of()) == "instance of #-2 in ${value.len()}: $said"
+        // What follows is still there.
+        payload.push_byte(1)
+        assert b.run(.Instance, payload.view_of()) == "instance of #-2 in ${value.len()}: $said and 1 left"
+    }
+}
+
+test "the failures of an instanced struct are those of its frame, its native value and its limits" {
+    let b = Bench.of(instance_draft(1018, 0))?
+    let at = "while reading Property.Value"
+    assert b.run(.Instance, [0, 0]) == "MalformedData at byte 0 $at.StructType: requested 4 bytes with only 2 remaining"
+    assert b.run(.Instance, words([0]).view_of()) == "MalformedData at byte 4 $at.SerialSize: requested 4 bytes with only 0 remaining"
+    assert b.run(.Instance, words([0, -1]).view_of()) == "MalformedData at byte 8 $at: negative InstancedStruct payload size"
+    assert b.run(.Instance, words([-99, 0]).view_of()) == "MalformedData at byte 8 $at: unresolved InstancedStruct type reference"
+    assert b.run(.Instance, words([POINT_TYPE, 12, 1, 2, 3]).view_of())
+        == "MalformedData at byte 8 $at: unsupported FIntPoint payload size 12"
+    assert b.run(.Instance, words([POINT_TYPE, 4, 1]).view_of()) == "MalformedData at byte 8 $at: unsupported FIntPoint payload size 4"
+    assert b.run_at(.Instance, 64, words([0, 0]).view_of())
+        == "ResourceLimit at byte 0 $at: instanced struct nesting exceeds property depth limit"
+
+    // A limit is no reason to call a payload unknown. The nested instance fails at depth 64.
+    let deep = words([INSTANCE_TYPE, 8, 0, 0])
+    assert b.run_at(.Instance, 62, deep.view_of()) == "instance of #-7 in 8: instance of #0 in 0"
+    assert b.run_at(.Instance, 63, deep.view_of())
+        == "ResourceLimit at byte 8 $at: instanced struct nesting exceeds property depth limit"
+    let tagged = std.bytes.Bytes.new()
+    b.put(mut tagged, "Value")
+    b.put(mut tagged, "StructProperty")
+    put_i32(mut tagged, 1)
+    b.put(mut tagged, "InstancedStruct")
+    put_i32(mut tagged, 0)
+    put_i32(mut tagged, 8)
+    tagged.push_byte(8)
+    tagged.push_bytes(words([0, 0]).view_of())
+    b.put(mut tagged, "None")
+    let outer = instance_of(THING_TYPE, tagged.view_of())
+    assert b.run_at(.Instance, 62, outer.view_of()) == "instance of #-2 in ${tagged.len()}: <Value=instance of #0 in 0>"
+    assert std.text.starts_with(b.run_at(.Instance, 63, outer.view_of()), "ResourceLimit at byte ")
+}
+
+test "instanced structs need the version they are known for" {
+    let at = "UnsupportedVersion at byte 0 while reading Property.Value"
+    let older = Bench.of(instance_draft(1017, 0))?
+    assert older.run(.Instance, words([0, 0]).view_of()) == "$at: InstancedStruct currently requires the verified UE 5.7 package revision"
+    let newer = Bench.of(instance_draft(1018, 1))?
+    assert newer.run(.Instance, words([0, 0]).view_of()) == "$at: unsupported InstancedStruct custom version"
+    let none = Bench.new(1018, [])?
+    assert none.run(.Instance, words([0, 0]).view_of()) == "$at: unsupported InstancedStruct custom version"
+}
+
+test "a type is judged once for a package, and again for the next" {
+    let b = Bench.of(instance_draft(1018, 0))?
+    let point = instance_of(POINT_TYPE, words([3, 4]).view_of())
+    let guid = instance_of(GUID_TYPE, words([1, 2, 3, 4]).view_of())
+    let _ = b.run(.Instance, point.view_of())
+    let before = std.perf.heap_allocs()
+    for _ in 0..9 { assert b.w.instance_type(b.file.view_of(), PackageIndex { raw: POINT_TYPE }) is .Some(_) }
+    assert std.perf.heap_allocs() == before
+    assert b.run(.Instance, guid.view_of()) == "instance of #-5 in 16: {1 2 3 4}"
+
+    // The same places hold other types in this package, whose table is shorter too.
+    let d = instance_draft(1018, 0)
+    let _ = d.imports.pop()?
+    d.imports[3].name = name_index(d.names.view_of(), "Guid")
+    b.file = d.build()
+    b.from = b.file.len()
+    b.w.pack.read(b.file.view_of())?
+    b.w.begin(b.file.view_of())
+    assert b.run(.Instance, instance_of(POINT_TYPE, words([1, 2, 3, 4]).view_of()).view_of()) == "instance of #-4 in 16: {1 2 3 4}"
+}
+
+test "a rejected payload keeps its type and no words" {
+    let b = Bench.of(instance_draft(1018, 0))?
+    let payload = instance_of(THING_TYPE, words([-1, 7]).view_of())
+    b.load(payload.view_of())
+    let whole = cursor.Cur.over(b.file.view_of())?
+    let c = whole.child(b.from, payload.len(), .Whole)?
+    let before = b.w.doc.pool.len()
+    assert b.w.instanced_struct(mut c, Scope {})?
+    assert b.w.doc.pool.len() == before
+    let r = b.w.doc.read(b.file.view_of(), b.w.pack.names, b.w.types)
+    let .Raw(raw) = r.value(2) else { assert false; return }
+    assert raw.reason == .Rejected && raw.instance == .Some(PackageIndex { raw: THING_TYPE })
+}
+
+test "an export and an import with the same number are different types" {
+    let d = instance_draft(1018, 0)
+    for _ in 0..2 { d.exports.push(d.exports[0]) }
+    let b = Bench.of(d)?
+    let value = words([3, 4])
+    assert b.run(.Instance, instance_of(POINT_TYPE, value.view_of()).view_of()) == "instance of #-4 in 8: (3, 4)"
+    let said = b.run(.Instance, instance_of(4, value.view_of()).view_of())
+    assert std.text.starts_with(said, "instance of #4 in 8: raw: unsupported InstancedStruct payload for ")
+    assert std.text.contains(b.run(.Instance, instance_of(5, value.view_of()).view_of()), "unresolved InstancedStruct type reference")
+}

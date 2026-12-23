@@ -1,0 +1,159 @@
+/// The package's name table, and references into it.
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub struct Guid { pub a: u32, pub b: u32, pub c: u32, pub d: u32 }
+
+@inline
+pub fn Guid.is_zero(g: Guid) -> bool { (g.a | g.b | g.c | g.d) == 0 }
+
+/// The 16 bytes at `at`, which the caller has checked.
+@inline
+pub fn Guid.load(input: [u8], at: u32) -> Guid {
+    let from = at.to_u64()
+    Guid {
+        a: std.bytes.load_u32_le(input, from)
+        b: std.bytes.load_u32_le(input, from + 4)
+        c: std.bytes.load_u32_le(input, from + 8)
+        d: std.bytes.load_u32_le(input, from + 12)
+    }
+}
+
+/// `number` 0 is the plain name; `n` renders as the name, an underscore and `n - 1`.
+@derive(Copy, Eq, Show)
+pub struct NameRef { pub index: u32, pub number: u32 }
+
+/// Names in table order. Reading fills the text; [[Names.classify]] then gives each its [[Sym]].
+pub struct Names {
+    pub pool: Pool
+    priv texts: Vec<Text>
+    priv syms: Vec<Sym>
+}
+
+pub fn Names.new() -> Names { Names { pool: Pool.new(), texts: [], syms: [] } }
+
+/// Forgets every name and keeps the storage for the next package.
+pub fn Names.clear(mut n: Names) { n.clear_to(0) }
+
+/// [[Names.clear]], except for the pool's first `kept` bytes.
+fn Names.clear_to(mut n: Names, kept: u64) {
+    n.pool.rewind(kept)
+    n.texts.clear()
+    n.syms.clear()
+}
+
+@inline
+pub fn Names.len(n: Names) -> u32 { n.texts.len().to_u32() }
+
+/// Appends the terminated string at the cursor. A header reader that never decodes stops here.
+pub fn Names.read(mut n: Names, mut c: cursor.Cur, field: Field) fails { Failure } {
+    let text = n.pool.read(mut c, field)?
+    n.texts.push(text)
+}
+
+/// Classifies the names read since the last call. Call it once the table is complete and before
+/// decoding: [[Names.sym]] traps on a name that was never classified, which is a caller's bug and
+/// not something a file can cause.
+pub fn Names.classify(mut n: Names, input: [u8]) {
+    for i in n.syms.len()..n.texts.len() {
+        let sym = Sym.of(n.texts[i].bytes(input, n.pool))
+        n.syms.push(sym)
+    }
+}
+
+/// Whether the reference points into the table.
+@inline
+pub fn Names.has(n: Names, name: NameRef) -> bool { name.index < n.texts.len() }
+
+/// Fails when the reference points past the table. Like Rust's, this failure has no offset.
+@inline
+pub fn Names.check(n: Names, name: NameRef, c: cursor.Cur, field: Field) fails { Failure } {
+    if name.index >= n.texts.len() { fail c.fault_unplaced(.UnknownName(name.index), field) }
+}
+
+/// The symbol a reference resolves to. A numbered or missing name is `.Other`.
+@inline
+pub fn Names.sym(n: Names, name: NameRef) -> Sym {
+    if name.number != 0 || name.index >= n.texts.len() { return .Other }
+    n.syms[name.index]
+}
+
+/// The name without its number.
+pub fn Names.base(n: Names, input: [u8], name: NameRef) -> Option<[u8]> from { n, input } {
+    if name.index >= n.texts.len() { return .None }
+    .Some(n.texts[name.index].bytes(input, n.pool))
+}
+
+/// Appends the whole name, number included. Returns false and appends nothing when it is missing.
+pub fn Names.push_to(n: Names, input: [u8], name: NameRef, mut out: std.bytes.Bytes) -> bool {
+    let .Some(base) = n.base(input, name) else { return false }
+    out.push_bytes(base)
+    if name.number != 0 {
+        out.push_byte('_')
+        out.push_u64(name.number.to_u64() - 1)
+    }
+    true
+}
+
+/// Compares two names of the table as [[Names.push_to]] writes them, so `Rock` number 3 equals a plain
+/// `Rock_2`. Uses of one long name are told apart by their numbers alone. Both have to be in the table.
+pub fn Names.cmp(n: Names, input: [u8], a: NameRef, b: NameRef) -> std.Ordering {
+    let x = n.texts[a.index].bytes(input, n.pool)
+    let y = n.texts[b.index].bytes(input, n.pool)
+    let shared = std.num.min(x.len, y.len)
+    if a.index != b.index {
+        let bases = std.bytes.cmp(x[..shared], y[..shared])
+        if bases != .Equal { return bases }
+    }
+    let of_a = Suffix.of(a.number)
+    let of_b = Suffix.of(b.number)
+    // One base is used up, so this ends within the length of its suffix.
+    let i = shared
+    while true {
+        match (of_a.byte_after(x, i), of_b.byte_after(y, i)) {
+            (.Some(p), .Some(q)) => if p != q { return std.Ord.cmp(p, q) },
+            (.Some(_), .None) => { return .Greater }
+            (.None, .Some(_)) => { return .Less }
+            (.None, .None) => { return .Equal }
+        }
+        i += 1
+    }
+    .Equal
+}
+
+/// What a number adds to a name: an underscore and up to ten digits, at the end of `bytes`.
+priv struct Suffix { bytes: [u8; 11], from: u64 }
+
+priv fn Suffix.of(number: u32) -> Suffix {
+    let s = Suffix { bytes: [0; 11], from: 11 }
+    if number == 0 { return s }
+    let left = number - 1
+    while true {
+        s.from -= 1
+        s.bytes[s.from] = '0' + (left % 10).to_u8()
+        left /= 10
+        if left == 0 { break }
+    }
+    s.from -= 1
+    s.bytes[s.from] = '_'
+    s
+}
+
+/// Byte `i` of `base` with the suffix after it.
+priv fn Suffix.byte_after(s: Suffix, base: [u8], i: u64) -> Option<u8> {
+    if i < base.len { return .Some(base[i]) }
+    let at = s.from + (i - base.len)
+    if at < 11 { .Some(s.bytes[at]) } else { .None }
+}
+
+/// Whether the reference resolves to exactly `text`, so `Rock` number 3 equals `"Rock_2"`.
+pub fn Names.is(n: Names, input: [u8], name: NameRef, text: view str) -> bool {
+    let .Some(base) = n.base(input, name) else { return false }
+    let want: [u8] = text
+    if name.number == 0 { return std.bytes.eq(base, want) }
+    if want.len <= base.len || !std.bytes.eq(base, want[..base.len]) { return false }
+    let suffix = std.bytes.Bytes.new()
+    suffix.push_byte('_')
+    suffix.push_u64(name.number.to_u64() - 1)
+    std.bytes.eq(suffix.view_of(), want[base.len..])
+}

@@ -1,0 +1,305 @@
+/// What an export decodes to.
+///
+/// Values and property streams are nodes of the decoder's [[Doc]]. Everything else an asset holds is
+/// in the flat tables of [[Details]], and an [[Asset]] says which rows are its own. Every [[Text]]
+/// resolves against the input and the document's pool.
+namespace uasset
+
+/// The rows `from..to` of a table.
+@derive(Copy, Eq, Show)
+pub struct Rows { pub from: u32 = 0, pub to: u32 = 0 }
+
+@inline
+pub fn Rows.len(r: Rows) -> u32 { r.to - r.from }
+
+/// Bytes of the input that were not decoded.
+@derive(Copy, Eq, Show)
+pub struct Span { pub at: u32 = 0, pub len: u32 = 0 }
+
+/// An export's own path and class are not repeated here: [[Package.push_path]] gives them.
+@derive(Copy, Eq, Show)
+pub enum Asset {
+    DataTable(DataTable)
+    CurveTable(CurveTable)
+    StringTable(StringTable)
+    DataAsset(DataAsset)
+    Object(Object)
+    Enum(EnumAsset)
+    Struct(StructAsset)
+    Skeleton(Skeleton)
+    AnimSequence(AnimSequence)
+    GraphNode(GraphNode)
+    Function(Function)
+}
+
+@derive(Copy, Eq, Show)
+pub struct DataTable {
+    pub composite: bool
+    pub guid: Option<Guid>
+    pub row_struct: Option<PackageIndex>
+    /// Of [[Details]]`.parents`.
+    pub parents: Rows
+    pub properties: u32
+    /// Of [[Details]]`.table_rows`.
+    pub rows: Rows
+}
+
+/// `properties` is the node of a stream.
+@derive(Copy, Eq, Show)
+pub struct TableRow { pub name: NameRef, pub properties: u32 }
+
+@derive(Copy, Eq, Show)
+pub enum CurveMode { Empty, Simple, Rich }
+
+@derive(Copy, Eq, Show)
+pub struct CurveTable {
+    pub mode: CurveMode
+    pub properties: u32
+    /// Of [[Details]]`.curves`.
+    pub rows: Rows
+}
+
+/// `keys` are rows of [[Details]]`.keys`.
+@derive(Copy, Eq, Show)
+pub struct Curve { pub name: NameRef, pub keys: Rows }
+
+/// Numbers are the bits of an `f32`.
+@derive(Copy, Eq, Show)
+pub enum CurveKey {
+    Simple { time: u32, value: u32 }
+    Rich(RichKey)
+}
+
+@derive(Copy, Eq, Show)
+pub struct RichKey {
+    pub interp: u8
+    pub tangent: u8
+    pub weight: u8
+    pub time: u32
+    pub value: u32
+    pub arrive: u32
+    pub arrive_weight: u32
+    pub leave: u32
+    pub leave_weight: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct StringTable {
+    pub namespace_name: Text
+    /// Of [[Details]]`.strings`, in the order saved.
+    pub entries: Rows
+    /// Of [[Details]]`.noted`, sorted by key.
+    pub notes: Rows
+}
+
+@derive(Copy, Eq, Show)
+pub struct StringEntry { pub key: Text, pub source: Text, pub dev_notes: Text }
+
+/// The metadata of one string table entry: rows of [[Details]]`.notes`, sorted by name.
+@derive(Copy, Eq, Show)
+pub struct NotedString { pub key: Text, pub notes: Rows }
+
+@derive(Copy, Eq, Show)
+pub struct StringNote { pub name: NameRef, pub value: Text }
+
+@derive(Copy, Eq, Show)
+pub struct DataAsset { pub guid: Option<Guid>, pub properties: u32 }
+
+@derive(Copy, Eq, Show)
+pub struct Object {
+    pub guid: Option<Guid>
+    pub properties: u32
+    /// What the class's engine ancestors saved after the properties, as one value.
+    pub native: Option<u32>
+    /// What is left of the export.
+    pub tail: Span
+}
+
+@derive(Copy, Eq, Show)
+pub enum EnumForm { Regular, Namespaced, EnumClass }
+
+@derive(Copy, Eq, Show)
+pub struct EnumAsset {
+    pub form: EnumForm
+    pub properties: u32
+    /// Of [[Details]]`.enumerators`.
+    pub entries: Rows
+}
+
+@derive(Copy, Eq, Show)
+pub struct Enumerator { pub name: NameRef, pub value: i64, pub display_name: Option<Text> }
+
+@derive(Copy, Eq, Show)
+pub struct StructAsset {
+    pub flags: u32
+    pub properties: u32
+    /// Of [[Details]]`.fields`.
+    pub fields: Rows
+    pub defaults: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct StructField {
+    pub name: NameRef
+    pub type_name: NameRef
+    /// The struct, enum, class or object the field refers to. It may point nowhere.
+    pub refers_to: Option<PackageIndex>
+    pub display_name: Option<Text>
+}
+
+@derive(Copy, Eq, Show)
+pub struct Skeleton {
+    pub guid: Option<Guid>
+    pub properties: u32
+    /// Of [[Details]]`.bones`.
+    pub bones: Rows
+    pub reference_pose: Option<u32>
+    pub tail: Span
+}
+
+/// The parent of the root is -1.
+@derive(Copy, Eq, Show)
+pub struct Bone { pub name: NameRef, pub parent: i32 }
+
+@derive(Copy, Eq, Show)
+pub struct AnimSequence {
+    pub guid: Option<Guid>
+    pub properties: u32
+    pub skeleton: Guid
+    pub global_strip: u8
+    pub class_strip: u8
+    pub raw_tracks: u32
+    pub has_compressed_data: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct GraphNode {
+    pub guid: Option<Guid>
+    pub properties: u32
+    /// Of [[Details]]`.pins`.
+    pub pins: Rows
+    /// Of [[Details]]`.user_pins`.
+    pub user_pins: Rows
+    pub tail: Span
+}
+
+@derive(Copy, Eq, Show)
+pub enum PinDirection { Input, Output }
+
+/// Texts of type [[FText]] are nodes.
+@derive(Copy, Eq, Show)
+pub struct Pin {
+    pub owner: PackageIndex
+    pub id: Guid
+    pub name: NameRef
+    pub friendly_name: u32
+    pub source_index: i32
+    pub tooltip: Text
+    pub direction: PinDirection
+    pub kind: PinType
+    pub default_value: Text
+    pub generated_default: Text
+    pub default_object: PackageIndex
+    pub default_text: u32
+    /// Of [[Details]]`.links`, as are `sub_pins`.
+    pub linked_to: Rows
+    pub sub_pins: Rows
+    pub parent: Option<PinRef>
+    pub pass_through: Option<PinRef>
+    pub persistent_id: Guid
+    pub flags: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct PinRef { pub owner: PackageIndex, pub id: Guid }
+
+@derive(Copy, Eq, Show)
+pub enum PinContainer { None, Array, Set, Map }
+
+@derive(Copy, Eq, Show)
+pub struct PinType {
+    pub terminal: PinTerminal
+    pub container: PinContainer
+    /// The value type of a map.
+    pub value: Option<PinTerminal>
+    pub is_reference: bool
+    pub member_parent: PackageIndex
+    pub member_name: NameRef
+    pub member_id: Guid
+    pub is_single_precision: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct PinTerminal {
+    pub category: NameRef
+    pub subcategory: NameRef
+    pub object: PackageIndex
+    pub is_const: bool
+    pub is_weak: bool
+    pub is_wrapper: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct UserPin { pub name: NameRef, pub kind: PinType, pub direction: u8, pub default_value: Text }
+
+@derive(Copy, Eq, Show)
+pub struct Function {
+    pub object: Object
+    /// The text literals in the script, of [[Details]]`.texts`.
+    pub texts: Rows
+}
+
+/// The parts of assets that are not property values, in flat tables.
+pub struct Details {
+    pub parents: Vec<PackageIndex>
+    pub table_rows: Vec<TableRow>
+    pub curves: Vec<Curve>
+    pub keys: Vec<CurveKey>
+    pub strings: Vec<StringEntry>
+    pub noted: Vec<NotedString>
+    pub notes: Vec<StringNote>
+    pub enumerators: Vec<Enumerator>
+    pub fields: Vec<StructField>
+    pub bones: Vec<Bone>
+    /// A pin saved as null is `.None`.
+    pub pins: Vec<Option<Pin>>
+    pub user_pins: Vec<UserPin>
+    pub links: Vec<Option<PinRef>>
+    /// Nodes.
+    pub texts: Vec<u32>
+}
+
+pub fn Details.new() -> Details {
+    Details {
+        parents: [], table_rows: [], curves: [], keys: [], strings: [], noted: [], notes: [], enumerators: [],
+        fields: [], bones: [], pins: [], user_pins: [], links: [], texts: [],
+    }
+}
+
+pub fn Details.clear(mut d: Details) {
+    d.parents.clear()
+    d.table_rows.clear()
+    d.curves.clear()
+    d.keys.clear()
+    d.strings.clear()
+    d.noted.clear()
+    d.notes.clear()
+    d.enumerators.clear()
+    d.fields.clear()
+    d.bones.clear()
+    d.pins.clear()
+    d.user_pins.clear()
+    d.links.clear()
+    d.texts.clear()
+}
+
+/// How many rows the longest table has.
+fn Details.longest(d: Details) -> u64 {
+    let most: u64 = 0
+    for len in [
+        d.parents.len(), d.table_rows.len(), d.curves.len(), d.keys.len(), d.strings.len(),
+        d.noted.len(), d.notes.len(), d.enumerators.len(), d.fields.len(), d.bones.len(),
+        d.pins.len(), d.user_pins.len(), d.links.len(), d.texts.len(),
+    ] { most = std.num.max(most, len) }
+    most
+}

@@ -1,0 +1,30 @@
+namespace uasset
+
+priv fn refusal(count: u32, wire: u64, rust: u64) -> Option<Fault> fails { Failure } {
+    let input: [u8; 8] = [0; 8]
+    let c = cursor.Cur.over(input)?
+    c.skip(2, .Whole)?
+    let got = try charge.room_for(c, count, wire, rust, .Count)
+    if got is .Err(f) {
+        assert f.position() == .Some(2) && f.field == .Count
+        return .Some(f.fault)
+    }
+    .None
+}
+
+test "the first broken limit wins, in Rust's order" {
+    assert refusal(0, 100, 0)? is .None
+    assert refusal(3, 2, 0)? is .None
+    assert refusal(4, 2, 0)? == .Some(.TooFewBytes { need: 8, left: 6 })
+    assert refusal(1_000_001, 0, 0)? == .Some(.CountLimit(1_000_001))
+    assert refusal(1_000_000, 0, 0)? is .None
+    assert refusal(2, std.u64.MAX, 0)? == .Some(.AllocationOverflow { count: 2, size: std.u64.MAX })
+    assert refusal(1_000_000, 269, 0)? == .Some(.AllocationLimit(269_000_000))
+    assert refusal(1_000_000, 268, 0)? == .Some(.TooFewBytes { need: 268_000_000, left: 6 })
+}
+
+test "a large Rust element is charged before the bytes are looked at" {
+    assert refusal(516_222, 4, charge.GRAPH_PIN)? == .Some(.TooFewBytes { need: 2_064_888, left: 6 })
+    assert refusal(516_223, 4, charge.GRAPH_PIN)? == .Some(.AllocationLimit(268_435_960))
+    assert refusal(1, 4, charge.GRAPH_PIN)? is .None
+}

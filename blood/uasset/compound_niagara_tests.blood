@@ -1,0 +1,59 @@
+namespace uasset
+
+fn niagara_at(version: i32) -> [CustomVersion; 1] { [CustomVersion { key: custom.NIAGARA, version }] }
+
+/// A variable called `Value` whose type is a stream with `Count`, and what `name` adds.
+fn Bench.put_variable(b: Bench, mut out: std.bytes.Bytes, name: Sym) {
+    b.put(mut out, "Value")
+    if b.w.pack.summary.versions.has_legacy_tags() {
+        b.put_legacy(mut out, "Count", "IntProperty", [], [5, 0, 0, 0])
+    } else {
+        b.put_value(mut out, "Count", "IntProperty", [5, 0, 0, 0])
+    }
+    b.put(mut out, "None")
+    if name == .NiagaraVariable {
+        put_i32(mut out, 2)
+        out.push_bytes([17, 34])
+    }
+    if name == .NiagaraVariableWithOffset { put_i32(mut out, 72) }
+}
+
+fn shown_variable(name: Sym) -> str {
+    let more = if name == .NiagaraVariable { ", VarData: bytes[17 34]" } else if name == .NiagaraVariableWithOffset { ", Offset: 72" } else { "" }
+    "(Name: Value, TypeDefHandle: <Count=5>$more)"
+}
+
+const VARIABLES: [Sym; 3] = [.NiagaraVariable, .NiagaraVariableBase, .NiagaraVariableWithOffset]
+
+test "the three Niagara variables read since their custom version" {
+    for ue5_version in [0i32, 1008, 1016, 1017, 1018] {
+        let b = Bench.new(ue5_version, niagara_at(64)[..])?
+        let old = Bench.new(ue5_version, niagara_at(63)[..])?
+        let none = Bench.new(ue5_version, [])?
+        assert b.w.has_niagara_variables() && !old.w.has_niagara_variables() && !none.w.has_niagara_variables()
+        for name in VARIABLES {
+            let payload = std.bytes.Bytes.new()
+            b.put_variable(mut payload, name)
+            let ask = Ask.Niagara { name }
+            assert b.run(ask, payload.view_of()) == shown_variable(name)
+            assert b.is_bounded(ask, payload.view_of())
+            assert old.run(ask, payload.view_of()) == "no" && none.run(ask, payload.view_of()) == "no"
+        }
+    }
+}
+
+test "a damaged Niagara variable fails in UE 4 and is another kind of value in UE 5" {
+    let old = Bench.new(0, niagara_at(64)[..])?
+    let new = Bench.new(1018, niagara_at(64)[..])?
+    let ask = Ask.Niagara(.NiagaraVariable)
+    let value = old.id("Value").to_i32()
+    let unknown = words([9999, 0, 0, 0, 0])
+    let short = words([value, 0, 0, 0, 3])
+    let count = words([value, 0, 0, 0, -1])
+    assert old.run(ask, unknown.view_of()) == "MalformedData at byte 8 while reading Property.Value: unresolved Niagara variable name"
+    assert old.run(ask, short.view_of()) == "MalformedData at byte 20 while reading Property.Value: minimum serialized size 3 exceeds remaining bytes 0"
+    assert old.run(ask, count.view_of()) == "MalformedData at byte 16 while reading Property.Value: count must be non-negative, got -1"
+    assert old.run_at(ask, 64, short.view_of()) == "ResourceLimit at byte 0 while reading Property.Value: Niagara nesting limit"
+    for bad in [unknown.clone(), short.clone(), count.clone()] { assert new.run(ask, bad.view_of()) == "no" }
+    assert new.run_at(ask, 64, short.view_of()) == "no"
+}

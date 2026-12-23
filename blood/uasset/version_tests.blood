@@ -1,0 +1,68 @@
+namespace uasset
+
+test "legacy tags are the ones between the two format changes" {
+    for v in [0i32, 1000, 1010, 1011] { assert (Versions { ue4: 522, ue5: v }).has_legacy_tags() }
+    for v in [1i32, 999, 1012, 1018] { assert !(Versions { ue4: 522, ue5: v }).has_legacy_tags() }
+    assert !(Versions { ue4: 521 }).has_legacy_tags()
+}
+
+test "flags and unversioned packages" {
+    let v = Versions { flags: package_flag.COOKED | package_flag.FILTER_EDITOR_ONLY }
+    assert v.has_flag(package_flag.COOKED) && v.has_flag(package_flag.FILTER_EDITOR_ONLY)
+    assert !v.has_flag(package_flag.UNVERSIONED_PROPERTIES)
+    assert !v.has_flag(package_flag.COOKED | package_flag.UNVERSIONED_PROPERTIES)
+    assert v.is_unversioned() && !(Versions { licensee: 1 }).is_unversioned()
+}
+
+test "the first custom version with a key wins" {
+    let list: [CustomVersion; 3] = [
+        CustomVersion { key: custom.EDITOR, version: 32 },
+        CustomVersion { key: custom.RELEASE, version: 5 },
+        CustomVersion { key: custom.EDITOR, version: 40 },
+    ]
+    assert custom_version(list, custom.EDITOR) == .Some(32)
+    assert custom_version(list, custom.RELEASE) == .Some(5)
+    assert custom_version(list, custom.MOBILE) is .None
+    assert custom_version([], custom.MOBILE) is .None
+}
+
+/// Puts these in the place of what was read.
+fn Summary.put_customs(mut s: Summary, all: [(Custom, i32)]) {
+    s.custom_versions.clear()
+    for (c, version) in all { s.custom_versions.add(CustomVersion { key: c.key(), version }) }
+}
+
+/// Leaves the row at `missing` out.
+fn Summary.drop_custom(mut s: Summary, missing: u64) {
+    let rows: Vec<CustomVersion> = []
+    for row in s.custom_versions.all() { rows.push(row) }
+    s.custom_versions.clear()
+    for i in 0..rows.len() { if i != missing { s.custom_versions.add(rows[i]) } }
+}
+
+test "every known custom version is found by its own key and forgotten with the rest" {
+    let s = Summary {}
+    for i in 0u64..15 {
+        let c: Custom = std.arena.Ordinal.of(i)
+        s.custom_versions.add(CustomVersion { key: Guid { a: i.to_u32(), b: 0, c: 0, d: 0 }, version: 7 })
+        assert s.custom_version(c) is .None
+        s.custom_versions.add(CustomVersion { key: c.key(), version: i.to_i32() })
+        s.custom_versions.add(CustomVersion { key: c.key(), version: 99 })
+        assert s.custom_version(c) == .Some(i.to_i32()) && custom_version(s.custom_versions.all(), c.key()) == .Some(i.to_i32())
+        assert s.has_custom(c, i.to_i32()) && !s.has_custom(c, i.to_i32() + 1)
+    }
+    s.custom_versions.clear()
+    for i in 0u64..15 { assert s.custom_version(std.arena.Ordinal.of(i)) is .None }
+    assert s.custom_versions.all().len == 0
+}
+
+test "a known custom version has the key of its name" {
+    let all: [(Custom, Guid); 15] = [
+        (.Editor, custom.EDITOR), (.FortniteMain, custom.FORTNITE_MAIN), (.FortniteRelease, custom.FORTNITE_RELEASE),
+        (.Mobile, custom.MOBILE), (.Niagara, custom.NIAGARA), (.Release, custom.RELEASE), (.Rendering, custom.RENDERING),
+        (.SpecialProject, custom.SPECIAL_PROJECT), (.InstancedStruct, custom.INSTANCED_STRUCT),
+        (.PropertyBag, custom.PROPERTY_BAG), (.CoreObject, custom.CORE_OBJECT), (.Framework, custom.FRAMEWORK),
+        (.Sequencer, custom.SEQUENCER), (.Ue5Release, custom.UE5_RELEASE), (.Ue5Main, custom.UE5_MAIN),
+    ]
+    for (c, key) in all { assert c.key() == key }
+}

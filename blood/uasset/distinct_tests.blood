@@ -1,0 +1,55 @@
+namespace uasset
+
+impl Labelled for Text { fn label(x: Self) -> Text { x } }
+
+/// A list being filled, whose last group starts at `from`.
+struct Filled { d: Distinct, all: Vec<Text>, from: u64, pool: Pool }
+
+fn Filled.new() -> Filled { Filled { d: Distinct.new(std.crypto.SipKey.from_bytes([5; 16])), all: [], from: 0, pool: Pool.new() } }
+
+fn Filled.add_text(mut f: Filled, text: Text) -> bool {
+    if !f.d.admits(f.all.view_of(), f.from, text, b"same", f.pool) { return false }
+    f.all.push(text)
+    true
+}
+
+fn Filled.add(mut f: Filled, text: str) -> bool fails { Failure } {
+    let pooled = f.pool.add(text)?
+    f.add_text(pooled)
+}
+
+fn short_or_long(i: u32) -> str { if i % 5 == 4 { "${"long ".repeat(60)}$i" } else { "text $i" } }
+
+test "a repeat is found where it is added, in a group of any size" {
+    let f = Filled.new()
+    for _ in 0..2 {
+        for n in [0u32, 1, 2, 63, 64, 65, 66, 5, 130, 64, 3] {
+            // Groups of every size follow each other and share every text.
+            f.from = f.all.len()
+            for i in 0..n { assert f.add(short_or_long(i))? }
+            for i in 0..n { assert !f.add(short_or_long(i))? }
+            assert f.all.len() == f.from + n.to_u64()
+        }
+        f.d.clear()
+        f.all.clear()
+    }
+}
+
+test "text in the input equals the same text in the pool" {
+    let f = Filled.new()
+    for filler in [0u32, 100] {
+        f.from = f.all.len()
+        for i in 0..filler { assert f.add("filler $i")? }
+        assert f.add_text(Text { start: 0, len: 4 }) && !f.add("same")?
+        assert f.add_text(Text { start: 0, len: 3 }) && f.add_text(Text.empty()) && !f.add_text(Text.empty())
+    }
+}
+
+test "different texts with one hash stay apart" {
+    let f = Filled.new()
+    for i in 0u32..70 { assert f.add("text $i")? }
+    // As if the first and the last had the hash of the next one.
+    f.d.before[69] = 1
+    f.d.last.insert(f.d.key.hash13(b"text 70"), 70)
+    assert f.add("text 70")? && !f.add("text 70")? && f.add("text 71")? && !f.add("text 0")?
+}

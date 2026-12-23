@@ -1,0 +1,426 @@
+/// The import and export tables.
+///
+/// Every row of a file has the same size, which its version decides. A [[ImportLayout]] or
+/// [[ExportLayout]] holds the field offsets, so one pass checks whole rows and only a bad row is
+/// read again, field by field, to name what is wrong. The pass keeps the links that paths and
+/// dependencies follow; [[Imports.row]] and [[Exports.row]] load everything else from the input
+/// when somebody asks.
+namespace uasset
+
+/// A reference to a row of the import or export table, as saved: 0 is nothing, `n` is export
+/// `n - 1` and `-n` is import `n - 1`.
+@derive(Copy, Eq, Show)
+pub struct PackageIndex { pub raw: i32 }
+
+@derive(Copy, Eq, Show)
+pub enum Target { Null, Import { index: u32 }, Export { index: u32 } }
+
+@inline
+pub fn PackageIndex.null() -> PackageIndex { PackageIndex { raw: 0 } }
+
+@inline
+pub fn PackageIndex.of_import(index: u32) -> PackageIndex { PackageIndex { raw: ~index.to_i32() } }
+
+@inline
+pub fn PackageIndex.of_export(index: u32) -> PackageIndex { PackageIndex { raw: (index + 1).to_i32() } }
+
+@inline
+pub fn PackageIndex.is_null(p: PackageIndex) -> bool { p.raw == 0 }
+
+@inline
+pub fn PackageIndex.target(p: PackageIndex) -> Target {
+    if p.raw > 0 { return .Export((p.raw - 1).to_u32()) }
+    if p.raw < 0 { return .Import((~p.raw).to_u32()) }
+    .Null
+}
+
+/// What a path or a dependency needs of an import.
+@derive(Copy)
+pub struct ImportLink {
+    pub outer: PackageIndex
+    pub name: NameRef
+    /// Its index is [[NO_NAME]] when the version saves no package name.
+    priv package: NameRef
+}
+
+priv const NO_NAME: u32 = 0xFFFF_FFFF
+
+@inline
+pub fn ImportLink.package_name(l: ImportLink) -> Option<NameRef> {
+    if l.package.index == NO_NAME { return .None }
+    .Some(l.package)
+}
+
+/// What a path or a class needs of an export.
+@derive(Copy)
+pub struct ExportLink {
+    pub outer: PackageIndex
+    pub class: PackageIndex
+    pub name: NameRef
+}
+
+@derive(Copy)
+pub struct Import {
+    pub class_package: NameRef
+    pub class_name: NameRef
+    pub outer: PackageIndex
+    pub name: NameRef
+    pub package_name: Option<NameRef>
+    pub optional: Option<bool>
+}
+
+@derive(Copy)
+pub struct Export {
+    pub class: PackageIndex
+    pub super_class: PackageIndex
+    pub template: Option<PackageIndex>
+    pub outer: PackageIndex
+    pub name: NameRef
+    pub object_flags: u32
+    pub serial: Serial
+    pub forced: bool
+    pub not_for_client: bool
+    pub not_for_server: bool
+    pub inherited: Option<bool>
+    pub package_flags: u32
+    pub not_always_loaded: Option<bool>
+    pub is_asset: Option<bool>
+    pub public_hash: Option<bool>
+    /// Where the tagged properties are inside the export, from its start.
+    pub script: Option<Script>
+}
+
+/// An export's bytes in the complete file, which a header read on its own does not hold.
+@derive(Copy, Eq, Show)
+pub struct Serial { pub offset: u64, pub len: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Script { pub start: u64, pub end: u64 }
+
+/// Offsets of an import's fields. A field the version lacks is at 0, where the class package is.
+@derive(Copy)
+priv struct ImportLayout { size: u32, package: u32, optional: u32 }
+
+priv fn ImportLayout.of(v: Versions) -> ImportLayout {
+    let l = ImportLayout { size: 28, package: 0, optional: 0 }
+    if !v.has_flag(package_flag.FILTER_EDITOR_ONLY) && v.is_ue4(ue4.NON_OUTER_PACKAGE_IMPORT) {
+        l.package = l.size
+        l.size += 8
+    }
+    if v.is_ue5(ue5.OPTIONAL_RESOURCES) {
+        l.optional = l.size
+        l.size += 4
+    }
+    l
+}
+
+/// Offsets of an export's fields. A field the version lacks is at 0, where the class is.
+@derive(Copy)
+priv struct ExportLayout {
+    size: u32
+    template: u32
+    outer: u32
+    serial: u32
+    wide: bool
+    /// Three bools side by side.
+    forced: u32
+    guid: u32
+    inherited: u32
+    flags: u32
+    not_always_loaded: u32
+    is_asset: u32
+    public_hash: u32
+    preload: u32
+    script: u32
+}
+
+priv fn ExportLayout.of(v: Versions) -> ExportLayout {
+    let at: u32 = 8
+    let template = field_at(mut at, v.is_ue4(ue4.TEMPLATE_INDEX), 4)
+    let outer = field_at(mut at, true, 16)
+    let wide = v.is_ue4(ue4.EXPORT_SIZES_64BIT)
+    let serial = field_at(mut at, true, if wide { 16 } else { 8 })
+    let forced = field_at(mut at, true, 12)
+    let guid = field_at(mut at, !v.is_ue5(ue5.REMOVE_EXPORT_PACKAGE_GUID), 16)
+    let inherited = field_at(mut at, v.is_ue5(ue5.EXPORT_IS_INHERITED), 4)
+    let flags = field_at(mut at, true, 4)
+    let not_always_loaded = field_at(mut at, v.is_ue4(ue4.LOAD_FOR_EDITOR_GAME), 4)
+    let is_asset = field_at(mut at, v.is_ue4(ue4.COOKED_ASSETS_IN_EDITOR), 4)
+    let public_hash = field_at(mut at, v.is_ue5(ue5.OPTIONAL_RESOURCES), 4)
+    let preload = field_at(mut at, v.is_ue4(ue4.PRELOAD_DEPENDENCIES), 20)
+    let script = field_at(mut at, v.is_ue5(ue5.SCRIPT_SERIALIZATION_OFFSET), 16)
+    ExportLayout {
+        size: at, template, outer, serial, wide, forced, guid, inherited, flags, not_always_loaded,
+        is_asset, public_hash, preload, script
+    }
+}
+
+priv fn field_at(mut at: u32, present: bool, size: u32) -> u32 {
+    if !present { return 0 }
+    let here = at
+    at += size
+    here
+}
+
+/// The import table. Row reads need the input the table was read from.
+pub struct Imports {
+    pub links: Vec<ImportLink>
+    priv at: u32
+    priv layout: ImportLayout
+}
+
+pub fn Imports.new() -> Imports { Imports { links: [], at: 0, layout: ImportLayout { size: 28, package: 0, optional: 0 } } }
+
+@inline
+pub fn Imports.len(t: Imports) -> u32 { t.links.len().to_u32() }
+
+/// Reads and checks the whole table.
+pub fn Imports.read(mut t: Imports, mut c: cursor.Cur, s: Summary, names: u32) fails { Failure } {
+    c.set_table(.Imports)
+    t.links.clear()
+    c.seek(s.imports.offset.to_u64(), .Whole)?
+    let count = s.imports.count
+    charge.room(c, count, 28, .Count)?
+    let l = ImportLayout.of(s.versions)
+    t.at = c.at()
+    t.layout = l
+    t.links.reserve(count.to_u64())
+    let input = c.input()
+    let whole = c.left() / l.size
+    let sound: u32 = 0
+    while sound < count && sound < whole {
+        let at = t.at.to_u64() + sound.to_u64() * l.size.to_u64()
+        let class_package = load_name(input, at)
+        let class_name = load_name(input, at + 8)
+        let name = load_name(input, at + 20)
+        let package = if l.package != 0 { load_name(input, at + l.package.to_u64()) } else { NameRef { index: 0, number: 0 } }
+        let numbers = class_package.number | class_name.number | name.number | package.number
+        let found = class_package.index < names && class_name.index < names && name.index < names && package.index < names
+        if !found || numbers >= 0x8000_0000 || load_or_zero(input, at, l.optional) > 1 { break }
+        if l.package == 0 { package.index = NO_NAME }
+        t.links.push(ImportLink { outer: PackageIndex { raw: std.bytes.load_i32_le(input, at + 16) }, name, package })
+        sound += 1
+    }
+    // A later table whose seek fails reports where this one ended.
+    c.skip(sound.to_u64() * l.size.to_u64(), .Whole)?
+    if sound < count {
+        c.set_row(sound)
+        fail bad_import(c, l, names)
+    }
+}
+
+/// Why the row at the cursor was refused.
+@cold
+priv fn bad_import(c: cursor.Cur, l: ImportLayout, names: u32) -> Failure {
+    try {
+        let at = c
+        let _ = known_name(mut at, names, .ClassPackage)?
+        let _ = known_name(mut at, names, .ClassName)?
+        let _ = at.i32(.OuterIndex)?
+        let _ = known_name(mut at, names, .ObjectName)?
+        if l.package != 0 { let _ = known_name(mut at, names, .PackageName)? }
+        if l.optional != 0 { let _ = saved_bool(mut at, .ImportOptional)? }
+        at.fault(.OutOfBounds { need: l.size.to_u64(), left: c.left() }, .Whole)
+    } catch { failure => failure }
+}
+
+pub fn Imports.row(t: Imports, input: [u8], index: u32) -> Import {
+    let link = t.links[index]
+    let l = t.layout
+    let at = t.at.to_u64() + index.to_u64() * l.size.to_u64()
+    Import {
+        class_package: load_name(input, at)
+        class_name: load_name(input, at + 8)
+        outer: link.outer
+        name: link.name
+        package_name: link.package_name()
+        optional: load_flag(input, at, l.optional)
+    }
+}
+
+/// The export table. Row reads need the input the table was read from.
+pub struct Exports {
+    pub links: Vec<ExportLink>
+    /// The first export data past the metadata's start, which bounds the metadata. 0 is none.
+    metadata_end: u64
+    priv at: u32
+    priv layout: ExportLayout
+}
+
+pub fn Exports.new() -> Exports { Exports { links: [], metadata_end: 0, at: 0, layout: ExportLayout.of(Versions {}) } }
+
+@inline
+pub fn Exports.len(t: Exports) -> u32 { t.links.len().to_u32() }
+
+/// Reads and checks the whole table. Exports must lie inside a file of `file_len` bytes, which may
+/// be more than the input holds.
+pub fn Exports.read(mut t: Exports, mut c: cursor.Cur, s: Summary, names: u32, file_len: u64) fails { Failure } {
+    c.set_table(.Exports)
+    t.links.clear()
+    c.seek(s.exports.offset.to_u64(), .Whole)?
+    let count = s.exports.count
+    charge.room(c, count, 64, .Count)?
+    let l = ExportLayout.of(s.versions)
+    t.at = c.at()
+    t.layout = l
+    t.links.reserve(count.to_u64())
+    let input = c.input()
+    let whole = c.left() / l.size
+    let metadata = (s.metadata_offset ?? 0).to_u64()
+    let metadata_end = std.u64.MAX
+    let sound: u32 = 0
+    while sound < count && sound < whole {
+        let at = t.at.to_u64() + sound.to_u64() * l.size.to_u64()
+        let outer = at + l.outer.to_u64()
+        let name = load_name(input, outer + 4)
+        if name.index >= names || name.number >= 0x8000_0000 || !l.is_sound(input, at, file_len) { break }
+        let start = l.load_serial(input, at).offset
+        if start > metadata && start < metadata_end { metadata_end = start }
+        t.links.push(ExportLink {
+            outer: PackageIndex { raw: std.bytes.load_i32_le(input, outer) }
+            class: PackageIndex { raw: std.bytes.load_i32_le(input, at) }
+            name
+        })
+        sound += 1
+    }
+    c.skip(sound.to_u64() * l.size.to_u64(), .Whole)?
+    if sound < count {
+        c.set_row(sound)
+        fail bad_export(c, l, names, file_len)
+    }
+    t.metadata_end = if metadata_end == std.u64.MAX { 0 } else { metadata_end }
+}
+
+/// Whether every bool is 0 or 1, no size or offset is negative, and the export ends in the file.
+@inline
+priv fn ExportLayout.is_sound(l: ExportLayout, input: [u8], at: u64, file_len: u64) -> bool {
+    let forced = at + l.forced.to_u64()
+    let bools = std.bytes.load_u32_le(input, forced) | std.bytes.load_u32_le(input, forced + 4)
+        | std.bytes.load_u32_le(input, forced + 8) | load_or_zero(input, at, l.inherited)
+        | load_or_zero(input, at, l.not_always_loaded) | load_or_zero(input, at, l.is_asset)
+        | load_or_zero(input, at, l.public_hash)
+    if bools > 1 { return false }
+    if l.script != 0 {
+        let script = at + l.script.to_u64()
+        if (std.bytes.load_u64_le(input, script) | std.bytes.load_u64_le(input, script + 8)) > MAX_I64 { return false }
+    }
+    let serial = l.load_serial(input, at)
+    if (serial.offset | serial.len) > (if l.wide { MAX_I64 } else { MAX_BYTES }) { return false }
+    serial.len <= file_len && serial.offset <= file_len - serial.len
+}
+
+priv const MAX_I64: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
+@inline
+priv fn ExportLayout.load_serial(l: ExportLayout, input: [u8], at: u64) -> Serial {
+    let serial = at + l.serial.to_u64()
+    if l.wide {
+        return Serial { len: std.bytes.load_u64_le(input, serial), offset: std.bytes.load_u64_le(input, serial + 8) }
+    }
+    Serial {
+        len: std.bytes.load_u32_le(input, serial).to_u64()
+        offset: std.bytes.load_u32_le(input, serial + 4).to_u64()
+    }
+}
+
+/// Why the row at the cursor was refused.
+@cold
+priv fn bad_export(c: cursor.Cur, l: ExportLayout, names: u32, file_len: u64) -> Failure {
+    try {
+        let at = c
+        let _ = at.i32(.ClassIndex)?
+        let _ = at.i32(.SuperIndex)?
+        if l.template != 0 { let _ = at.i32(.TemplateIndex)? }
+        let _ = at.i32(.OuterIndex)?
+        let _ = known_name(mut at, names, .ObjectName)?
+        let _ = at.u32(.ObjectFlags)?
+        let len = if l.wide { natural64(mut at, .SerialSize)? } else { natural(mut at, .SerialSize)?.to_u64() }
+        let offset = if l.wide { natural64(mut at, .SerialOffset)? } else { natural(mut at, .SerialOffset)?.to_u64() }
+        let _ = saved_bool(mut at, .ForcedExport)?
+        let _ = saved_bool(mut at, .NotForClient)?
+        let _ = saved_bool(mut at, .NotForServer)?
+        if l.guid != 0 { let _ = at.guid(.PackageGuid)? }
+        if l.inherited != 0 { let _ = saved_bool(mut at, .InheritedInstance)? }
+        let _ = at.u32(.PackageFlags)?
+        if l.not_always_loaded != 0 { let _ = saved_bool(mut at, .NotAlwaysLoaded)? }
+        if l.is_asset != 0 { let _ = saved_bool(mut at, .IsAsset)? }
+        if l.public_hash != 0 { let _ = saved_bool(mut at, .PublicHash)? }
+        if l.preload != 0 { at.skip(20, .PreloadDependencies)? }
+        if l.script != 0 {
+            let _ = natural64(mut at, .ScriptStart)?
+            let _ = natural64(mut at, .ScriptEnd)?
+        }
+        // Two 63-bit values cannot overflow 64 bits.
+        at.fault_at(offset, .SerialPastEnd { end: offset + len, file: file_len }, .SerialOffset)
+    } catch { failure => failure }
+}
+
+pub fn Exports.serial(t: Exports, input: [u8], index: u32) -> Serial {
+    assert index < t.links.len()
+    t.layout.load_serial(input, t.at.to_u64() + index.to_u64() * t.layout.size.to_u64())
+}
+
+pub fn Exports.row(t: Exports, input: [u8], index: u32) -> Export {
+    let link = t.links[index]
+    let l = t.layout
+    let at = t.at.to_u64() + index.to_u64() * l.size.to_u64()
+    let outer = at + l.outer.to_u64()
+    let forced = at + l.forced.to_u64()
+    let template: Option<PackageIndex> = .None
+    if l.template != 0 { template = .Some(PackageIndex { raw: std.bytes.load_i32_le(input, at + l.template.to_u64()) }) }
+    let script: Option<Script> = .None
+    if l.script != 0 {
+        let from = at + l.script.to_u64()
+        script = .Some(Script { start: std.bytes.load_u64_le(input, from), end: std.bytes.load_u64_le(input, from + 8) })
+    }
+    Export {
+        class: link.class
+        super_class: PackageIndex { raw: std.bytes.load_i32_le(input, at + 4) }
+        template
+        outer: link.outer
+        name: link.name
+        object_flags: std.bytes.load_u32_le(input, outer + 12)
+        serial: l.load_serial(input, at)
+        forced: std.bytes.load_u32_le(input, forced) != 0
+        not_for_client: std.bytes.load_u32_le(input, forced + 4) != 0
+        not_for_server: std.bytes.load_u32_le(input, forced + 8) != 0
+        inherited: load_flag(input, at, l.inherited)
+        package_flags: std.bytes.load_u32_le(input, at + l.flags.to_u64())
+        not_always_loaded: load_flag(input, at, l.not_always_loaded)
+        is_asset: load_flag(input, at, l.is_asset)
+        public_hash: load_flag(input, at, l.public_hash)
+        script
+    }
+}
+
+@inline
+priv fn load_name(input: [u8], at: u64) -> NameRef {
+    NameRef { index: std.bytes.load_u32_le(input, at), number: std.bytes.load_u32_le(input, at + 4) }
+}
+
+@inline
+priv fn load_or_zero(input: [u8], row: u64, field: u32) -> u32 {
+    if field == 0 { return 0 }
+    std.bytes.load_u32_le(input, row + field.to_u64())
+}
+
+@inline
+priv fn load_flag(input: [u8], row: u64, field: u32) -> Option<bool> {
+    if field == 0 { return .None }
+    .Some(std.bytes.load_u32_le(input, row + field.to_u64()) != 0)
+}
+
+/// A name reference that must be in the name table.
+priv fn known_name(mut c: cursor.Cur, names: u32, field: Field) -> NameRef fails { Failure } {
+    let name = c.name(field)?
+    if name.index >= names { fail c.fault_unplaced(.UnknownName(name.index), field) }
+    name
+}
+
+/// A bool of a table row, whose failure is worded differently from [[cursor.Cur.bool]].
+priv fn saved_bool(mut c: cursor.Cur, field: Field) -> bool fails { Failure } {
+    let at = c.at()
+    let v = c.u32(field)?
+    if v > 1 { fail c.fault_at(at.to_u64(), .InvalidSavedBool(v), field) }
+    v == 1
+}

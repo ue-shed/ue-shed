@@ -1,0 +1,268 @@
+namespace uasset.schema
+
+/// The value of an option that must have one. The assertion ends the test, so the call after it
+/// never runs; it only gives the branch a type.
+priv fn got<T>(move value: Option<T>) -> T {
+    match move value {
+        .Some(v) => v,
+        .None => {
+            assert false
+            got(.None)
+        },
+    }
+}
+
+test "the model holds engine types only" {
+    assert ENGINE == "5.7"
+    assert PROPERTY_BAG_ENGINE == "5.8"
+    assert class_count() > 0
+    for i in 0..class_count() {
+        let class: ClassId = got(ClassId.at(i))
+        assert class.path().starts_with("/Script/")
+        assert !class.path().contains("Fixture")
+    }
+    assert ClassId.at(class_count()) == .None
+}
+
+priv fn steps_of(path: str) -> Vec<SaveStep> {
+    let class: ClassId = got(ClassId.find(path))
+    let steps: Vec<SaveStep> = []
+    for i in 0..class.step_count() { steps.push(got(class.step(i))) }
+    assert class.step(class.step_count()) == .None
+    steps
+}
+
+test "each kind of asset is saved by its own steps" {
+    assert steps_of("/Script/CoreUObject.Object") == [.TaggedProperties, .ObjectGuid]
+    assert steps_of("/Script/Engine.Texture2D") == [.TaggedProperties, .ObjectGuid]
+    assert steps_of("/Script/Engine.DataTable") == [.TaggedProperties, .ObjectGuid, .DataTableRows]
+    assert steps_of("/Script/Engine.CurveTable") == [.TaggedProperties, .ObjectGuid, .CurveTableRows]
+    assert steps_of("/Script/Engine.StringTable") == [.TaggedProperties, .ObjectGuid, .StringTableData]
+    assert steps_of("/Script/Engine.UserDefinedEnum") == [.TaggedProperties, .ObjectGuid, .EnumData]
+    assert steps_of("/Script/CoreUObject.UserDefinedStruct") == [
+        .TaggedProperties, .ObjectGuid, .StructDefinition, .StructFlags, .StructDefaultInstance,
+    ]
+    assert steps_of("/Script/Engine.Skeleton") == [
+        .TaggedProperties, .ObjectGuid, .SkeletonReferenceBones,
+    ]
+    assert steps_of("/Script/Engine.AnimSequence") == [
+        .TaggedProperties, .ObjectGuid, .AnimationSkeletonGuid, .AnimSequenceUncookedData,
+    ]
+}
+
+test "a data table names its row struct property" {
+    let table: ClassId = got(ClassId.find("/Script/Engine.DataTable"))
+    assert table.row_struct_property() == "RowStruct"
+    let object: ClassId = got(ClassId.find("/Script/CoreUObject.Object"))
+    assert object.row_struct_property().is_empty()
+}
+
+test "every class and layout is found by its own name and by nothing near it" {
+    for i in 0..class_count() {
+        let class: ClassId = got(ClassId.at(i))
+        assert ClassId.find(class.path()) == .Some(class)
+        for near in near_misses(class.path()) { assert ClassId.find(near) == .None }
+    }
+    for i in 0..LAYOUT_COUNT {
+        let layout: Layout = Layout { node: LAYOUTS[i] }
+        assert Layout.find(layout.name()) == .Some(layout)
+        for near in near_misses(layout.name()) { assert Layout.find(near) == .None }
+    }
+}
+
+/// The name with each byte changed, one byte short and one byte long. No two names in the model
+/// are that close, so none of these is another entry.
+priv fn near_misses(bytes: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [bytes[1..].to_vec(), bytes[..bytes.len - 1].to_vec()]
+    for i in 0..bytes.len {
+        let changed: Vec<u8> = bytes.to_vec()
+        changed[i] = changed[i] ^ 32
+        out.push(changed)
+    }
+    let longer: Vec<u8> = bytes.to_vec()
+    longer.push(120)
+    out.push(longer)
+    out
+}
+
+priv fn strange_paths(huge: Vec<u8>) -> Vec<Vec<u8>> {
+    let none: Vec<u8> = []
+    [none, [47], [47, 83, 99], huge.clone()]
+}
+
+test "strange paths are not found" {
+    let huge: Vec<u8> = []
+    for _ in 0..1_000_000 { huge.push(120) }
+    for path in strange_paths(huge) {
+        assert ClassId.find(path) == .None
+        assert Layout.find(path) == .None
+        assert Layout.find_ue58(path) == .None
+        assert Layout.find_type(path, path) == .None
+        assert Layout.find_without(path, path) == .None
+    }
+}
+
+test "a struct type finds its layout by package and name" {
+    let named: Layout = got(Layout.find("/Script/CoreUObject.Box"))
+    assert Layout.find_type("/Script/CoreUObject", "Box") == .Some(named)
+    assert Layout.find_type("/Script/Engine", "Box") == .None
+    assert Layout.find_type("/Script/CoreUObject", "box") == .None
+    assert Layout.find_type("/Script/CoreUObject.Box", "") == .None
+    assert Layout.find_type("", "/Script/CoreUObject.Box") == .None
+    let typed: u64 = 0
+    for i in 0..LAYOUT_COUNT {
+        let layout: Layout = Layout { node: LAYOUTS[i] }
+        let name: [u8] = layout.name()
+        for dot in 0..name.len {
+            if name[dot] != 46 { continue }
+            let module: [u8] = name[..dot]
+            let rest: [u8] = name[dot + 1..]
+            assert Layout.find_type(module, rest) == .Some(layout)
+            for near in near_misses(module) { assert Layout.find_type(near, rest) == .None }
+            for near in near_misses(rest) { assert Layout.find_type(module, near) == .None }
+            typed += 1
+        }
+    }
+    assert typed == TYPED.len
+}
+
+test "a type whose names are not symbols still has a layout" {
+    assert uasset.Sym.of("AActor") == .Other
+    assert uasset.Sym.of("CookedLabel") == .Other
+    let label: Layout = got(Layout.find("AActor.CookedLabel"))
+    assert Layout.find_type("AActor", "CookedLabel") == .Some(label)
+}
+
+test "ancestry follows the supers and stops at strangers" {
+    assert class_is_a("/Script/Engine.Texture2D", "/Script/CoreUObject.Object")
+    assert class_is_a("/Script/Engine.PrimaryDataAsset", "/Script/Engine.DataAsset")
+    assert !class_is_a("/Script/Engine.DataAsset", "/Script/Engine.PrimaryDataAsset")
+    let texture: ClassId = got(ClassId.find("/Script/Engine.Texture2D"))
+    let object: ClassId = got(ClassId.find("/Script/CoreUObject.Object"))
+    assert texture.is_a(texture)
+    assert texture.is_a(object)
+    assert !object.is_a(texture)
+    assert class_is_a("/Game/Some.Thing_C", "/Game/Some.Thing_C")
+    assert !class_is_a("/Game/Some.Thing_C", "/Script/CoreUObject.Object")
+    assert !class_is_a("/Script/Engine.Texture2D", "/Game/Some.Thing_C")
+}
+
+test "a layout without its newer field keeps the others" {
+    let whole: Layout = got(Layout.find("FMovieSceneFloatChannel"))
+    let reduced: Layout = got(Layout.find_without("FMovieSceneFloatChannel", "ShowCurve"))
+    assert reduced.child_count() + 1 == whole.child_count()
+    let field: Layout = reduced.child()
+    for _ in 0..reduced.child_count() {
+        assert field.name() != "ShowCurve"
+        field = field.next()
+    }
+    assert Layout.find_without("FMovieSceneFloatChannel", "Values") == .None
+    assert Layout.find_without("UEnum", "ShowCurve") == .None
+}
+
+test "walking past the end of the tables stays inside them" {
+    for i in 0..NODES.len {
+        let layout: Layout = Layout { node: i.to_u16() }
+        assert layout.child().node.to_u64() < NODES.len
+        assert layout.next().node.to_u64() < NODES.len
+        if layout.child_count() == 0 { assert layout.child() == layout }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn walk_everything() -> u64 {
+    let seen: u64 = 0
+    for i in 0..CLASS_COUNT {
+        let class: ClassId = ClassId { at: i.to_u8() }
+        if class_is_a(class.path(), "/Script/CoreUObject.Object") { seen += class.path().len }
+        seen += class.step_count() + class.row_struct_property().len
+    }
+    match Layout.find_type("/Script/CoreUObject", "Box") {
+        .Some { value: layout } => seen += layout.min_size(),
+        .None => {},
+    }
+    seen
+}
+
+test "reading the model does not allocate" { assert walk_everything() > 0 }
+
+priv fn describe_layout(mut out: str, l: Layout, depth: u64) {
+    for _ in 0..depth { out.push(" ") }
+    out.push("${l.name()}: ${l.kind()} min=${l.min_size()} fixed=${l.is_fixed_size()}")
+    out.push(" any=${l.accepts_any_bytes()} shape=${l.shape()}")
+    out.push(" children=${l.child_count()} values=${l.value_count()}\n")
+    let child: Layout = l.child()
+    for _ in 0..l.child_count() {
+        describe_layout(mut out, child, depth + 1)
+        child = child.next()
+    }
+}
+
+/// The words of `blood/tools/model_dump.py`.
+priv fn describe_model() -> str {
+    let out: str = "engine ${ENGINE}, property bags ${PROPERTY_BAG_ENGINE}\n"
+    let paths: Vec<str> = []
+    for i in 0..class_count() {
+        let class: ClassId = got(ClassId.at(i))
+        paths.push(class.path().to_owned())
+        out.push("class ${class.path()} < ")
+        match class.super() {
+            .Some { value } => out.push(value.path()),
+            .None => {},
+        }
+        out.push("\n")
+        let has_rows: bool = false
+        for j in 0..class.step_count() {
+            let step: SaveStep = got(class.step(j))
+            out.push(" step ${step} ")
+            if step == .DataTableRows {
+                has_rows = true
+                out.push(class.row_struct_property())
+            }
+            out.push("\n")
+        }
+        assert class.row_struct_property().is_empty() == !has_rows
+    }
+    for i in 0..LAYOUTS.len {
+        let layout: Layout = Layout { node: LAYOUTS[i] }
+        if i < LAYOUT_COUNT {
+            assert Layout.find(layout.name()) == .Some(layout)
+            out.push("layout 5.7\n")
+        } else if i < LAYOUT_COUNT + REDUCED_FIELDS.len {
+            let missing: view str = name_text(REDUCED_FIELDS[i - LAYOUT_COUNT])
+            assert Layout.find_without(layout.name(), missing) == .Some(layout)
+            out.push("layout 5.7 without ${missing}\n")
+        } else {
+            assert Layout.find_ue58(layout.name()) == .Some(layout)
+            out.push("layout 5.8\n")
+        }
+        describe_layout(mut out, layout, 0)
+    }
+    paths.push("")
+    paths.push("/Script/Fixture.Unknown")
+    for path in paths {
+        out.push("${path} is a ")
+        let first: bool = true
+        for base in paths {
+            if !class_is_a(path, base) { continue }
+            if !first { out.push(", ") }
+            first = false
+            out.push(base)
+        }
+        out.push("\n")
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn digest(text: [u8]) -> u64 {
+    let value: u64 = 0xCBF2_9CE4_8422_2325
+    for byte in text { value = (value ^ byte.to_u64()) * 0x100_0000_01B3 }
+    value
+}
+
+test "the tables say what the JSON says" {
+    let text: str = describe_model()
+    assert text.len() == MODEL_TEXT_LEN
+    assert digest(text) == MODEL_TEXT_DIGEST
+}

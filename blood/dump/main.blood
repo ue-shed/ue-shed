@@ -1,0 +1,199 @@
+/// `dump --list <file>`: what the parser makes of each listed package, one JSON array a line.
+/// `docs/canonical-dump.md` defines the options and the output.
+namespace dump
+
+priv const USAGE: str = "dump --list <file> [--mode hash|full] [--text-filter] [--start <index>] [--end <index>] [--package <index> [--export <index>]]"
+
+@derive(Show)
+pub struct Refused { reason: str }
+
+pub struct Args {
+    pub list: str = ""
+    pub full: bool = false
+    pub text_filter: bool = false
+    pub start: Option<u64> = .None
+    /// Exclusive.
+    pub end: Option<u64> = .None
+    pub package: Option<u64> = .None
+    pub export: Option<u64> = .None
+}
+
+pub fn read_args(words: Vec<str>) -> Args fails { Refused } {
+    let a = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let flag: view str = words[i]
+        i += 1
+        if flag == "--text-filter" {
+            a.text_filter = true
+            continue
+        }
+        if i == words.len() { fail Refused { reason: "$flag is unknown or needs a value\n$USAGE" } }
+        let value: view str = words[i]
+        i += 1
+        if flag == "--list" {
+            a.list = value.to_owned()
+        } else if flag == "--mode" {
+            if value != "hash" && value != "full" { fail Refused { reason: "unknown mode: $value\n$USAGE" } }
+            a.full = value == "full"
+        } else {
+            let index = read_index(value)
+            if index is .None { fail Refused { reason: "$flag $value is not an index\n$USAGE" } }
+            if flag == "--start" { a.start = index }
+            else if flag == "--end" { a.end = index }
+            else if flag == "--package" { a.package = index }
+            else if flag == "--export" { a.export = index }
+            else { fail Refused { reason: "unknown argument: $flag\n$USAGE" } }
+        }
+    }
+    if a.list.len == 0 { fail Refused { reason: USAGE } }
+    if !(a.export is .None) && a.package is .None { fail Refused { reason: "--export requires --package" } }
+    if !(a.package is .None) && !(a.start is .None && a.end is .None) {
+        fail Refused { reason: "--package cannot be combined with --start or --end" }
+    }
+    a
+}
+
+/// Digits, after a plus at most.
+priv fn read_index(text: [u8]) -> Option<u64> { number(if text.len > 0 && text[0] == '+' { text[1..] } else { text }) }
+
+/// The selected lines of a list of `lines`. Selecting nothing is refused, so that no run passes
+/// by accident.
+pub fn Args.selection(a: Args, lines: u64) -> (u64, u64) fails { Refused } {
+    let from = a.package ?? (a.start ?? 0)
+    let to = a.end ?? lines
+    if a.package is .Some(only) { to = if only < lines { only + 1 } else { only } }
+    if from >= to || to > lines { fail Refused { reason: "the selection $from..$to is empty or outside the list of $lines lines" } }
+    (from, to)
+}
+
+/// The last file read. Lists of mutations name one file many times in a row.
+priv struct File {
+    path: str
+    readable: bool
+    bytes: std.bytes.Bytes
+    changed: std.bytes.Bytes
+}
+
+/// Loads the entry's bytes, changed as it says. Returns false when the file cannot be read.
+priv fn File.load(mut f: File, path: view str, mutation: Option<Mutation>) -> bool needs { std.sys.Fs, std.sys.Stdio } {
+    if f.path != path {
+        f.path = path.to_owned()
+        f.readable = true
+        f.bytes.clear()
+        std.sys.Fs.read_into(path, mut f.bytes) catch { e => {
+            f.readable = false
+            std.sys.Stdio.eprintln("$e")
+        } }
+    }
+    if !f.readable { return false }
+    if mutation is .Some(m) {
+        f.changed.clear()
+        f.changed.push_bytes(f.bytes.view_of())
+        m.apply(mut f.changed)
+    }
+    true
+}
+
+priv fn File.view_as(f: File, mutation: Option<Mutation>) -> [u8] from { f } {
+    if mutation is .None { f.bytes.view_of() } else { f.changed.view_of() }
+}
+
+priv fn write_mutation(mut k: Canon, mutation: Option<Mutation>) {
+    let .Some(m) = mutation else {
+        k.null()
+        return
+    }
+    match m {
+        .Truncate(len) => {
+            k.open_tag("trunc")
+            k.u64(len)
+        }
+        .Xor { offset, mask } => {
+            k.open_tag("xor")
+            k.u64(offset)
+            k.u32(mask.to_u32())
+        }
+        .U32 { offset, value } => {
+            k.open_tag("u32")
+            k.u64(offset)
+            k.u32(value)
+        }
+    }
+    k.close()
+}
+
+/// Writes all lines of one package but the last, and returns how many exports it has.
+priv fn write_package(mut o: Output, mut h: Header, mut e: Exports, index: u64, input: [u8], export: Option<u64>) -> u64
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    o.lines.u64(input.len)
+    o.lines.digest(std.crypto.sha256(input))
+    let failure: Option<uasset.Failure> = .None
+    e.decoder.pack.read(input) catch { f => failure = .Some(f) }
+    if failure is .Some(f) {
+        o.lines.word("error")
+        o.lines.word(kind_name(f.fault.kind()))
+        o.lines.null()
+        o.lines.close()
+        o.lines.end_line()
+        if export is .None { write_refusal(mut o, e.decoder.pack, index, input, f) }
+        return 0
+    }
+    o.lines.word("ok")
+    o.lines.null()
+    o.lines.u32(e.decoder.pack.exports.len())
+    o.lines.close()
+    o.lines.end_line()
+    if export is .None { h.write(mut o, e.decoder.pack, index, input) }
+    o.flush_full()?
+    e.write(mut o, index, input, export)?
+    e.decoder.pack.exports.len().to_u64()
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Refused, BadList } {
+    let args = read_args(std.os.args())?
+    let list = List.read(std.sys.Fs.read_text(args.list)?)?
+    let (from, to) = args.selection(list.entries.len())?
+    let o = Output.new(args.full)
+    o.lines.open_tag("dump")
+    o.lines.u32(2)
+    o.lines.word(if args.text_filter { "text" } else { "all" })
+    o.lines.close()
+    o.lines.end_line()
+    // A driver takes this line as the sign that the process got as far as its first package.
+    o.flush()?
+
+    let header = Header.new()
+    let decoded = Exports.new(args.text_filter)
+    let file = File { path: "", readable: false, bytes: std.bytes.Bytes.new(), changed: std.bytes.Bytes.new() }
+    for index in from..to {
+        let entry = list.entries[index]
+        let exports: u64 = 0
+        o.lines.open_tag("package")
+        o.lines.u64(index)
+        o.lines.string(list.path(entry))
+        write_mutation(mut o.lines, entry.mutation)
+        if file.load(list.path(entry), entry.mutation) {
+            exports = write_package(mut o, mut header, mut decoded, index, file.view_as(entry.mutation), args.export)?
+        } else {
+            o.lines.null()
+            o.lines.null()
+            o.lines.word("unreadable")
+            o.lines.null()
+            o.lines.null()
+            o.lines.close()
+            o.lines.end_line()
+        }
+        if args.export is .Some(export) && export >= exports {
+            o.flush()?
+            fail Refused { reason: "package $index has $exports exports; no export $export" }
+        }
+        o.lines.open_tag("end")
+        o.lines.u64(index)
+        o.lines.word("done")
+        o.lines.close()
+        o.lines.end_line()
+        o.flush()?
+    }
+}

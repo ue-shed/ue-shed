@@ -1,0 +1,10 @@
+/// A library that takes the same input and copies it to the heap. Its size is what a language brings
+/// along before there is any parser.
+namespace dump
+
+@export("uasset_visit")
+pub fn uasset_visit(input: [u8], times: u32) -> u64 {
+    let copy = std.bytes.Bytes.new()
+    for _ in 0..times { copy.push_bytes(input) }
+    copy.len().black_box()
+}

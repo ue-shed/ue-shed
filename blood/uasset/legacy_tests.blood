@@ -1,0 +1,556 @@
+namespace uasset
+
+fn legacy_bench(ue5_version: i32, niagara: i32) -> Bench fails { Failure } {
+    Bench.new(ue5_version, [CustomVersion { key: custom.NIAGARA, version: niagara }])?
+}
+
+/// A record of an older package: `kind` with bare parameters.
+priv fn Bench.old_tag(mut b: Bench, field: view str, kind: view str, params: [str]) -> Tag {
+    let ids: Vec<TypeId> = []
+    for param in params { ids.push(b.type_of(param, [])) }
+    let type_id = b.type_of(kind, ids.view_of())
+    Tag { name: NameRef { index: b.id(field), number: 0 }, type_id, at: 0, len: 0, extra: 0, flags: 0 }
+}
+
+/// A map with a struct for its key.
+priv fn Bench.old_map(mut b: Bench, field: view str, value: view str) -> Tag {
+    let key = b.type_of("StructProperty", [])
+    let of_value = b.type_of(value, [])
+    let type_id = b.type_of("MapProperty", [key, of_value])
+    Tag { name: NameRef { index: b.id(field), number: 0 }, type_id, at: 0, len: 0, extra: 0, flags: 0 }
+}
+
+/// The type of a struct called `name`.
+priv fn Bench.struct_type(mut b: Bench, name: view str) -> TypeId {
+    let identity = b.type_of(name, [])
+    b.type_of("StructProperty", [identity])
+}
+
+/// A variable called `Value`, without properties.
+priv fn Bench.put_bare_variable(b: Bench, mut out: std.bytes.Bytes, name: Sym) {
+    b.put(mut out, "Value")
+    b.put(mut out, "None")
+    if name == .NiagaraVariable { put_i32(mut out, 0) }
+    if name == .NiagaraVariableWithOffset { put_i32(mut out, 72) }
+}
+
+const VARIABLE: str = "(Name: Value, TypeDefHandle: <>, VarData: bytes[])"
+const BASE_VARIABLE: str = "(Name: Value, TypeDefHandle: <>)"
+
+test "a landscape component's layers need the exact class, field and types" {
+    let b = legacy_bench(0, 64)?
+    let payload = words([1, 1, 2, 3, 4, 2])
+    let saved: Vec<i32> = [7, 9]
+    for count in saved {
+        for word in [count, 20, 30, 40] { put_i32(mut payload, word) }
+        b.put_legacy(mut payload, "Count", "IntProperty", [], words([count]).view_of())
+        b.put(mut payload, "None")
+    }
+    let owner = Owner.Object(.LandscapeComponent)
+    let tag = b.old_tag("LayersData", "MapProperty", ["StructProperty", "StructProperty"])
+    let ask = Ask.Declared { tag, owner }
+    assert b.run(ask, payload.view_of()) == "map[{7 20 30 40} -> <Count=7>, {9 20 30 40} -> <Count=9>]"
+    assert b.is_bounded(ask, payload.view_of())
+    let longer = payload.clone()
+    longer.push_byte(0)
+    assert b.run(ask, longer.view_of()) == "no"
+
+    for other in [Owner.Other, .Object(.Other), .Object(.NiagaraGraph)] {
+        assert b.run(Ask.Declared { tag, owner: other }, payload.view_of()) == "no"
+    }
+    let wrong = [
+        b.old_tag("Count", "MapProperty", ["StructProperty", "StructProperty"]),
+        b.old_tag("LayersData", "MapProperty", ["IntProperty", "StructProperty"]),
+        b.old_tag("LayersData", "MapProperty", ["StructProperty", "IntProperty"]),
+        b.old_tag("LayersData", "MapProperty", ["StructProperty"]),
+        b.old_tag("LayersData", "MapProperty", []),
+        b.old_tag("LayersData", "SetProperty", ["StructProperty", "StructProperty"]),
+    ]
+    for one in wrong { assert b.run(Ask.Declared { tag: one, owner }, payload.view_of()) == "no" }
+    // A key whose tag did say which struct is no gap of this kind.
+    let guid = b.struct_type("Guid")
+    let plain = b.type_of("StructProperty", [])
+    let type_id = b.type_of("MapProperty", [guid, plain])
+    assert b.run(Ask.Declared { tag: Tag { type_id, ..tag }, owner }, payload.view_of()) == "no"
+    // The value is a struct, so it takes a level.
+    assert b.run_at(ask, 63, payload.view_of()) != "no" && b.run_at(ask, 64, payload.view_of()) == "no"
+}
+
+test "a level sequence's bindings are a map and a set with removed elements" {
+    let b = legacy_bench(0, 64)?
+    let owner = Owner.Struct { type_id: b.struct_type("LevelSequenceBindingReferences") }
+    let map = Ask.Declared { tag: b.old_tag("BindingIdToReferences", "MapProperty", ["StructProperty", "StructProperty"]), owner }
+    let set = Ask.Declared { tag: b.old_tag("AnimSequenceInstances", "SetProperty", ["StructProperty"]), owner }
+    let start = [1i32, 10, 20, 30, 40, 1, 50, 60, 70, 80]
+    let of_set = words(start[..])
+    let of_map = of_set.clone()
+    of_map.push_bytes([0, 0, 0, 0, 0, 0, 0, 0])
+    assert b.run(map, of_map.view_of()) == "map[{50 60 70 80} -> <>]"
+    assert b.run(set, of_set.view_of()) == "set[{50 60 70 80}]"
+    assert b.is_bounded(map, of_map.view_of()) && b.is_bounded(set, of_set.view_of())
+
+    assert b.run(map, words([0, 0]).view_of()) == "map[]" && b.run(set, words([0, 0]).view_of()) == "set[]"
+    // Only a map says -1 when it replaces its defaults.
+    assert b.run(map, words([-1, 0]).view_of()) == "map[]" && b.run(set, words([-1, 0]).view_of()) == "no"
+    for bad in [[-2i32, 0], [0, -1], [std.i32.MAX, 0], [0, std.i32.MAX]] {
+        assert b.run(map, words(bad[..]).view_of()) == "no" && b.run(set, words(bad[..]).view_of()) == "no"
+    }
+
+    // A user's struct may have the same name.
+    let identity = b.type_of("LevelSequenceBindingReferences", [])
+    let index = b.id("StructProperty")
+    let user = b.w.types.of(b.w.pack.names, NameRef { index, number: 0 }, true, [identity])
+    let tag = b.old_tag("BindingIdToReferences", "MapProperty", ["StructProperty", "StructProperty"])
+    assert b.run(Ask.Declared { tag, owner: .Struct { type_id: user } }, words([0, 0]).view_of()) == "no"
+    let bare = b.type_of("StructProperty", [])
+    assert b.run(Ask.Declared { tag, owner: .Struct { type_id: bare } }, words([0, 0]).view_of()) == "no"
+}
+
+test "the maps of Niagara's nodes, component and graph" {
+    let b = legacy_bench(0, 64)?
+    let name = std.bytes.Bytes.new()
+    b.put(mut name, "Value")
+    let id = words([3, 3, 3, 3])
+    let empty = std.bytes.Bytes.new()
+    b.put(mut empty, "None")
+    let object = words([-1])
+    let cases = [
+        (LegacyClass.NiagaraNodeFunctionCall, "BoundPinNames", "NameProperty", Sym.Other, name.clone(), "Value"),
+        (.NiagaraNodeAssignment, "BoundPinNames", "NameProperty", .Other, name, "Value"),
+        (.NiagaraNodeParameterMapGet, "PinOutputToPinDefaultPersistentId", "StructProperty", .Other, id, "{3 3 3 3}"),
+        (.NiagaraGraph, "VariableToScriptVariable", "ObjectProperty", .NiagaraVariable, object, "#-1"),
+        (.NiagaraComponent, "InstanceParameterOverrides", "StructProperty", .NiagaraVariableBase, empty, "<>"),
+    ]
+    for (class, field, value_type, variable, value, shown) in cases {
+        let key = words([2, 2, 2, 2])
+        let shown_key = "{2 2 2 2}"
+        if variable != .Other {
+            key.clear()
+            b.put_bare_variable(mut key, variable)
+            shown_key = if variable == .NiagaraVariable { VARIABLE.clone() } else { BASE_VARIABLE.clone() }
+        }
+        let payload = words([1])
+        payload.push_bytes(key.view_of())
+        put_i32(mut payload, 1)
+        payload.push_bytes(key.view_of())
+        payload.push_bytes(value.view_of())
+        let tag = b.old_map(field, value_type)
+        let ask = Ask.Declared { tag, owner: .Object(class) }
+        assert b.run(ask, payload.view_of()) == "map[$shown_key -> $shown]"
+        assert b.is_bounded(ask, payload.view_of())
+        assert b.run(Ask.Declared { tag, owner: .Object(.LandscapeComponent) }, payload.view_of()) == "no"
+        if value_type != "StructProperty" {
+            // A name or an object that the package does not have.
+            let at = payload.len() - value.len()
+            payload.set(at, 0xFF)
+            payload.set(at + 1, 0xFF)
+            payload.set(at + 2, 0xFF)
+            payload.set(at + 3, 0x7F)
+            assert b.run(ask, payload.view_of()) == "no"
+        }
+    }
+}
+
+test "the maps in Niagara's parameter stores and signatures" {
+    let b = legacy_bench(0, 64)?
+    let redirect = words([0, 1])
+    b.put_bare_variable(mut redirect, .NiagaraVariable)
+    b.put_bare_variable(mut redirect, .NiagaraVariable)
+    let ids = words([0, 1])
+    b.put_bare_variable(mut ids, .NiagaraVariable)
+    for word in [4i32, 5, 6, 7] { put_i32(mut ids, word) }
+    let texts = words([0, 1])
+    b.put_bare_variable(mut texts, .NiagaraVariableBase)
+    put_plain_text(mut texts, "Synthetic text")
+    let cases = [
+        ("NiagaraUserRedirectionParameterStore", "UserParameterRedirects", "StructProperty", redirect, "map[$VARIABLE -> $VARIABLE]"),
+        ("NiagaraUserRedirectionParameterStore", "ParameterGuidMapping", "StructProperty", ids.clone(), "map[$VARIABLE -> {4 5 6 7}]"),
+        ("NiagaraParameterStore", "ParameterGuidMapping", "StructProperty", ids, "map[$VARIABLE -> {4 5 6 7}]"),
+        ("NiagaraFunctionSignature", "InputDescriptions", "TextProperty", texts, "map[$BASE_VARIABLE -> text 'Synthetic text']"),
+    ]
+    for (owner, field, value_type, payload, shown) in cases {
+        let ask = Ask.Declared { tag: b.old_map(field, value_type), owner: .Struct { type_id: b.struct_type(owner) } }
+        assert b.run(ask, payload.view_of()) == shown
+        assert b.is_bounded(ask, payload.view_of())
+    }
+}
+
+test "a declared text is not tried as a formatted one, even with a budget at hand" {
+    let b = legacy_bench(0, 64)?
+    let payload = words([0, 1])
+    b.put_bare_variable(mut payload, .NiagaraVariableBase)
+    put_i32(mut payload, 0)
+    payload.push_byte(2)
+    put_plain_text(mut payload, "{0}|End")
+    put_i32(mut payload, 1)
+    payload.push_byte(4)
+    put_plain_text(mut payload, "Start")
+    let tag = b.old_tag("InputDescriptions", "MapProperty", ["StructProperty", "TextProperty"])
+    let owner = Owner.Struct { type_id: b.struct_type("NiagaraFunctionSignature") }
+    b.load(payload.view_of())
+    b.w.clear()
+    b.w.text_budget = .Some(1000)
+    let c = cursor.Cur.over(b.file.view_of())?.child(b.from, payload.len(), .Whole)?
+    assert !b.w.declared(mut c, tag, owner, Scope {})
+    assert b.w.text_budget == .Some(1000)
+}
+
+test "a Niagara variable in a declared property is of the type its tag names" {
+    for version in [0i32, 1008, 1011] {
+        let b = legacy_bench(version, 64)?
+        let old = legacy_bench(version, 63)?
+        let variable = std.bytes.Bytes.new()
+        b.put_variable(mut variable, .NiagaraVariable)
+        let base = std.bytes.Bytes.new()
+        b.put_variable(mut base, .NiagaraVariableBase)
+        let name = NameRef { index: b.id("Variable"), number: 0 }
+        let script = Owner.Object(.NiagaraScriptVariable)
+        let of_variable = Tag { name, type_id: b.struct_type("NiagaraVariable"), at: 0, len: 0, extra: 0, flags: 0 }
+        let of_base = Tag { type_id: b.struct_type("NiagaraVariableBase"), ..of_variable }
+        let ask = Ask.Declared { tag: of_variable, owner: script }
+        assert b.run(ask, variable.view_of()) == shown_variable(.NiagaraVariable)
+        assert b.is_bounded(ask, variable.view_of())
+        assert b.run(Ask.Declared { tag: of_base, owner: script }, base.view_of()) == "no"
+        assert b.run(Ask.Declared { tag: of_variable, owner: .Other }, variable.view_of()) == "no"
+
+        let of_old = Tag { type_id: old.struct_type("NiagaraVariable"), ..of_variable }
+        assert old.run(Ask.Declared { tag: of_old, owner: script }, variable.view_of()) == "no"
+        let identity = b.type_of("NiagaraVariable", [])
+        let index = b.id("StructProperty")
+        let user = b.w.types.of(b.w.pack.names, NameRef { index, number: 0 }, true, [identity])
+        assert b.run(Ask.Declared { tag: Tag { type_id: user, ..of_variable }, owner: script }, variable.view_of()) == "no"
+
+        // A field that is a base variable by now was a whole one, and keeps the stride of what was saved.
+        let binding = Owner.Struct { type_id: b.struct_type("NiagaraVariableAttributeBinding") }
+        let field = NameRef { index: b.id("ParamMapVariable"), number: 0 }
+        assert b.run(Ask.Declared { tag: Tag { name: field, ..of_variable }, owner: binding }, variable.view_of()) == shown_variable(.NiagaraVariable)
+        assert b.run(Ask.Declared { tag: Tag { name: field, ..of_base }, owner: binding }, base.view_of()) == shown_variable(.NiagaraVariableBase)
+    }
+}
+
+/// An array's count, the tag of its elements and the elements.
+priv fn Bench.put_variables(b: Bench, mut out: std.bytes.Bytes, count: i32, name: Sym, written: view str, guid: u8) {
+    let elements = std.bytes.Bytes.new()
+    for _ in 0..2 { b.put_bare_variable(mut elements, name) }
+    let fields = std.bytes.Bytes.new()
+    b.put(mut fields, written)
+    fields.push_byte(guid)
+    for _ in 0..15 { fields.push_byte(0) }
+    put_i32(mut out, count)
+    b.put_legacy(mut out, "Outputs", "StructProperty", fields.view_of(), elements.view_of())
+}
+
+test "arrays of Niagara variables read by the tag inside them" {
+    let b = legacy_bench(0, 64)?
+    let old = legacy_bench(0, 63)?
+    let offset = "(Name: Value, TypeDefHandle: <>, Offset: 72)"
+    let cases = [
+        ("NiagaraFunctionSignature", "Outputs", Sym.NiagaraVariable, "NiagaraVariable", VARIABLE.clone()),
+        ("NiagaraFunctionSignature", "Outputs", .NiagaraVariableBase, "NiagaraVariableBase", BASE_VARIABLE.clone()),
+        ("NiagaraFunctionSignature", "Inputs", .NiagaraVariable, "NiagaraVariable", VARIABLE.clone()),
+        ("NiagaraParameterStore", "SortedParameterOffsets", .NiagaraVariableWithOffset, "NiagaraVariableWithOffset", offset),
+    ]
+    for (owner, field, name, written, shown) in cases {
+        let payload = std.bytes.Bytes.new()
+        b.put_variables(mut payload, 2, name, written, 0)
+        let tag = b.old_tag(field, "ArrayProperty", ["StructProperty"])
+        let ask = Ask.Declared { tag, owner: .Struct { type_id: b.struct_type(owner) } }
+        assert b.run(ask, payload.view_of()) == "[$shown, $shown]"
+        assert b.is_bounded(ask, payload.view_of())
+        let longer = payload.clone()
+        longer.push_byte(0)
+        assert b.run(ask, longer.view_of()) == "no"
+        // Fewer elements than the inner tag has bytes for, and an identity of its own.
+        let fewer = std.bytes.Bytes.new()
+        b.put_variables(mut fewer, 1, name, written, 0)
+        let user = std.bytes.Bytes.new()
+        b.put_variables(mut user, 2, name, written, 1)
+        assert b.run(ask, fewer.view_of()) == "no" && b.run(ask, user.view_of()) == "no"
+        let ints = b.old_tag(field, "ArrayProperty", ["IntProperty"])
+        assert b.run(Ask.Declared { tag: ints, owner: .Struct { type_id: b.struct_type(owner) } }, payload.view_of()) == "no"
+        let old_tag = old.old_tag(field, "ArrayProperty", ["StructProperty"])
+        assert old.run(Ask.Declared { tag: old_tag, owner: .Struct { type_id: old.struct_type(owner) } }, payload.view_of()) == "no"
+    }
+    let signature = Owner.Struct { type_id: b.struct_type("NiagaraFunctionSignature") }
+    for (field, name, written) in [("Outputs", Sym.NiagaraVariableWithOffset, "NiagaraVariableWithOffset"), ("Inputs", .NiagaraVariableBase, "NiagaraVariableBase")] {
+        let payload = std.bytes.Bytes.new()
+        b.put_variables(mut payload, 2, name, written, 0)
+        assert b.run(Ask.Declared { tag: b.old_tag(field, "ArrayProperty", ["StructProperty"]), owner: signature }, payload.view_of()) == "no"
+    }
+    let output = std.bytes.Bytes.new()
+    b.put_variables(mut output, 2, .NiagaraVariable, "NiagaraVariable", 0)
+    let tag = b.old_tag("Outputs", "ArrayProperty", ["StructProperty"])
+    assert b.run(Ask.Declared { tag, owner: .Object(.NiagaraNodeOutput) }, output.view_of()) == "[$VARIABLE, $VARIABLE]"
+    // Without a known version even an empty array stays as it was.
+    let empty = words([0])
+    let fields = std.bytes.Bytes.new()
+    b.put(mut fields, "NiagaraVariable")
+    for _ in 0..16 { fields.push_byte(0) }
+    b.put_legacy(mut empty, "Outputs", "StructProperty", fields.view_of(), [])
+    assert b.run(Ask.Declared { tag, owner: .Object(.NiagaraNodeOutput) }, empty.view_of()) == "[]"
+    assert old.run(Ask.Declared { tag: old.old_tag("Outputs", "ArrayProperty", ["StructProperty"]), owner: .Object(.NiagaraNodeOutput) }, empty.view_of()) == "no"
+}
+
+/// Two exports: a class `Part`, and an object of it.
+priv fn class_draft(super_module: str, class: str) -> Draft {
+    let d = bench_draft(0, [])
+    let engine = name_index(d.names.view_of(), "/Script/Engine")
+    let generator = name_index(d.names.view_of(), "BlueprintGeneratedClass")
+    let module = name_index(d.names.view_of(), super_module)
+    let name = name_index(d.names.view_of(), class)
+    d.imports.clear()
+    d.imports.push(DraftImport { name: engine })
+    d.imports.push(DraftImport { outer: -1, name: generator })
+    d.imports.push(DraftImport { name: module })
+    d.imports.push(DraftImport { outer: -3, name })
+    d.import_bits = 0
+    d.exports.clear()
+    d.exports.push(DraftExport { class: -2, name: PART })
+    d.exports.push(DraftExport { class: 1, name: THING, at: 8 })
+    d.exports.push(DraftExport { class: -4, name: TITLE, at: 16 })
+    d.exports.push(DraftExport { class: 0, name: OTHER_PATH, at: 24 })
+    d
+}
+
+/// What export 1 is when the class it is of has `super_index` above it.
+priv fn class_below(d: Draft, super_index: i32) -> LegacyClass fails { Failure } {
+    let b = Bench.of(d)?
+    // The exports start with the class and the super of the first one.
+    let start = b.w.pack.summary.exports.offset.to_u64()
+    let raw = super_index.to_u32()
+    for i in 0u32..4 { b.file.set(start + 4 + i.to_u64(), ((raw >> (8 * i)) & 0xFF).to_u8()) }
+    b.w.pack.read(b.file.view_of())?
+    b.w.begin(b.file.view_of())
+    b.w.class_facts(b.file.view_of(), b.w.pack.exports.links[1].class).legacy
+}
+
+test "an instance of a Blueprint class is of its native ancestor" {
+    let d = class_draft("/Script/Landscape", "LandscapeComponent")
+    let b = Bench.of(d)?
+    let input = b.file.view_of()
+    assert b.w.class_facts(input, b.w.pack.exports.links[2].class).legacy == .LandscapeComponent
+    assert b.w.class_facts(input, b.w.pack.exports.links[0].class).legacy == .BlueprintClass && b.w.class_facts(input, b.w.pack.exports.links[3].class).legacy == .Other
+    assert class_below(d, -4)? == .LandscapeComponent
+    // No super, one that is no class, one that is missing, and one that is its own.
+    for index in [0i32, -3, -99, 99, 1, 3, std.i32.MIN] { assert class_below(d, index)? == .Other }
+
+    // Its class has to be a Blueprint's.
+    let native = class_draft("/Script/Landscape", "LandscapeComponent")
+    native.imports[1].name = CLASS
+    assert class_below(native, -4)? == .Other
+
+    let graph = class_draft("/Script/NiagaraEditor", "NiagaraGraph")
+    assert class_below(graph, -4)? == .NiagaraGraph
+    for other in [class_draft("/Script/Landscape", "LandscapeProxy"), class_draft("/Script/Niagara", "NiagaraGraph")] {
+        assert class_below(other, -4)? == .Other
+    }
+    let new = class_draft("/Script/Landscape", "LandscapeComponent")
+    new.v.ue5 = 1012
+    new.v.legacy_file = -9
+    let newer = Bench.of(new)?
+    assert newer.w.class_facts(newer.file.view_of(), newer.w.pack.exports.links[2].class).legacy == .Other
+}
+
+/// How a record in a [[Trial.nest]] comes to its value.
+@derive(Copy, Eq, Show)
+enum Turn {
+    /// Neither the ordinary reading nor the declared one works.
+    Cut
+    /// The declared one works.
+    Declared
+    /// The text needs a budget.
+    Formatted
+    /// The text is of a format that is refused, and the declared reading does not take one either.
+    Refused
+}
+
+priv fn put_format(mut out: std.bytes.Bytes, format: view str) {
+    put_i32(mut out, 0)
+    out.push_byte(2)
+    put_plain_text(mut out, format)
+    put_i32(mut out, 1)
+    out.push_byte(4)
+    put_plain_text(mut out, "Start")
+}
+
+/// A stream with a struct whose map has `inner`, itself a stream, as a key or value. Each way to read the
+/// map gets past `inner` before it can fail.
+priv fn Trial.nest(mut s: Trial, turn: Turn, inner: [u8]) -> std.bytes.Bytes {
+    let map = words([0, if turn == .Declared { 2 } else { 1 }])
+    // This GUID is also the ends of two empty streams.
+    if turn == .Declared { put_guid(mut map, Guid { a: 0, b: 0, c: 0, d: 0 }) }
+    map.push_bytes(inner)
+    match turn {
+        .Cut => map.push_byte(1),
+        .Declared => {
+            // This one is no stream.
+            put_guid(mut map, Guid { a: 9999, b: 1, c: 2, d: 3 })
+            s.end(mut map)
+        }
+        .Formatted => put_format(mut map, "{0}|End"),
+        .Refused => put_format(mut map, "{0"),
+    }
+    let fields = std.bytes.Bytes.new()
+    let (owner, field, value): (view str, view str, view str) = if turn == .Declared {
+        ("LevelSequenceBindingReferences", "BindingIdToReferences", "StructProperty")
+    } else { ("NiagaraFunctionSignature", "InputDescriptions", "TextProperty") }
+    s.old_tag(mut fields, field, "MapProperty", ["StructProperty", value.to_owned()], 0, map.view_of())
+    s.end(mut fields)
+    let out = std.bytes.Bytes.new()
+    s.old_tag(mut out, "Owner", "StructProperty", [owner.to_owned()], 0, fields.view_of())
+    s.end(mut out)
+    out
+}
+
+test "a record in records that are read in several ways is not read twice as often with each" {
+    for turns in [
+        [Turn.Cut, .Cut, .Cut, .Cut], [.Declared, .Declared, .Declared, .Declared], [.Formatted, .Formatted, .Formatted, .Formatted],
+        [.Refused, .Refused, .Refused, .Refused], [.Cut, .Declared, .Formatted, .Refused], [.Refused, .Declared, .Declared, .Formatted],
+    ] {
+        for levels in [10u64, 30] {
+            let s = Trial.new(0)
+            let input = std.bytes.Bytes.new()
+            s.end(mut input)
+            for i in 0..levels {
+                let next = s.nest(turns[i % 4], input.view_of())
+                input = next
+            }
+            let first = s.read(input.view_of())
+            // Each failure whose place is set aside and each rendered text takes room of its own, so
+            // the count of requests for memory is one of readings.
+            let before = std.perf.heap_allocs()
+            let scope = s.w.root_scope()
+            s.w.clear()
+            let c = cursor.Cur.over(input.view_of())?
+            assert s.w.stream(mut c, .Other, scope)?
+            let count = std.perf.heap_allocs() - before
+            assert count <= levels * levels * 2
+            expect_text(s.reread(input.view_of()), first)
+        }
+    }
+}
+
+test "the ways of nested records do not get mixed up" {
+    let s = Trial.new(0)
+    let none = std.bytes.Bytes.new()
+    s.end(mut none)
+    let refused = s.nest(.Refused, none.view_of())
+    let formatted = s.nest(.Formatted, refused.view_of())
+    let input = s.nest(.Declared, formatted.view_of())
+    let inside = "<Owner=<InputDescriptions=raw .UnsupportedTextHistory;>;>"
+    expect_text(
+        s.read(input.view_of()),
+        "<Owner=<BindingIdToReferences=map[{0.0.0.0}=<Owner=<InputDescriptions=map[$inside=text'Start|End';];>;>;{9999.1.2.3}=<>;];>;>"
+    )
+}
+
+/// The bytes of rendered texts that reading a text inside `levels` declared maps takes. The key of each map
+/// is also a Niagara variable but for the negative size after it, and as either it holds the next map.
+priv fn overlapping_cost(levels: u32) -> u64 fails { Failure } {
+    let s = Trial.new(1004)
+    s.w.pack.summary.custom_versions.add(CustomVersion { key: custom.NIAGARA, version: 64, friendly_name: .None })
+    while s.names.len() < 8 { let _ = s.id("Unused${s.names.len()}") }
+    // As a key this tag has the type `B` and eight bytes. As the type of the variable `A` it is called `B`,
+    // has the name at 8 for its type, and is empty. Both end at the same byte.
+    assert s.id("Odd") == 8
+    let input = std.bytes.Bytes.new()
+    let title = std.bytes.Bytes.new()
+    put_format(mut title, "{0}|End")
+    s.old_tag(mut input, "Title", "TextProperty", [], 0, title.view_of())
+    s.end(mut input)
+    let shown = "<Title=text'Start|End';>"
+    for _ in 0..levels {
+        let map = words([0, 1])
+        s.put(mut map, "A")
+        s.put(mut map, "B")
+        put_i32(mut map, 8)
+        put_i32(mut map, 0)
+        for _ in 0..9 { map.push_byte(0) }
+        map.push_bytes(input.view_of())
+        put_guid(mut map, Guid { a: 0xFFFFFFFF, b: 0, c: 0, d: 0 })
+        let fields = std.bytes.Bytes.new()
+        s.old_tag(mut fields, "ParameterGuidMapping", "MapProperty", ["StructProperty", "StructProperty"], 0, map.view_of())
+        s.end(mut fields)
+        input.clear()
+        s.old_tag(mut input, "Owner", "StructProperty", ["NiagaraParameterStore"], 0, fields.view_of())
+        s.end(mut input)
+        shown = "<Owner=<ParameterGuidMapping=map[<A=raw .UnsupportedType;${shown[1..]}={4294967295.0.0.0};];>;>"
+    }
+    s.begin()
+    s.w.doc.trail.push(.Object)
+    let budget: u64 = 1 << 40
+    s.w.text_budget = .Some(budget)
+    let c = cursor.Cur.over(input.view_of())?
+    let scope = s.w.root_scope()
+    assert s.w.stream(mut c, .Other, scope)?
+    let said = ""
+    sample_value(mut said, s.w.doc.read(input.view_of(), s.w.pack.names, s.w.types), s.w.pack, 0)
+    expect_text(said, shown)
+    budget - (s.w.text_budget ?? 0)
+}
+
+test "a declared key that is nearly a Niagara variable is not read as both" {
+    let once = overlapping_cost(0)?
+    assert once > 0
+    for levels in [1u32, 4, 12, 20] {
+        let cost = overlapping_cost(levels)?
+        // Each map is tried in the ordinary way too before it is read as declared.
+        assert cost <= once * (levels.to_u64() + 1)
+    }
+}
+
+test "a map after an unsupported text is read as declared from its start" {
+    for history in [4u8, 1, 2] {
+        let s = Trial.new(0)
+        let map = words([0, 1])
+        s.end(mut map)
+        put_i32(mut map, 0)
+        map.push_byte(history)
+        // Alone these would be an empty map.
+        put_i32(mut map, 0)
+        put_i32(mut map, 0)
+        let fields = std.bytes.Bytes.new()
+        s.old_tag(mut fields, "InputDescriptions", "MapProperty", ["StructProperty", "TextProperty"], 0, map.view_of())
+        s.end(mut fields)
+        let input = s.one_old("StructProperty", ["NiagaraFunctionSignature"], 0, fields.view_of())
+        expect_text(s.read(input.view_of()), "<Value=<InputDescriptions=raw .UnsupportedTextHistory;>;>")
+    }
+}
+
+test "a budget that ran out does not decide how a record reads without one" {
+    let s = Trial.new(0)
+    let none = std.bytes.Bytes.new()
+    s.end(mut none)
+    let input = s.nest(.Formatted, none.view_of())
+    s.begin()
+    s.w.doc.trail.push(.Object)
+    let scope = Scope { depth: 1, filtered: false }
+    for (budget, want) in [(Option.Some(1u64), "raw .UnsupportedTextHistory"), (.None, "map[<>=text'Start|End';]")] {
+        s.w.text_budget = budget
+        let at = s.w.doc.len()
+        let c = cursor.Cur.over(input.view_of())?
+        assert s.w.stream(mut c, .Other, scope)?
+        let said = ""
+        sample_value(mut said, s.w.doc.read(input.view_of(), s.w.pack.names, s.w.types), s.w.pack, at)
+        expect_text(said, "<Owner=<InputDescriptions=$want;>;>")
+    }
+}
+
+/// What a class of UE 4.27 decodes to whose GUIDs were tagged as texts and are the words `payload`.
+priv fn guids_as_texts(payload: std.bytes.Bytes) -> str fails { Failure } {
+    let s = Sheet.new(0)
+    let b = std.bytes.Bytes.new()
+    s.put_old_tag(mut b, "PropertyGuids", ["MapProperty", "NameProperty", "TextProperty"], payload.view_of())
+    put_name(mut b, NONE, 0)
+    s.try_one(BLUEPRINT_CLASS, b)?
+}
+
+test "GUIDs under the wrong type are read from the start of the record" {
+    // As texts they start with flags of 0 and history 5, which no reader knows.
+    expect_text(guids_as_texts(words([0, 1, 0, 0, 0, 5, 0, 0]))?, "object <PropertyGuids=map[:None={0.5.0.0};];> tail 0")
+    // What is left after the history would pass for an empty map.
+    let short = words([0, 1, 0, 0, 0])
+    short.push_byte(5)
+    for _ in 0..8 { short.push_byte(0) }
+    expect_text(guids_as_texts(short)?, "object <PropertyGuids=raw .UnsupportedTextHistory;> tail 0")
+}

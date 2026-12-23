@@ -1,0 +1,172 @@
+namespace dump
+
+fn text_of(k: Canon) -> str { std.text.from_utf8_lossy(k.text()) }
+
+fn hex(bytes: [u8]) -> str {
+    let k = Canon.new(true)
+    k.begin()
+    k.digest(bytes)
+    text_of(k)
+}
+
+test "strings are ASCII with lowercase UTF-16 escapes" {
+    for (text, said) in [
+        ("a\"b\\c/ ~", "\"a\\\"b\\\\c/ ~\""), ("\0\n\t\r\u{1f}\u{7f}", "\"\\u0000\\u000a\\u0009\\u000d\\u001f\\u007f\""),
+        ("\u{e9}\u{4fdd}\u{fffd}\u{ffff}", "\"\\u00e9\\u4fdd\\ufffd\\uffff\""),
+        ("\u{1f600}\u{10ffff}", "\"\\ud83d\\ude00\\udbff\\udfff\""), ("", "\"\""),
+    ] {
+        let k = Canon.new(true)
+        k.begin()
+        k.string(text)
+        assert text_of(k) == said
+    }
+}
+
+test "values are separated and numbers keep their range" {
+    let k = Canon.new(true)
+    k.begin()
+    k.open()
+    k.open_tag("import")
+    k.u32(7)
+    k.close()
+    k.null()
+    k.open()
+    k.close()
+    k.bool(true)
+    k.u64(std.u64.MAX)
+    k.i64(std.i64.MIN)
+    k.f32_bits(0x3F80_0000)
+    k.f64_bits(0x8000_0000_0000_0000)
+    k.close()
+    assert text_of(k) == "[[\"import\",7],null,[],true,18446744073709551615,-9223372036854775808,\"3f800000\",\"8000000000000000\"]"
+}
+
+test "a value hashes the same whether its text is kept or drained" {
+    let kept = Canon.new(true)
+    let drained = Canon.new(false)
+    for _ in 0..2 {
+        kept.begin()
+        drained.begin()
+        kept.open()
+        drained.open()
+        for i in 0u32..30_000 {
+            kept.u32(i)
+            kept.string("\u{e9}")
+            drained.u32(i)
+            drained.string("\u{e9}")
+        }
+        kept.close()
+        drained.close()
+        let (len, hash) = kept.finish()
+        let (drained_len, drained_hash) = drained.finish()
+        assert len == drained_len && len == kept.text().len && hex(hash) == hex(drained_hash)
+        assert hex(hash) == hex(std.crypto.sha256(kept.text())) && drained.text().len < 70_000
+    }
+}
+
+/// The bytes [[changed]] starts from.
+const SAME: str = "\"101112131415\""
+
+fn changed(line: view str) -> str {
+    let list = try List.read(line.to_owned())
+    let .Ok(l) = list else { return "refused" }
+    if l.entries.len() != 1 || l.path(l.entries[0]) != "p q" { return "wrong path" }
+    let bytes = std.bytes.Bytes.new()
+    for b in 0x10u8..0x16 { bytes.push_byte(b) }
+    if l.entries[0].mutation is .Some(m) { m.apply(mut bytes) }
+    hex(bytes.view_of())
+}
+
+test "a listed change is made only when it fits" {
+    for (line, bytes) in [
+        ("p q", SAME), ("p q\ttrunc\t2", "\"1011\""), ("p q\ttrunc\t0", "\"\""), ("p q\ttrunc\t7", SAME),
+        ("p q\txor\t5\t128", "\"101112131495\""), ("p q\txor\t6\t1", SAME),
+        ("p q\tu32\t2\t4026531841", "\"1011010000f0\""), ("p q\tu32\t3\t0", SAME), ("p q\tu32\t18446744073709551615\t0", SAME),
+    ] {
+        assert changed(line) == bytes
+    }
+    for line in ["\n", "p\t", "p\tflip\t1", "p\ttrunc", "p\txor\t1\t256", "p\tu32\t-1\t0", "p\ttrunc\t+1", "p\ttrunc\t1\t2", "p\tu32\t1\t4294967296", "p\tu32\t18446744073709551616\t0", "p\tu32\t1\t2\t3", "a\n\nb\n"] {
+        assert changed(line) == "refused"
+    }
+    let l = List.read("a\r\nb\n")?
+    assert l.entries.len() == 2 && l.path(l.entries[0]) == "a" && l.path(l.entries[1]) == "b"
+}
+
+fn selected(options: view str) -> str {
+    let words: Vec<str> = ["--list", "l"]
+    let text: [u8] = options
+    let at: u64 = 0
+    while at < text.len {
+        let end = std.bytes.find_byte(text, at, text.len, ' ')
+        words.push(std.text.from_utf8_lossy(text[at..end]))
+        at = end + 1
+    }
+    let args = try read_args(words)
+    let .Ok(a) = args else { return "refused" }
+    let range = try a.selection(5)
+    let .Ok((from, to)) = range else { return "refused" }
+    "$from..$to"
+}
+
+test "selections are ranges inside the list and never empty" {
+    for (options, range) in [
+        ("", "0..5"), ("--start 2", "2..5"), ("--start 2 --end 4", "2..4"), ("--end 1", "0..1"), ("--package 4 --export 0", "4..5"),
+        ("--start 5", "refused"), ("--start 3 --end 3", "refused"), ("--end 6", "refused"), ("--package 5", "refused"),
+        ("--export 0", "refused"), ("--package 1 --start 0", "refused"), ("--package 1 --end 2", "refused"),
+        ("--start +2 --end +4", "2..4"), ("--package +0 --export +1", "0..1"), ("--start +", "refused"), ("--start ++1", "refused"),
+        ("--start +-1", "refused"), ("--mode", "refused"), ("--mode both", "refused"), ("--start -1", "refused"), ("--what 1", "refused"),
+    ] {
+        assert selected(options) == range
+    }
+}
+
+test "a drained buffer stays small inside a long array and a long string" {
+    let kept = Canon.new(true)
+    let drained = Canon.new(false)
+    let long = "\u{e9}".repeat(100_000)
+    let plain = "x".repeat(300_000)
+    kept.begin()
+    drained.begin()
+    kept.open()
+    drained.open()
+    for i in 0i32..100_000 {
+        kept.i32(std.i32.MIN + i)
+        drained.i32(std.i32.MIN + i)
+        assert drained.text().len <= 65_536 + 64
+    }
+    for text in [long, plain] {
+        kept.string(text)
+        drained.string(text)
+        assert drained.text().len <= 2 * 65_536 + 64
+    }
+    kept.close()
+    drained.close()
+    let (len, hash) = kept.finish()
+    let (drained_len, drained_hash) = drained.finish()
+    assert len == drained_len && len > 2_000_000 && hex(hash) == hex(drained_hash)
+}
+
+test "a plus is no part of a number in a list" {
+    assert (try List.read("a\ttrunc\t2")) is .Ok(_) && (try List.read("a\ttrunc\t+2")) is .Err(_)
+}
+
+test "lines are written out once there are many" {
+    provide { std.sys.Stdio.Capture } {
+        let o = Output.new(false)
+        for i in 0u64..2000 {
+            o.value.begin()
+            o.header_line(i, "names", .None)
+            o.flush_full()?
+            assert o.lines.text().len < FLUSH_AT
+        }
+        assert std.sys.Stdio.Capture.stdout_bytes().len() > FLUSH_AT
+        o.flush()?
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        let from: u64 = 0
+        for i in 0u64..2000 {
+            assert text[from..].starts_with("[\"header\",$i,")
+            from = std.bytes.find_byte(text, from, text.len, '\n') + 1
+        }
+        assert from == text.len
+    }
+}

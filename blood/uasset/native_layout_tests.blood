@@ -1,0 +1,156 @@
+namespace uasset
+
+/// Small sample bytes for a layout: every array and map gets `count` entries.
+priv fn sample(mut b: std.bytes.Bytes, l: schema.Layout, count: u32) {
+    match l.kind() {
+        .String => put_text(mut b, "Text"),
+        .Name => put_words(mut b, [3, 0]),
+        .Bool => put_words(mut b, [1]),
+        .Record => {
+            let field = l.child()
+            for _ in 0..l.child_count() {
+                sample(mut b, field, count)
+                field = field.next()
+            }
+        }
+        .Array | .SizedArray => {
+            if l.kind() == .SizedArray { b.push_u32_le(l.child().min_size().to_u32()) }
+            b.push_u32_le(count)
+            for _ in 0..count { sample(mut b, l.child(), count) }
+        }
+        .Map => {
+            b.push_u32_le(count)
+            for _ in 0..count {
+                sample(mut b, l.child(), count)
+                sample(mut b, l.child().next(), count)
+            }
+        }
+        _ => for i in 0..l.min_size() { b.push_byte((b.len() % 251).to_u8() ^ i.to_u8()) },
+    }
+}
+
+priv const LAYOUT_NAMES: [str; 12] = [
+    "FRichCurveKey", "FMovieSceneFloatChannel", "FMovieSceneDoubleChannel", "FStringTable", "UEnum", "FColorVertexBuffer",
+    "FStaticMeshComponentLODInfo.Prefix", "FStaticMeshComponentLODInfo.PaintedVertices", "AActor.CookedLabel",
+    "UHierarchicalInstancedStaticMeshComponent.ClusterTree", "/Script/GameplayTags.GameplayTagContainer",
+    "UInstancedStaticMeshComponent.PerInstanceSMData",
+]
+
+test "every layout reads its own bytes and nothing shorter" {
+    let b = NativeBench.new(["None", "A", "B", "C"], 1018)?
+    for name in LAYOUT_NAMES {
+        let found = schema.Layout.find(name)
+        assert !(found is .None)
+        let .Some(layout) = found else { return }
+        for count in [0u32, 1, 2] {
+            let bytes = std.bytes.Bytes.new()
+            sample(mut bytes, layout, count)
+            for ask in [NativeAsk.Layout(name), .Shaped(name), .WithoutBulk(name)] {
+                let got = b.read(bytes.view_of(), ask)?
+                assert !got.contains("while reading") && got != "no" && !got.contains(" +")
+                for end in 0..bytes.len() { assert b.read(bytes.view_of()[..end], ask)?.contains(" while reading Here") }
+            }
+        }
+    }
+}
+
+test "one changed byte never breaks a layout's promises" {
+    let b = NativeBench.new(["None", "A", "B", "C"], 1018)?
+    for name in LAYOUT_NAMES {
+        let .Some(layout) = schema.Layout.find(name) else { return }
+        let bytes = std.bytes.Bytes.new()
+        sample(mut bytes, layout, 1)
+        b.stress(bytes.view_of(), .Layout(name))?
+        b.stress(bytes.view_of(), .Shaped(name))?
+    }
+}
+
+test "leaving bulk out changes neither the end nor the errors" {
+    let b = NativeBench.new(["None", "A", "B", "C"], 1018)?
+    for name in LAYOUT_NAMES {
+        let .Some(layout) = schema.Layout.find(name) else { return }
+        let bytes = std.bytes.Bytes.new()
+        sample(mut bytes, layout, 2)
+        bytes.push_byte(9)
+        let changed: Vec<u8> = bytes.view_of().to_vec()
+        for i in 0..changed.len() {
+            for mask in [0u8, 1, 0x80] {
+                changed[i] = changed[i] ^ mask
+                let whole = b.read(changed.view_of(), .Shaped(name))?
+                let without = b.read(changed.view_of(), .WithoutBulk(name))?
+                if whole.contains("while reading") || without.contains("while reading") {
+                    assert whole == without
+                } else {
+                    assert ending(whole) == ending(without)
+                }
+                changed[i] = changed[i] ^ mask
+            }
+        }
+    }
+}
+
+/// The part of an outcome that says how many bytes were left.
+priv fn ending(outcome: view str) -> str {
+    let bytes: [u8] = outcome
+    let at = bytes.len
+    while at > 0 && bytes[at - 1] != '+' { at -= 1 }
+    if at == 0 { return "" }
+    outcome[at..]
+}
+
+test "a vertex buffer has colors as values and tells how many it left out" {
+    let b = NativeBench.new([], 1018)?
+    let name = "FColorVertexBuffer"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes([0, 5])
+    put_words(mut bytes, [4, 2, 4, 2])
+    bytes.push_bytes([30, 20, 10, 255, 1, 2, 3, 4])
+    let head = "{StripFlags {GlobalStripFlags 0u, ClassStripFlags 5u}, Stride 4, NumVertices 2, VertexData"
+    assert b.read(bytes.view_of(), .Layout(name))? == "$head [{B 30u, G 20u, R 10u, A 255u}, {B 1u, G 2u, R 3u, A 4u}]}"
+    assert b.read(bytes.view_of(), .Shaped(name))? == "$head [rgba 10 20 30 255, rgba 3 2 1 4]}"
+    assert b.read(bytes.view_of(), .WithoutBulk(name))? == "$head []}"
+    let c = cursor.Cur.over(bytes.view_of())?
+    let .Some(layout) = schema.Layout.find(name) else { return }
+    assert b.w.layout_without_bulk(mut c, layout)? == 2 && c.left() == 0
+}
+
+test "a layout's errors name the element, key or value" {
+    let b = NativeBench.new(["None", "A"], 1018)?
+    let bytes = std.bytes.Bytes.new()
+    put_text(mut bytes, "Space")
+    put_words(mut bytes, [2])
+    for text in ["K", "V", "L", "W"] { put_text(mut bytes, text) }
+    put_words(mut bytes, [1])
+    put_text(mut bytes, "K")
+    put_words(mut bytes, [1, 1, 0])
+    put_text(mut bytes, "M")
+    let table: NativeAsk = .Layout("FStringTable")
+    let all = bytes.view_of()
+    assert b.read(all, table)? == "{Namespace 'Space', Entries [{Key 'K', SourceString 'V'}, {Key 'L', SourceString 'W'}], MetaData ['K' => [#1 => 'M';];]}"
+    assert b.read(all[..35], table)? == "MalformedData at byte 32 while reading Here.Entries[1].SourceString.Length: requested 4 bytes with only 3 remaining"
+    assert b.read(all[..63], table)? == "MalformedData at byte 52 while reading Here.MetaData[0].Value: minimum serialized size 12 exceeds remaining bytes 11"
+    assert b.read(all[..64], table)? == "MalformedData at byte 60 while reading Here.MetaData[0].Value[0].Value.Length: minimum serialized size 2 exceeds remaining bytes 0"
+    let bad: Vec<u8> = all.to_vec()
+    bad[55] = 0xFF
+    assert b.read(bad.view_of(), table)?.starts_with("MalformedData at byte 52 while reading Here.MetaData[0].Value[0].Key.NameIndex: name index must be non-negative, got -")
+    bad[55] = 0
+    bad[41] = 0x7F
+    assert b.read(bad.view_of(), table)? == "MalformedData at byte 38 while reading Here.MetaData.Count: count 2130706433 exceeds element limit 1000000"
+}
+
+test "a cut key names its padding and the width of it" {
+    let w = test_decoder()
+    let .Some(l) = schema.Layout.find("FMovieSceneFloatChannel") else { return }
+    let key = l.child().next().next().next().child()
+    let data: [u8; 23] = [0; 23]
+    let c = cursor.Cur.over(data[..])?
+    w.doc.trail.push(.Object)
+    let m = w.mark()
+    let got = try w.layout(mut c, key)
+    assert got is .Err(_)
+    let .Err(f) = got else { return }
+    let text = Scene { input: data[..], names: w.pack.names, pool: w.doc.pool, object: "Here" }.error(f, w.doc.trail.active())
+    assert text == "MalformedData at byte 21 while reading Here.TangentPadding: requested 3 bytes with only 2 remaining"
+    w.undo(m)
+    assert w.doc.len() == 0 && w.doc.trail.len() == 1 && w.doc.pool.len() == 0
+}

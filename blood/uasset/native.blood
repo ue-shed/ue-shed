@@ -1,0 +1,255 @@
+/// Structs that Unreal writes without property tags.
+///
+/// Three callers try these in different orders: a tag with the binary flag, a container's element, and
+/// a struct value anywhere else. So each group is an operation of its own.
+namespace uasset
+
+/// How to read a struct whose module and name are both known. It follows from the type alone, so a
+/// container can settle it once for all of its elements.
+@derive(Copy, Eq, Show)
+enum Recipe {
+    /// Nothing is known about the type.
+    None
+    /// [[Decoder.math_struct]], which refuses some names in older packages.
+    Math { name: Sym }
+    SlateVector
+    PinType
+    FrameNumber
+    SoftPath
+    PropertyBag
+    GameplayTags(schema.Layout)
+    Layout(schema.Layout)
+}
+
+/// The recipe for `t`, a `StructProperty`.
+fn Decoder.recipe(w: Decoder, input: [u8], t: TypeId) -> Recipe {
+    let .Some(identity) = w.types.param(t, 0) else { return .None }
+    let .Some(module) = w.types.param(identity, 0) else { return .None }
+    let (module_name, name) = (w.types.name(module), w.types.name(identity))
+    // No type with a recipe has a number.
+    if module_name.number != 0 || name.number != 0 { return .None }
+    let .Some(module_text) = w.pack.names.base(input, module_name) else { return .None }
+    let .Some(name_text) = w.pack.names.base(input, name) else { return .None }
+    let layout = schema.Layout.find_type(module_text, name_text)
+    let (in_module, sym) = (w.types.sym(module), w.types.sym(identity))
+    let known = match in_module {
+        .ScriptCoreUObject => sym == .Vector3f || sym == .Vector4f || sym == .IntVector2 || sym == .Box2f,
+        .ScriptSlateCore => sym == .DeprecateSlateVector2D,
+        .ScriptEngine => sym == .EdGraphPinType,
+        _ => false,
+    }
+    if !known && layout is .None { return .None }
+    choose_recipe(in_module, sym, layout)
+}
+
+/// The recipe for the struct type at an object path, like `/Script/Engine.EdGraphPinType`. More types
+/// have one here than in [[Decoder.recipe]]: all math structs and the soft paths.
+fn Recipe.at_path(path: [u8]) -> Recipe {
+    let dot = std.bytes.find_byte(path, 0, path.len, '.')
+    if dot == path.len { return choose_recipe(.Other, .Other, schema.Layout.find(path)) }
+    choose_recipe(Sym.of(path[..dot]), Sym.of(path[dot + 1..]), schema.Layout.find(path))
+}
+
+priv fn choose_recipe(module: Sym, name: Sym, layout: Option<schema.Layout>) -> Recipe {
+    match module {
+        .ScriptCoreUObject => match name {
+            .Vector | .Rotator | .Vector2D | .Vector4 | .Quat | .Plane | .Box | .Box2D | .Matrix
+            | .Vector3f | .Vector4f | .Box2f | .IntVector2 => { return .Math(name) }
+            .FrameNumber => { return .FrameNumber }
+            .SoftObjectPath | .SoftClassPath => { return .SoftPath }
+            .InstancedPropertyBag => { return .PropertyBag }
+            _ => {}
+        },
+        .ScriptSlateCore => if name == .DeprecateSlateVector2D { return .SlateVector },
+        .ScriptEngine => if name == .EdGraphPinType { return .PinType },
+        _ => {}
+    }
+    let .Some(found) = layout else { return .None }
+    if module == .ScriptGameplayTags && name == .GameplayTagContainer { return .GameplayTags(found) }
+    .Layout(found)
+}
+
+/// Reads one struct by its recipe.
+fn Decoder.follow(mut w: Decoder, mut c: cursor.Cur, recipe: Recipe, scope: Scope) -> bool fails { Failure } {
+    match recipe {
+        .None => false,
+        .Math(name) => w.math_struct(mut c, name)?,
+        .SlateVector => w.slate_vector(mut c)?,
+        .PinType => w.pin_type(mut c)?,
+        .FrameNumber => w.frame_number(mut c)?,
+        .SoftPath => w.soft_object_path(mut c)?,
+        .PropertyBag => w.property_bag(mut c, scope)?,
+        .Layout(layout) => w.verified_layout(mut c, layout)?,
+        .GameplayTags(layout) => {
+            // The container is a count and its names.
+            let first = c.at().to_u64() + 4
+            let _ = w.verified_layout(mut c, layout)?
+            let names = c.child(first, c.at().to_u64() - first, .Whole)?
+            while names.left() > 0 {
+                let name = names.name(.Whole)?
+                if !w.pack.names.has(name) { fail c.fault(.UnknownGameplayTag, .Whole) }
+            }
+            true
+        }
+    }
+}
+
+/// The layouts for properties were taken from the source of one engine version.
+priv fn Decoder.verified_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout) -> bool fails { Failure } {
+    if w.pack.summary.versions.ue5 != LATEST_UE5 { fail c.fault(.UnverifiedLayout, .Whole) }
+    w.layout(mut c, layout)?
+}
+
+/// A struct whose package and name have a layout. `t` is the `StructProperty`.
+pub fn Decoder.layout_struct(mut w: Decoder, mut c: cursor.Cur, t: TypeId, scope: Scope) -> bool fails { Failure } {
+    let recipe = w.recipe(c.input(), t)
+    w.follow(mut c, recipe, scope)?
+}
+
+// The compiler looks these up.
+priv const RICH_CURVE_KEY: Option<schema.Layout> = schema.Layout.find("FRichCurveKey")
+priv const FLOAT_CHANNEL: Option<schema.Layout> = schema.Layout.find("FMovieSceneFloatChannel")
+priv const OLDER_FLOAT_CHANNEL: Option<schema.Layout> = schema.Layout.find_without("FMovieSceneFloatChannel", "ShowCurve")
+priv const DOUBLE_CHANNEL: Option<schema.Layout> = schema.Layout.find("FMovieSceneDoubleChannel")
+priv const OLDER_DOUBLE_CHANNEL: Option<schema.Layout> = schema.Layout.find_without("FMovieSceneDoubleChannel", "ShowCurve")
+
+/// A struct with a serializer of its own that is known by its short name alone.
+pub fn Decoder.known_struct(mut w: Decoder, mut c: cursor.Cur, name: Sym, scope: Scope) -> bool fails { Failure } {
+    match name {
+        .NiagaraVariable | .NiagaraVariableBase | .NiagaraVariableWithOffset => w.niagara_variable(mut c, name, scope)?,
+        .DeprecateSlateVector2D => w.slate_vector(mut c)?,
+        .FrameNumber => w.frame_number(mut c)?,
+        .SoftObjectPath | .SoftClassPath => w.soft_object_path(mut c)?,
+        .RichCurveKey => {
+            let .Some(layout) = RICH_CURVE_KEY else { return false }
+            w.layout(mut c, layout)?
+        }
+        .MovieSceneFloatChannel => w.channel(mut c, false)?,
+        .MovieSceneDoubleChannel => w.channel(mut c, true)?,
+        .InstancedStruct => w.instanced_struct(mut c, scope)?,
+        .InstancedPropertyBag => w.pack.summary.versions.has_legacy_tags() && w.property_bag(mut c, scope)?,
+        .EdGraphPinType => w.pack.summary.versions.has_legacy_tags() && w.pin_type(mut c)?,
+        _ => false,
+    }
+}
+
+/// `FDeprecateSlateVector2D`, which always writes two floats.
+priv fn Decoder.slate_vector(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let x = c.u32(.Whole)?
+    let y = c.u32(.Whole)?
+    let open = w.doc.open_fields()
+    w.member("X")?
+    w.doc.float(x)
+    w.member("Y")?
+    w.doc.float(y)
+    w.doc.close(open)
+    true
+}
+
+priv fn Decoder.frame_number(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let frame = c.i32(.Whole)?
+    w.doc.int(frame.to_i64())
+    true
+}
+
+/// A movie scene's curve. Two custom versions each brought the complete format; the later one added
+/// a last field.
+priv fn Decoder.channel(mut w: Decoder, mut c: cursor.Cur, double: bool) -> bool fails { Failure } {
+    let ue5_version = w.pack.summary.versions.ue5
+    let shows_curve = ue5_version != 0 && w.pack.summary.has_custom(.FortniteMain, 53)
+    let is_complete = shows_curve || w.pack.summary.has_custom(.Sequencer, 12)
+    if !w.pack.summary.versions.has_known_serializers() || (ue5_version == 0 && double) || !is_complete {
+        fail c.fault(.UnverifiedChannel, .Whole)
+    }
+    let found = match (double, shows_curve) {
+        (false, true) => FLOAT_CHANNEL,
+        (false, false) => OLDER_FLOAT_CHANNEL,
+        (true, true) => DOUBLE_CHANNEL,
+        (true, false) => OLDER_DOUBLE_CHANNEL,
+    }
+    let .Some(layout) = found else { return false }
+    let at = w.doc.len()
+    let _ = w.layout(mut c, layout)?
+    w.check_channel(c, at)?
+    true
+}
+
+priv fn Decoder.check_channel(w: Decoder, c: cursor.Cur, at: u32) fails { Failure } {
+    // A full document did not take the channel.
+    if w.doc.is_full() { return }
+    let r = w.doc.read(c.input(), w.pack.names, w.types)
+    let .Fields(fields) = r.value(at) else { return }
+    let times: Option<Packed> = .None
+    let values: u32 = 0
+    let ticks: i64 = 0
+    while fields.next(r) is .Some(field) {
+        let name = r.text(field.name)
+        match r.value(field.value) {
+            .Packed(packed) => if name.eq("Times") { times = .Some(packed) },
+            .Array(items) => if name.eq("Values") { values = items.count },
+            .Int(value) => if name.eq("TickDenominator") { ticks = value },
+            _ => {}
+        }
+    }
+    let .Some(keys) = times else { return }
+    if keys.count != values { fail c.fault(.ChannelCounts, .Whole) }
+    let last: i64 = std.i32.MIN.to_i64()
+    for i in 0..keys.count {
+        let time = keys.int(r, i) ?? last
+        if time < last { fail c.fault(.ChannelOrder, .Whole) }
+        last = time
+    }
+    if ticks <= 0 { fail c.fault(.ChannelTicks, .Whole) }
+}
+
+/// Whether an element of this struct type has a layout, so that it is never tried as a tagged stream.
+/// A type whose name is missing counts as well, because nothing can be said about it.
+pub fn Decoder.has_layout(w: Decoder, input: [u8], t: TypeId) -> bool {
+    let .Some(identity) = w.types.param(t, 0) else { return true }
+    if !w.pack.names.has(w.types.name(identity)) { return true }
+    match w.types.sym(identity) {
+        .RichCurveKey | .MovieSceneFloatChannel | .MovieSceneDoubleChannel | .InstancedStruct
+        | .InstancedPropertyBag | .EdGraphPinType | .SoftObjectPath | .SoftClassPath | .FrameNumber
+        | .DeprecateSlateVector2D => { return true }
+        .NiagaraVariable | .NiagaraVariableBase | .NiagaraVariableWithOffset => {
+            if w.pack.summary.versions.ue5 == 0 && w.has_niagara_variables() { return true }
+        }
+        _ => {}
+    }
+    w.recipe(input, t) != .None
+}
+
+/// Whether an element of this type decodes by a layout that was once unknown. After one did, a later
+/// failure in the container keeps the container raw instead of failing the export.
+///
+/// Only a container that is [[Written]] `Native` asks.
+pub fn Decoder.is_speculative(w: Decoder, t: TypeId) -> bool {
+    if w.types.sym(t) != .StructProperty { return false }
+    let .Some(identity) = w.types.param(t, 0) else { return false }
+    let name = w.types.sym(identity)
+    if w.has_material_input(t) || w.has_shader_parameters(t) || w.has_locator(t) { return true }
+    let .Some(module) = w.module_of(identity) else { return false }
+    let version = w.pack.summary.versions.ue5
+    let modern = version != 0 && w.pack.summary.versions.has_known_serializers()
+    match module {
+        .ScriptCoreUObject => match name {
+            .Vector3f | .Vector4f | .IntVector2 | .Box2f => true,
+            .PerPlatformFloat | .PerPlatformInt | .PerPlatformBool | .PerPlatformFrameRate => modern,
+            _ => false,
+        },
+        .ScriptEngine => match name {
+            .PostProcessSettings | .HierarchicalSimplification | .ConstraintInstance => true,
+            .KeyHandleMap | .SkeletalMeshSamplingLODBuiltData | .PerPlatformFloat | .PerPlatformInt | .PerPlatformBool => modern,
+            .Spline => modern && version >= SPLINE_VERSION,
+            _ => false,
+        },
+        .ScriptSlateCore => name == .FontOutlineSettings,
+        .ScriptNiagara => match name {
+            .NiagaraVariant | .NiagaraTypeDefinition | .VMExternalFunctionBindingInfo => true,
+            .NiagaraVariable | .NiagaraVariableBase | .NiagaraVariableWithOffset => version != 0 && w.has_niagara_variables(),
+            _ => false,
+        },
+        .ScriptLandscape => name == .LandscapeLayerComponentData,
+        _ => false,
+    }
+}

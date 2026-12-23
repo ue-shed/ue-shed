@@ -1,0 +1,67 @@
+namespace uasset
+
+priv fn say(fault: Fault) -> str {
+    let names = Names.new()
+    let pool = Pool.new()
+    let scene = Scene { input: [], names, pool, object: "" }
+    scene.detail(Failure.at(7, fault, .Whole), [])
+}
+
+test "the details of byte-level failures" {
+    assert say(.OutOfBounds { need: 4, left: 1 }) == "requested 4 bytes with only 1 remaining"
+    assert say(.ChildOutOfBounds { end: 9, from: 1, to: 8 }) == "child span 7..9 is outside parent span 1..8"
+    assert say(.TooFewBytes { need: 9, left: 2 }) == "minimum serialized size 9 exceeds remaining bytes 2"
+    assert say(.InvalidSeek { target: 9, from: 1, to: 8 }) == "target 9 is outside bounded span 1..8"
+    assert say(.NegativeCount(-3)) == "count must be non-negative, got -3"
+    assert say(.CountLimit(1_000_001)) == "count 1000001 exceeds element limit 1000000"
+    assert say(.TextLength(16_777_217)) == "string code-unit count 16777217 is outside 1..=16777216"
+    assert say(.WideTextLength) == "wide string length cannot be i32::MIN"
+    assert say(.InvalidBool(2)) == "archive bool must be 0 or 1, got 2"
+    assert say(.AllocationLimit(5)) == "minimum allocation 5 exceeds byte limit 268435456"
+    assert say(.AnsiPayload) == "non-empty ANSI FString has no payload"
+    assert say(.WidePayload) == "non-empty wide FString has no payload"
+    assert say(.SpanOverflow(5)) == "span length 5 overflows its start offset"
+    assert say(.ReadOverflow(5)) == "read length 5 overflows the cursor"
+    assert say(.SkipOverflow(5)) == "skip length 5 overflows the cursor"
+    assert say(.AllocationOverflow { count: 2, size: 3 }) == "allocation for 2 elements of 3 bytes overflows"
+    assert say(.SizeOverflow { count: 2, size: 3 }) == "serialized size for 2 elements of 3 bytes overflows"
+    assert say(.SizeTooWide) == "minimum serialized size does not fit in u64"
+    assert say(.TextLengthTooWide) == "string length does not fit in usize"
+}
+
+test "the details of property failures" {
+    assert say(.SkippedSerialization) == "property serialization was skipped"
+    assert say(.UnresolvedType) == "unresolved property type name"
+    assert say(.InvalidSavedBool(3)) == "serialized bool must be 0 or 1, got 3"
+    assert say(.TypeDepth) == "property type-name nesting exceeds depth limit 64"
+}
+
+test "paths from a table, a trail and a whole-path field" {
+    let input = unhex(NAME_TABLE)
+    let d = input.view_of()
+    let names = Names.new()
+    let _ = read_test_names(d, mut names)?
+    let pool = Pool.new()
+    let scene = Scene { input: d, names, pool, object: "/Game/A.A" }
+    let c = cursor.Cur.over(d)?
+    c.set_table(.Exports)
+    c.set_row(3)
+    assert scene.path(Failure { part: .NameIndex, ..c.fault(.TypeDepth, .Name) }, [.Object]) == "Exports[3].Name.NameIndex"
+    let f = Failure.at(1, .TypeDepth, .Value)
+    let label = pool.add("Rate")?
+    let steps: [Step; 4] = [
+        .Record(test_name(9, 3)),
+        .Item { field: .Entries, index: 2, tail: .Key },
+        .Named(label),
+        .Item { field: .Whole, index: 1, tail: .Whole },
+    ]
+    let again = Scene { input: d, names, pool, object: "/Game/A.A" }
+    assert again.path(f, steps) == "Property.Alpha_2.Entries[2].Key.Rate[1].Value"
+    assert again.path(f, [.Object]) == "/Game/A.A.Value"
+    assert again.path(f, [.Record(test_name(99, 0))]) == "Property.Property.Value"
+    assert again.path(Failure.at(1, .TypeDepth, .PropertyPayload), steps) == "Property.Payload"
+    assert again.error(Failure.unplaced(.UnresolvedType, .Whole), [.Object])
+        == "MalformedData while reading /Game/A.A: unresolved property type name"
+    assert again.detail(Failure.at(1, .TrailingBytes { left: 3, type_name: test_name(1, 0) }, .Whole), [])
+        == "3 trailing bytes left in decoded IntProperty payload"
+}

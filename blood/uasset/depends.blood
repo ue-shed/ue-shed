@@ -1,0 +1,324 @@
+/// The packages a package depends on, as Unreal's asset registry records them.
+///
+/// Three header sections take part: the import table gives hard dependencies, the soft package
+/// references give soft ones, and the asset registry's dependency data says which of both the game
+/// uses and adds the build dependencies. All of them lie in the header.
+namespace uasset
+
+@derive(Copy, Eq, Show)
+pub struct Dependency {
+    /// Resolves against the input and [[Dependencies]]`.pool`.
+    pub package: Text
+    /// The target must load before the package has loaded.
+    pub hard: bool
+    /// The game uses it, not only the editor.
+    pub game: bool
+    /// Recorded for the cooker.
+    pub build: bool
+}
+
+/// Sorted by target without regard to ASCII case, then by properties; no target has the same
+/// properties twice. Reading again keeps the storage.
+pub struct Dependencies {
+    pub rows: Vec<Dependency>
+    pub pool: Pool
+    /// Name references with a flag in the lowest bit.
+    priv keys: Vec<u64>
+    priv soft: Vec<u64>
+    /// Soft references of old packages, which are text.
+    priv spelled: Vec<Text>
+    priv build: Vec<u64>
+}
+
+pub fn Dependencies.new() -> Dependencies {
+    Dependencies { rows: [], pool: Pool.new(), keys: [], soft: [], spelled: [], build: [] }
+}
+
+/// Reads the dependencies of `p`. `package_name` is the name Unreal gives the file from where it
+/// is, which the name saved in it need not be; it decides what a reference to itself is.
+pub fn Dependencies.read(mut d: Dependencies, p: Package, input: [u8], package_name: [u8]) fails { Failure } {
+    d.read_around(p, input, (0, 0), package_name)?
+}
+
+/// [[Dependencies.read]] for an `input` whose bytes in `unread` were never loaded. Registry data
+/// that starts before their end is refused.
+pub fn Dependencies.read_around(mut d: Dependencies, p: Package, input: [u8], unread: (u32, u32), package_name: [u8]) fails { Failure } {
+    d.rows.clear()
+    d.pool.clear()
+    let (from, to) = unread
+    let leading = if to > 0 && from < input.len { from.to_u64() } else { input.len }
+    d.read_soft(p, input[..leading])?
+    let used = d.read_registry(p, input, to)?
+    let world = external_actor_world(package_name)
+    let ends = Ends { input, own: package_name, world }
+
+    d.keys.clear()
+    for i in 0..p.imports.len() {
+        if p.import_package(input, i) is .Some(name) {
+            d.keys.push(packed_name(name) | (if used.import(input, i) { 1u64 } else { 0 }))
+        }
+    }
+    d.add_names(p, ends, .Hard)?
+    if p.summary.versions.is_ue4(ue4.SOFT_OBJECT_PATH) {
+        d.keys.clear()
+        for i in 0..d.soft.len() {
+            d.keys.push(d.soft[i] | (if used.soft(input, i.to_u32()) { 1u64 } else { 0 }))
+        }
+        d.add_names(p, ends, .Soft)?
+    }
+    for i in 0..d.spelled.len() {
+        let text = d.spelled[i]
+        d.add(ends, text, .Soft, used.soft(input, i.to_u32()))
+    }
+    d.keys.clear()
+    for key in d.build { d.keys.push(key) }
+    d.add_names(p, ends, .Build)?
+    settle(mut d.rows, input, d.pool)
+}
+
+@derive(Copy, Eq)
+priv enum Source { Hard, Soft, Build }
+
+/// What a candidate is checked against.
+@derive(Copy)
+priv struct Ends { input: [u8], own: [u8], world: [u8] }
+
+@inline
+priv fn packed_name(name: NameRef) -> u64 { (name.index.to_u64() << 32) | (name.number.to_u64() << 1) }
+
+/// Adds what `keys` names, each once however many references share it.
+priv fn Dependencies.add_names(mut d: Dependencies, p: Package, e: Ends, source: Source) fails { Failure } {
+    d.keys.sort_u64()
+    d.keys.dedup()
+    for i in 0..d.keys.len() {
+        let key = d.keys[i]
+        let name = NameRef { index: (key >> 32).to_u32(), number: ((key & 0xFFFF_FFFF) >> 1).to_u32() }
+        if p.name_text(e.input, name, mut d.pool)? is .Some(text) { d.add(e, text, source, (key & 1) != 0) }
+    }
+}
+
+/// Adds one dependency unless Unreal leaves it out.
+priv fn Dependencies.add(mut d: Dependencies, e: Ends, package: Text, source: Source, used: bool) {
+    let row = Dependency { package, hard: source == .Hard, game: used && source != .Build, build: source == .Build }
+    {
+        let name = package.bytes(e.input, d.pool)
+        if folded_eq(name, e.own) { return }
+        if row.hard && is_everywhere(name) { return }
+        // An external actor only edits its world, so the game does not follow that reference.
+        if e.world.len > 0 && contains_folded(e.world, below_mount_point(name)) {
+            if row.build { return }
+            row.game = false
+        }
+    }
+    d.rows.push(row)
+}
+
+/// Script packages that every package depends on, which the registry leaves out.
+priv fn is_everywhere(name: [u8]) -> bool {
+    folded_eq(name, b"/Script/CoreUObject") || folded_eq(name, b"/Script/Engine")
+        || folded_eq(name, b"/Script/BlueprintGraph") || folded_eq(name, b"/Script/UnrealEd")
+}
+
+/// Sorts the rows and drops the repeated ones.
+priv fn settle(mut rows: Vec<Dependency>, input: [u8], pool: Pool) {
+    rows.sort_unstable_by { a, b =>
+        let (left, right) = (a.package.bytes(input, pool), b.package.bytes(input, pool))
+        let order = folded_order(left, right)
+        if order != .Equal { return order }
+        if a.properties() != b.properties() { return a.properties().cmp(b.properties()) }
+        std.bytes.cmp(left, right)
+    }
+    let kept: u64 = 0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if kept > 0 {
+            let last = rows[kept - 1]
+            if last.properties() == row.properties()
+                && folded_eq(last.package.bytes(input, pool), row.package.bytes(input, pool)) { continue }
+        }
+        rows[kept] = row
+        kept += 1
+    }
+    rows.truncate(kept)
+}
+
+/// Unreal's `EDependencyProperty` bits.
+@inline
+pub fn Dependency.properties(d: Dependency) -> u8 {
+    (if d.hard { 1u8 } else { 0 }) | (if d.game { 2u8 } else { 0 }) | (if d.build { 4u8 } else { 0 })
+}
+
+/// The package an import lives in: its own package name, or else that of the nearest outer which
+/// has one, or else the outermost import. `.None` when that is no name or an export.
+priv fn Package.import_package(p: Package, input: [u8], index: u32) -> Option<NameRef> {
+    let i = index
+    // An accepted package has no cycle, and no chain longer than this.
+    for _ in 0..MAX_OUTER_DEPTH + 1 {
+        let link = p.imports.links[i]
+        if link.package_name() is .Some(name) && !p.names.is_none(input, name) { return .Some(name) }
+        match link.outer.target() {
+            .Null => {
+                if p.names.is_none(input, link.name) { return .None }
+                return .Some(link.name)
+            }
+            .Import(outer) => i = outer,
+            .Export(_) => return .None,
+        }
+    }
+    .None
+}
+
+priv fn Dependencies.read_soft(mut d: Dependencies, p: Package, input: [u8]) fails { Failure } {
+    d.soft.clear()
+    d.spelled.clear()
+    let v = p.summary.versions
+    let .Some(table) = p.summary.soft_package_references else { return }
+    if table.offset == 0 || table.count == 0 { return }
+    let c = cursor.Cur.over(input)?
+    c.set_table(.SoftPackageReferences)
+    c.seek(table.offset.to_u64(), .Whole)?
+    charge.room(c, table.count, 1, .Count)?
+    let named = v.is_ue4(ue4.SOFT_OBJECT_PATH)
+    for i in 0..table.count {
+        c.set_row(i)
+        if named {
+            let name = c.name(.Whole)?
+            if !p.names.has(name) { fail c.fault(.UnknownSoftReference, .Whole) }
+            d.soft.push(packed_name(name))
+            continue
+        }
+        // Old packages saved object paths, of which the package is the part before the first dot.
+        let path = d.pool.read(mut c, .Whole)?
+        if std.bytes.find_byte_opt(path.bytes(input, d.pool), '.') is .Some(dot) { path.len = dot.to_u32() }
+        d.spelled.push(path)
+    }
+}
+
+/// Which references the game uses. Without registry data it uses all of them.
+@derive(Copy)
+priv struct Used { imports: Option<u32>, softs: Option<u32> }
+
+@inline
+priv fn Used.import(u: Used, input: [u8], i: u32) -> bool { is_bit_set(input, u.imports, i) }
+
+@inline
+priv fn Used.soft(u: Used, input: [u8], i: u32) -> bool { is_bit_set(input, u.softs, i) }
+
+@inline
+priv fn is_bit_set(input: [u8], bits: Option<u32>, i: u32) -> bool {
+    let .Some(at) = bits else { return true }
+    (std.bytes.load_u32_le(input, at.to_u64() + (i / 32).to_u64() * 4) >> (i & 31)) & 1 != 0
+}
+
+priv fn Dependencies.read_registry(mut d: Dependencies, p: Package, input: [u8], loaded_from: u32) -> Used fails { Failure } {
+    d.build.clear()
+    let all = Used { imports: .None, softs: .None }
+    let v = p.summary.versions
+    let registry = p.summary.asset_registry_offset
+    if !v.is_ue4(ue4.DEPENDENCY_FLAGS) || !p.summary.has_editor_data() || registry == 0 { return all }
+    let c = cursor.Cur.over(input)?
+    c.set_table(.AssetRegistryData)
+    if registry < loaded_from { fail c.fault_at(registry.to_u64(), .RegistryNotRead, .Whole) }
+    c.seek(registry.to_u64(), .Whole)?
+    let saved = c.i64(.DependencyDataOffset)?
+    if saved == -1 { return all }
+    if saved < 0 { fail c.fault_at(registry.to_u64(), .NegativeDependencyOffset(saved), .DependencyDataOffset) }
+    let offset = saved.to_u64()
+    if offset < loaded_from { fail c.fault_at(offset, .RegistryNotRead, .Whole) }
+    c.set_table(.AssetRegistryDependencyData)
+    c.seek(offset, .Whole)?
+    let (imports, import_bits) = read_bits(mut c, .ImportUsedInGame)?
+    let (softs, soft_bits) = read_bits(mut c, .SoftPackageUsedInGame)?
+    if v.is_ue5(ue5.PACKAGE_BUILD_DEPENDENCIES) {
+        c.set_table(.ExtraPackageDependencies)
+        let count = c.count(.Whole)?
+        charge.room(c, count, 12, .Whole)?
+        for i in 0..count {
+            c.set_row(i)
+            let name = c.name(.Whole)?
+            let _ = c.u32(.Whole)?
+            if !p.names.has(name) { fail c.fault(.UnknownBuildDependency, .Whole) }
+            d.build.push(packed_name(name))
+        }
+        c.set_table(.AssetRegistryDependencyData)
+    }
+    let has_soft = (d.soft.len() + d.spelled.len()).to_u32()
+    if imports != p.imports.len() || softs != has_soft {
+        fail c.fault_at(offset, .DependencyFlagCounts { imports, soft: softs, has_imports: p.imports.len(), has_soft }, .Whole)
+    }
+    Used { imports: .Some(import_bits), softs: .Some(soft_bits) }
+}
+
+/// Moves past a bit array, and returns its length and where its 32-bit words start.
+priv fn read_bits(mut c: cursor.Cur, field: Field) -> (u32, u32) fails { Failure } {
+    let count = c.count(field)?
+    let at = c.at()
+    let words = (count + 31) / 32
+    if words > c.left() / 4 {
+        // Every whole word is there to be read; the first that is not is the failure.
+        c.skip((c.left() / 4).to_u64() * 4, field)?
+        let _ = c.u32(field)?
+    }
+    c.skip(words.to_u64() * 4, field)?
+    (count, at)
+}
+
+/// For an external actor, `/Root/__ExternalActors__/Path/To/World/..`, the part after the folder.
+/// Empty for every other package.
+priv fn external_actor_world(package_name: [u8]) -> [u8] from { package_name } {
+    let folder = b"__ExternalActors__"
+    let at = find_folded(package_name, folder) ?? package_name.len
+    if package_name.len - at < folder.len { return package_name[package_name.len..] }
+    package_name[at + folder.len..]
+}
+
+/// What follows a package's mount point. Unreal counts characters of the mount point's name, from
+/// which it drops `Classes_`, so the cut need not be where the name ends.
+priv fn below_mount_point(target: [u8]) -> [u8] from { target } {
+    let chars: u64 = 1
+    if target.len > 0 && target[0] == '/' {
+        let from: u64 = if std.bytes.starts_with(target[1..], b"Classes_") { 9 } else { 1 }
+        for i in from..target.len {
+            if target[i] == '/' { break }
+            if is_char_start(target[i]) { chars += 1 }
+        }
+    }
+    for i in 0..target.len {
+        if !is_char_start(target[i]) { continue }
+        if chars == 0 { return target[i..] }
+        chars -= 1
+    }
+    target[target.len..]
+}
+
+@inline
+priv fn is_char_start(b: u8) -> bool { (b & 0xC0) != 0x80 }
+
+@inline
+priv fn folded(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+priv fn folded_eq(a: [u8], b: [u8]) -> bool {
+    if a.len != b.len { return false }
+    for i in 0..a.len { if folded(a[i]) != folded(b[i]) { return false } }
+    true
+}
+
+priv fn folded_order(a: [u8], b: [u8]) -> Ordering {
+    let shared = if a.len < b.len { a.len } else { b.len }
+    for i in std.bytes.common_prefix_len(a, b)..shared {
+        let (x, y) = (folded(a[i]), folded(b[i]))
+        if x != y { return x.cmp(y) }
+    }
+    a.len.cmp(b.len)
+}
+
+priv fn find_folded(text: [u8], search: [u8]) -> Option<u64> {
+    if search.len > text.len { return .None }
+    for at in 0..text.len - search.len + 1 {
+        if folded_eq(text[at..at + search.len], search) { return .Some(at) }
+    }
+    .None
+}
+
+@inline
+priv fn contains_folded(text: [u8], search: [u8]) -> bool { !(find_folded(text, search) is .None) }

@@ -1,0 +1,191 @@
+/// A streaming writer of canonical values, as `docs/canonical-dump.md` defines them.
+///
+/// Values go into one buffer that is both hashed and printed. When the text itself is not wanted
+/// the buffer is hashed and emptied as it fills, so a value of any size needs little more than 128 KiB.
+namespace dump
+
+priv const DRAIN_AT: u64 = 65536
+
+pub struct Canon {
+    priv text: std.bytes.Bytes
+    priv hash: std.crypto.Sha256
+    priv drained: u64
+    /// Whether the next value follows another in its array.
+    priv follows: bool
+    priv keep: bool
+}
+
+/// `keep` holds on to the text of each value, for printing it.
+pub fn Canon.new(keep: bool) -> Canon {
+    Canon { text: std.bytes.Bytes.with_capacity(DRAIN_AT + 4096), hash: std.crypto.Sha256.new(), drained: 0, follows: false, keep }
+}
+
+/// Starts a new value.
+pub fn Canon.begin(mut k: Canon) {
+    k.text.clear()
+    k.hash = std.crypto.Sha256.new()
+    k.drained = 0
+    k.follows = false
+}
+
+/// Ends the value: its length in bytes and its hash. A kept text stays until the next value.
+pub fn Canon.finish(mut k: Canon) -> (u64, [u8; 32]) {
+    k.hash.update(k.text.view_of())
+    (k.drained + k.text.len(), k.hash.finish())
+}
+
+/// The text since the value began, or since it was last taken.
+pub fn Canon.text(k: Canon) -> [u8] from { k } { k.text.view_of() }
+
+@inline
+priv fn Canon.separate(mut k: Canon) {
+    k.settle()
+    if k.follows { k.text.push_byte(',') }
+    k.follows = true
+}
+
+@inline
+priv fn Canon.settle(mut k: Canon) { if k.text.len() >= DRAIN_AT && !k.keep { k.drain() } }
+
+@inline(never)
+priv fn Canon.drain(mut k: Canon) {
+    k.hash.update(k.text.view_of())
+    k.drained += k.text.len()
+    k.text.clear()
+}
+
+/// Opens an array. A struct is an array of its fields.
+pub fn Canon.open(mut k: Canon) {
+    k.separate()
+    k.text.push_byte('[')
+    k.follows = false
+}
+
+pub fn Canon.close(mut k: Canon) {
+    k.text.push_byte(']')
+    k.follows = true
+}
+
+/// Opens an enum value with a payload: `["name",...`.
+pub fn Canon.open_tag(mut k: Canon, name: view str) {
+    k.open()
+    k.word(name)
+}
+
+pub fn Canon.null(mut k: Canon) {
+    k.separate()
+    k.text.push_str("null")
+}
+
+pub fn Canon.bool(mut k: Canon, v: bool) {
+    k.separate()
+    k.text.push_str(if v { "true" } else { "false" })
+}
+
+pub fn Canon.u64(mut k: Canon, v: u64) {
+    k.separate()
+    k.text.push_u64(v)
+}
+
+@inline
+pub fn Canon.u32(mut k: Canon, v: u32) { k.u64(v.to_u64()) }
+
+pub fn Canon.i64(mut k: Canon, v: i64) {
+    k.separate()
+    k.text.push_i64(v)
+}
+
+@inline
+pub fn Canon.i32(mut k: Canon, v: i32) { k.i64(v.to_i64()) }
+
+/// The bits of an `f32`.
+pub fn Canon.f32_bits(mut k: Canon, bits: u32) { k.hex(bits.to_u64(), 8) }
+
+/// The bits of an `f64`.
+pub fn Canon.f64_bits(mut k: Canon, bits: u64) { k.hex(bits, 16) }
+
+priv fn Canon.hex(mut k: Canon, bits: u64, width: u64) {
+    k.separate()
+    k.text.push_byte('"')
+    k.text.push_hex(bits, width, .Lower)
+    k.text.push_byte('"')
+}
+
+/// Bytes as a string of hex digits, first byte first.
+pub fn Canon.digest(mut k: Canon, bytes: [u8]) {
+    k.separate()
+    k.text.push_byte('"')
+    for b in bytes { k.text.push_hex(b.to_u64(), 2, .Lower) }
+    k.text.push_byte('"')
+}
+
+/// A string that needs no escapes, such as a name from the format.
+pub fn Canon.word(mut k: Canon, s: view str) {
+    k.separate()
+    k.text.push_byte('"')
+    k.text.push_str(s)
+    k.text.push_byte('"')
+}
+
+/// A string of valid UTF-8, escaped to ASCII.
+pub fn Canon.string(mut k: Canon, s: [u8]) {
+    k.separate()
+    k.text.push_byte('"')
+    let at: u64 = 0
+    while at < s.len {
+        let plain = at
+        while plain < s.len && plain - at < DRAIN_AT && is_literal(s[plain]) { plain += 1 }
+        k.text.push_bytes(s[at..plain])
+        at = plain
+        if at < s.len && !is_literal(s[at]) { at += k.escape(s[at..]) }
+        k.settle()
+    }
+    k.text.push_byte('"')
+}
+
+@inline
+priv fn is_literal(b: u8) -> bool { b >= ' ' && b <= '~' && b != '"' && b != '\\' }
+
+/// Writes the first character of `s`, which is not literal, and returns its length in UTF-8.
+priv fn Canon.escape(mut k: Canon, s: [u8]) -> u64 {
+    let b = s[0]
+    if b == '"' || b == '\\' {
+        k.text.push_byte('\\')
+        k.text.push_byte(b)
+        return 1
+    }
+    if b < 0x80 {
+        k.unit(b.to_u32())
+        return 1
+    }
+    let len: u64 = if b < 0xE0 { 2 } else if b < 0xF0 { 3 } else { 4 }
+    let scalar = b.to_u32() & (if len == 2 { 0x1Fu32 } else if len == 3 { 0x0F } else { 0x07 })
+    for i in 1..len { scalar = (scalar << 6) | (s[i].to_u32() & 0x3F) }
+    if scalar < 0x1_0000 {
+        k.unit(scalar)
+    } else {
+        k.unit(0xD800 + ((scalar - 0x1_0000) >> 10))
+        k.unit(0xDC00 + ((scalar - 0x1_0000) & 0x3FF))
+    }
+    len
+}
+
+priv fn Canon.unit(mut k: Canon, unit: u32) {
+    k.text.push_str("\\u")
+    k.text.push_hex(unit.to_u64(), 4, .Lower)
+}
+
+/// Appends text that is already canonical, as one value.
+pub fn Canon.raw(mut k: Canon, value: [u8]) {
+    k.separate()
+    k.text.push_bytes(value)
+}
+
+/// Ends an output line. Only a writer of lines uses it.
+pub fn Canon.end_line(mut k: Canon) {
+    k.text.push_byte('\n')
+    k.follows = false
+}
+
+/// Forgets the text, which has been written out.
+pub fn Canon.clear_text(mut k: Canon) { k.text.clear() }

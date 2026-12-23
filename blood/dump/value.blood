@@ -1,0 +1,436 @@
+/// Property values in canonical form.
+namespace dump
+
+/// What an export's values refer to. `Copy`: pass it by value.
+@derive(Copy)
+pub struct Source {
+    pub read: uasset.Read
+    pub package: view uasset.Package
+    pub details: view uasset.Details
+    pub export: u32
+}
+
+pub fn Source.of(w: view uasset.Decoder, input: [u8], export: u32) -> Source from { w, input } {
+    Source { read: w.doc.read(input, w.pack.names, w.types), package: w.pack, details: w.details, export }
+}
+
+/// The path of the export, which only messages need as text of its own.
+fn Source.object(s: Source) -> str {
+    let path = std.bytes.Bytes.new()
+    let _ = s.package.push_path(s.read.input, uasset.PackageIndex.of_export(s.export), mut path)
+    std.text.from_utf8_lossy(path.view_of())
+}
+
+pub fn write_value(mut k: Canon, s: Source, at: u32) {
+    match s.read.value(at) {
+        .Bool(v) => {
+            k.open_tag("bool")
+            k.bool(v)
+        }
+        .Int(v) => {
+            k.open_tag("int")
+            k.i64(v)
+        }
+        .UInt(v) => {
+            k.open_tag("uint")
+            k.u64(v)
+        }
+        .Float(bits) => {
+            k.open_tag("float")
+            k.f32_bits(bits)
+        }
+        .Double(bits) => {
+            k.open_tag("double")
+            k.f64_bits(bits)
+        }
+        .DateTime(ticks) => {
+            k.open_tag("date_time")
+            k.i64(ticks)
+        }
+        .Name(name) => {
+            k.open_tag("name")
+            write_name(mut k, name)
+        }
+        .Enum(name) => {
+            k.open_tag("enum")
+            write_name(mut k, name)
+        }
+        .Object(index) => {
+            k.open_tag("object_ref")
+            write_index(mut k, uasset.PackageIndex { raw: index })
+        }
+        .Str(text) => {
+            k.open_tag("string")
+            k.string(s.read.text(text))
+        }
+        .SoftPath(text) => {
+            k.open_tag("soft_object_path")
+            k.string(s.read.text(text))
+        }
+        .ListedPath(index) => {
+            k.open_tag("soft_object_path")
+            let path = std.bytes.Bytes.new()
+            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut path)
+            k.string(path.view_of())
+        }
+        .Guid(guid) => {
+            k.open_tag("guid")
+            write_guid(mut k, guid)
+        }
+        .Color(c) => {
+            k.open_tag("color")
+            k.open()
+            k.u32(c.r.to_u32())
+            k.u32(c.g.to_u32())
+            k.u32(c.b.to_u32())
+            k.u32(c.a.to_u32())
+            k.close()
+        }
+        .LinearColor(c) => {
+            k.open_tag("linear_color")
+            k.open()
+            k.f32_bits(c.r)
+            k.f32_bits(c.g)
+            k.f32_bits(c.b)
+            k.f32_bits(c.a)
+            k.close()
+        }
+        .IntPoint { x, y } => {
+            k.open_tag("int_point")
+            k.open()
+            k.i32(x)
+            k.i32(y)
+            k.close()
+        }
+        .Vector(v) => {
+            k.open_tag("vector")
+            write_triple(mut k, v)
+        }
+        .Rotator(v) => {
+            k.open_tag("rotator")
+            write_triple(mut k, v)
+        }
+        .FrameRange { lower, upper } => {
+            k.open_tag("frame_range")
+            k.open()
+            write_bound(mut k, lower)
+            write_bound(mut k, upper)
+            k.close()
+        }
+        .RowHandle { table, row } => {
+            k.open_tag("data_table_row_handle")
+            k.open()
+            write_index(mut k, uasset.PackageIndex { raw: table })
+            write_name(mut k, row)
+            k.close()
+        }
+        .Array(items) => {
+            k.open_tag("array")
+            write_items(mut k, s, items)
+        }
+        .Set(items) => {
+            k.open_tag("set")
+            write_items(mut k, s, items)
+        }
+        .Map(entries) => {
+            k.open_tag("map")
+            k.open()
+            let it = entries
+            while it.next(s.read) is .Some(entry) {
+                k.open()
+                write_value(mut k, s, entry.key)
+                write_value(mut k, s, entry.value)
+                k.close()
+            }
+            k.close()
+        }
+        .Packed(packed) => {
+            k.open_tag("array")
+            write_packed(mut k, s.read, packed)
+        }
+        .Stream(stream) => {
+            k.open_tag("struct")
+            write_stream(mut k, s, stream)
+        }
+        .Fields(fields) => {
+            k.open_tag("native_struct")
+            k.open()
+            let it = fields
+            while it.next(s.read) is .Some(field) {
+                k.open()
+                k.string(s.read.text(field.name))
+                write_value(mut k, s, field.value)
+                k.close()
+            }
+            k.close()
+        }
+        .Instance(instance) => {
+            k.open_tag("instanced_struct")
+            k.open()
+            write_index(mut k, uasset.PackageIndex { raw: instance.object })
+            write_span(mut k, instance.at, instance.len)
+            if instance.value is .Some(value) { write_value(mut k, s, value) } else { k.null() }
+            k.close()
+        }
+        .FText(text) => {
+            k.open_tag("text")
+            write_ftext(mut k, s, text)
+        }
+        .Raw(raw) => {
+            k.open_tag("raw")
+            write_reason(mut k, s, raw)
+        }
+    }
+    k.close()
+}
+
+priv fn write_items(mut k: Canon, s: Source, items: uasset.Items) {
+    k.open()
+    let it = items
+    while it.next(s.read) is .Some(at) { write_value(mut k, s, at) }
+    k.close()
+}
+
+priv fn write_packed(mut k: Canon, r: uasset.Read, p: uasset.Packed) {
+    k.open()
+    for i in 0..p.count {
+        match p.get(r, i) {
+            .Some(.Int(v)) => {
+                k.open_tag("int")
+                k.i64(v)
+            }
+            .Some(.UInt(v)) => {
+                k.open_tag("uint")
+                k.u64(v)
+            }
+            .Some(.Float(bits)) => {
+                k.open_tag("float")
+                k.f32_bits(bits)
+            }
+            .Some(.Double(bits)) => {
+                k.open_tag("double")
+                k.f64_bits(bits)
+            }
+            .Some(.Object(index)) => {
+                k.open_tag("object_ref")
+                write_index(mut k, uasset.PackageIndex { raw: index })
+            }
+            .Some(.Guid(guid)) => {
+                k.open_tag("guid")
+                write_guid(mut k, guid)
+            }
+            _ => k.open(),
+        }
+        k.close()
+    }
+    k.close()
+}
+
+pub fn write_span(mut k: Canon, at: u32, len: u32) {
+    k.open()
+    k.u32(at)
+    k.u32(len)
+    k.close()
+}
+
+priv fn write_triple(mut k: Canon, t: uasset.Triple) {
+    k.open()
+    k.f64_bits(t.x)
+    k.f64_bits(t.y)
+    k.f64_bits(t.z)
+    k.close()
+}
+
+priv fn write_bound(mut k: Canon, b: uasset.Bound) {
+    k.open()
+    k.word(match b.kind {
+        .Exclusive => "exclusive",
+        .Inclusive => "inclusive",
+        .Open => "open",
+    })
+    k.i32(b.value)
+    k.close()
+}
+
+/// The property stream at node `at`.
+pub fn write_stream_at(mut k: Canon, s: Source, at: u32) {
+    if s.read.value(at) is .Stream(stream) { write_stream(mut k, s, stream) } else { k.null() }
+}
+
+priv fn write_stream(mut k: Canon, s: Source, stream: uasset.Stream) {
+    k.open()
+    if stream.class is .Some(class) {
+        k.open()
+        k.u32(class.flags.to_u32())
+        write_byte(mut k, class.operation)
+        k.close()
+    } else { k.null() }
+    k.open()
+    let it = stream
+    while it.next(s.read) is .Some(record) { write_record(mut k, s, record) }
+    k.close()
+    write_span(mut k, stream.terminator, 8)
+    k.close()
+}
+
+priv fn write_byte(mut k: Canon, v: Option<u8>) { if v is .Some(b) { k.u32(b.to_u32()) } else { k.null() } }
+
+priv fn write_record(mut k: Canon, s: Source, record: uasset.Record) {
+    let tag = record.tag
+    k.open()
+    write_name(mut k, tag.name)
+    write_type(mut k, s.read.types, tag.type_id)
+    if tag.extra == 0 {
+        k.u32(0)
+        k.u32(tag.flags.to_u32())
+        k.null()
+        k.null()
+        k.null()
+    } else {
+        write_extra(mut k, s.read.extra(record), tag.flags)
+    }
+    write_span(mut k, tag.at, tag.len)
+    write_value(mut k, s, record.value)
+    k.close()
+}
+
+/// The fields from the array index to the extensions.
+priv fn write_extra(mut k: Canon, e: uasset.Extra, flags: u8) {
+    k.i32(e.array_index)
+    k.u32(flags.to_u32())
+    write_maybe_guid(mut k, e.property_guid)
+    write_maybe_guid(mut k, e.struct_guid)
+    let .Some(x) = e.extensions else {
+        k.null()
+        return
+    }
+    k.open()
+    k.u32(x.flags.to_u32())
+    write_byte(mut k, x.operation)
+    if x.logic is .Some(logic) { k.bool(logic) } else { k.null() }
+    k.close()
+}
+
+pub fn write_maybe_guid(mut k: Canon, guid: Option<uasset.Guid>) {
+    if guid is .Some(g) { write_guid(mut k, g) } else { k.null() }
+}
+
+priv fn write_type(mut k: Canon, types: uasset.Types, id: uasset.TypeId) {
+    k.open()
+    write_name(mut k, types.name(id))
+    k.open()
+    for i in 0..types.param_count(id) {
+        if types.param(id, i) is .Some(param) { write_type(mut k, types, param) }
+    }
+    k.close()
+    k.close()
+}
+
+/// The text at node `at`.
+pub fn write_ftext_at(mut k: Canon, s: Source, at: u32) {
+    if s.read.value(at) is .FText(text) { write_ftext(mut k, s, text) } else { k.null() }
+}
+
+priv fn write_ftext(mut k: Canon, s: Source, text: uasset.FText) {
+    k.open()
+    k.string(s.read.text(text.source))
+    match text.history {
+        .None => k.open_tag("none"),
+        .Base => {
+            k.open_tag("base")
+            for i in 0u32..3 { write_part(mut k, s, text, i) }
+        }
+        .StringTableEntry => {
+            k.open_tag("string_table_entry")
+            for i in 0u32..2 { write_part(mut k, s, text, i) }
+        }
+        .NamedFormat => {
+            k.open_tag("named_format")
+            write_format(mut k, s, text)
+        }
+        .OrderedFormat => {
+            k.open_tag("ordered_format")
+            write_format(mut k, s, text)
+        }
+    }
+    k.close()
+    k.close()
+}
+
+priv fn write_part(mut k: Canon, s: Source, text: uasset.FText, i: u32) {
+    if text.part(s.read, i) is .Some(at) && s.read.value(at) is .Str(part) {
+        k.string(s.read.text(part))
+    } else { k.null() }
+}
+
+/// The format and its arguments.
+priv fn write_format(mut k: Canon, s: Source, text: uasset.FText) {
+    if text.part(s.read, 0) is .Some(at) { write_ftext_at(mut k, s, at) } else { k.null() }
+    k.open()
+    let args = text.args(s.read)
+    while args.next(s.read) is .Some(arg) {
+        if arg.name is .Some(name) {
+            k.open()
+            k.string(s.read.text(name))
+            write_arg(mut k, s, arg)
+            k.close()
+        } else { write_arg(mut k, s, arg) }
+    }
+    k.close()
+}
+
+priv fn write_arg(mut k: Canon, s: Source, arg: uasset.Arg) {
+    k.open_tag(match arg.kind {
+        .Int => "int",
+        .UInt => "uint",
+        .Float => "float",
+        .Double => "double",
+        .Text => "text",
+        .Gender => "gender",
+    })
+    match s.read.value(arg.value) {
+        .Int(v) => k.i64(v),
+        .UInt(v) => k.u64(v),
+        .Float(bits) => k.f32_bits(bits),
+        .Double(bits) => k.f64_bits(bits),
+        .FText(text) => write_ftext(mut k, s, text),
+        _ => k.null(),
+    }
+    k.close()
+}
+
+priv fn write_reason(mut k: Canon, s: Source, raw: uasset.Raw) {
+    match raw.reason {
+        .NotRequested => k.open_tag("not_requested"),
+        .UnsupportedType => k.open_tag("unsupported_type"),
+        .LegacyElementWithoutType => k.open_tag("legacy_container_element_without_type_information"),
+        .UnsupportedTextHistory => {
+            k.open_tag("unsupported_text_history")
+            k.i32(raw.history.to_i32())
+        }
+        .Rejected => {
+            k.open_tag("decoder_rejected")
+            write_detail(mut k, s, raw)
+        }
+        .LegacyRejected => {
+            k.open_tag("legacy_decoder_rejected")
+            write_detail(mut k, s, raw)
+        }
+        .FeatureUnavailable => {
+            k.open_tag("feature_unavailable_for_engine_version")
+            write_detail(mut k, s, raw)
+        }
+    }
+    k.close()
+}
+
+@inline(never)
+priv fn write_detail(mut k: Canon, s: Source, raw: uasset.Raw) {
+    if raw.instance is .Some(type_index) {
+        k.string(s.package.instance_detail(s.read.input, type_index))
+        return
+    }
+    let object = s.object()
+    let scene = uasset.Scene { input: s.read.input, names: s.read.names, pool: s.read.doc.pool, object }
+    k.string(scene.raw_detail(raw, s.read.doc, s.package))
+}

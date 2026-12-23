@@ -1,0 +1,173 @@
+/// Values written by hand-made serializers that hold other values.
+///
+/// Instanced structs, property bags and Niagara variables have files of their own.
+namespace uasset
+
+/// Whether [[Decoder.locator]] reads this type in this package.
+pub fn Decoder.has_locator(w: Decoder, t: TypeId) -> bool {
+    let v = w.pack.summary.versions
+    if v.ue5 < ue5.COMPLETE_TYPE_NAME || v.ue5 > LATEST_UE5 { return false }
+    let .Some(identity) = w.types.param(t, 0) else { return false }
+    let .Some(module) = w.types.param(identity, 0) else { return false }
+    w.types.sym(identity) == .UniversalObjectLocatorFragment && w.types.sym(module) == .ScriptUniversalObjectLocator
+}
+
+/// Universal object locators. A probe.
+pub fn Decoder.locator(mut w: Decoder, mut c: cursor.Cur, t: TypeId, scope: Scope) -> bool {
+    if scope.depth >= MAX_VALUE_DEPTH || !w.has_locator(t) { return false }
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_locator(mut probe, scope)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_locator(mut w: Decoder, mut c: cursor.Cur, scope: Scope) -> bool fails { Failure } {
+    let at = w.doc.open_fields()
+    w.member("FragmentTypeID")?
+    let id = c.name(.Whole)?
+    w.doc.name(id)
+    match w.pack.names.sym(id) {
+        .None_ => {}
+        .Subobj | .Uobj | .Actor | .Asset | .Animinst => {
+            w.member("Payload")?
+            let nested = w.nested(scope)
+            if !w.stream(mut c, .Other, nested)? { return false }
+        }
+        // A plugin's fragment may be native, and nothing in the file says so or how long it is.
+        _ => return false,
+    }
+    w.doc.close(at)
+    true
+}
+
+/// Delegates of the four property types. A probe.
+pub fn Decoder.delegate(mut w: Decoder, mut c: cursor.Cur, kind: Sym) -> bool {
+    let many = match kind {
+        .DelegateProperty => false,
+        .MulticastDelegateProperty | .MulticastInlineDelegateProperty | .MulticastSparseDelegateProperty => true,
+        _ => return false,
+    }
+    if !w.pack.summary.versions.has_known_serializers() { return false }
+    let form = w.binding_form()
+    let m = w.mark()
+    let probe = c
+    let read = try { if many { w.read_bindings(mut probe, form)? } else { w.read_binding(mut probe, form)? } }
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+/// How a delegate says that it carries a payload, whose format is not known.
+@derive(Copy, Eq)
+priv enum BindingForm { NoPayload, Flag, NameSuffix }
+
+priv fn Decoder.binding_form(w: Decoder) -> BindingForm {
+    let version = w.pack.summary.custom_version(.FortniteMain) ?? -1
+    if version < 262 { .NoPayload } else if version == 262 { .Flag } else { .NameSuffix }
+}
+
+priv fn Decoder.read_bindings(mut w: Decoder, mut c: cursor.Cur, form: BindingForm) -> bool fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, 12, .Whole)?
+    let at = w.doc.open_fields()
+    w.member("InvocationList")?
+    let list = w.doc.open_array(count)
+    for _ in 0..count { if !w.read_binding(mut c, form)? { return false } }
+    w.doc.close(list)
+    w.doc.close(at)
+    true
+}
+
+priv fn Decoder.read_binding(mut w: Decoder, mut c: cursor.Cur, form: BindingForm) -> bool fails { Failure } {
+    let object = c.i32(.Whole)?
+    let function = c.name(.Whole)?
+    if !w.pack.has_index(PackageIndex { raw: object }) || !w.pack.names.has(function) { return false }
+    match form {
+        .NoPayload => {}
+        .Flag => if c.bool(.Whole)? { return false },
+        .NameSuffix => {
+            let text = w.pack.names.base(c.input(), function) ?? b""
+            if function.number == 0 && std.bytes.ends_with(text, b"[bHasPayload]") { return false }
+        }
+    }
+    let at = w.doc.open_fields()
+    w.member("Object")?
+    w.doc.object(object)
+    w.member("FunctionName")?
+    w.doc.name(function)
+    w.doc.close(at)
+    true
+}
+
+/// An `FFieldPath`. A probe.
+pub fn Decoder.field_path(mut w: Decoder, mut c: cursor.Cur) -> bool {
+    // Older paths save their owner differently.
+    let has_owner = w.pack.summary.has_custom(.FortniteMain, 33) || w.pack.summary.has_custom(.Release, 30)
+    if !has_owner || !w.pack.summary.versions.has_known_serializers() { return false }
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_field_path(mut probe)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_field_path(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, 8, .Whole)?
+    let at = w.doc.open_fields()
+    w.member("Path")?
+    let path = w.doc.open_array(count)
+    for _ in 0..count {
+        let name = c.name(.Whole)?
+        if !w.pack.names.has(name) { return false }
+        w.doc.name(name)
+    }
+    w.doc.close(path)
+    let owner = c.i32(.Whole)?
+    if !w.pack.has_index(PackageIndex { raw: owner }) { return false }
+    w.member("Owner")?
+    w.doc.object(owner)
+    w.doc.close(at)
+    true
+}
+
+/// An optional's flag and value. A probe.
+pub fn Decoder.optional(mut w: Decoder, mut c: cursor.Cur, t: TypeId, written: Written, scope: Scope) -> bool {
+    // Before complete type names a set optional holds a second tag.
+    let v = w.pack.summary.versions
+    if v.ue5 < ue5.COMPLETE_TYPE_NAME || v.ue5 > LATEST_UE5 || scope.depth >= MAX_VALUE_DEPTH { return false }
+    if w.types.param_count(t) != 1 { return false }
+    let .Some(inner) = w.types.param(t, 0) else { return false }
+    let name = w.types.name(inner)
+    if name.number != 0 || !w.pack.names.has(name) { return false }
+
+    // Formatted texts in an optional are read at once and not only when the record is tried again.
+    let lends_budget = w.text_budget is .None
+    if lends_budget { w.text_budget = .Some(MAX_ALLOCATION) }
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_optional(mut probe, inner, written, scope)
+    if lends_budget { w.text_budget = .None }
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+priv fn Decoder.read_optional(mut w: Decoder, mut c: cursor.Cur, inner: TypeId, written: Written, scope: Scope) -> bool fails { Failure } {
+    let at = w.doc.open_fields()
+    w.member("IsSet")?
+    let is_set = c.bool(.Whole)?
+    w.doc.bool(is_set)
+    if is_set {
+        w.member("Value")?
+        if w.types.sym(inner) == .BoolProperty {
+            let value = c.u8(.Whole)?
+            if value > 1 { return false }
+            w.doc.bool(value == 1)
+        } else {
+            let nested = w.nested(scope)
+            if !w.element(mut c, inner, written, nested)? { return false }
+        }
+    }
+    w.doc.close(at)
+    true
+}

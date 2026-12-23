@@ -1,0 +1,339 @@
+/// The compiled script of a Blueprint function, read only for its text literals.
+///
+/// The bytes are a sequence of expressions, each a token and its operands, as `ScriptSerialization.h`
+/// saves them. Operands can be expressions, so the walk keeps the open ones in a list of its own: how
+/// deep a script nests then costs no stack.
+namespace uasset
+
+pub const MAX_SCRIPT_DEPTH: u64 = 512
+
+/// The path of a field inside its owner has at most this many names.
+priv const MAX_PATH_NAMES: i32 = 64
+
+/// `EExprToken`, only the ones the walk treats by name.
+namespace uasset.script_token
+
+pub const STRING: u8 = 0x1F
+pub const UNICODE_STRING: u8 = 0x34
+pub const END_OF_SCRIPT: u8 = 0x53
+
+namespace uasset
+
+/// What one token saves after itself, one step at a time.
+@derive(Copy, Eq, Show)
+enum Operand {
+    /// Nothing more: the expression is complete.
+    Done
+    /// An expression.
+    Value
+    /// Expressions up to and including the one that is this token.
+    Until { token: u8 }
+    Object
+    Name
+    /// The path of a property and, in most versions, the struct it is in.
+    Path
+    Skip { bytes: u8 }
+    /// Bytes that double since large world coordinates.
+    Coordinates { bytes: u8 }
+    Byte
+    String
+    UnicodeString
+    Text
+    /// The target of an array assignment, which was a property once.
+    ArrayTarget
+    /// The number of cases of a switch.
+    CaseCount
+    /// The cases, a value and an offset and a result each, and the default result.
+    Cases
+}
+
+/// The operands of a token, or nothing for one that Unreal does not save.
+priv fn operands(token: u8) -> Option<[Operand; 5]> {
+    let none: [Operand; 5] = [.Done; 5]
+    let list: [Operand; 5] = match token {
+        // Tokens that stand alone: `Nothing`, `Self`, small constants, the ends of lists, tracing.
+        0x0B | 0x15 | 0x16 | 0x17 | 0x25 | 0x26 | 0x27 | 0x28 | 0x2A | 0x2D | 0x30 | 0x32 | 0x3A | 0x3C | 0x3E
+        | 0x40 | 0x4A | 0x4D | 0x50 | 0x53 | 0x5A | 0x5E | 0x66 | 0x73 => none,
+        // Variables, and `PropertyConst`.
+        0x00 | 0x01 | 0x02 | 0x33 | 0x48 | 0x6C => [.Path, .Done, .Done, .Done, .Done],
+        // `Return`, jumps and wrappers around one expression.
+        0x04 | 0x4E | 0x4F | 0x51 | 0x5D | 0x67 | 0x6D | 0x72 => [.Value, .Done, .Done, .Done, .Done],
+        // `Jump`, `PushExecutionFlow`, `SkipOffsetConst`, `NothingInt32`, `IntConst`, `FloatConst`.
+        0x06 | 0x4C | 0x5B | 0x0C | 0x1D | 0x1E => [.Skip(4), .Done, .Done, .Done, .Done],
+        // `JumpIfNot` and `Skip`.
+        0x07 | 0x18 => [.Skip(4), .Value, .Done, .Done, .Done],
+        // `Assert`: a line and a flag.
+        0x09 => [.Skip(3), .Value, .Done, .Done, .Done],
+        // `Let`.
+        0x0F => [.Path, .Value, .Value, .Done, .Done],
+        // The other assignments, `AddMulticastDelegate`, `RemoveMulticastDelegate`, `ArrayGetByRef`.
+        0x14 | 0x43 | 0x44 | 0x5C | 0x5F | 0x60 | 0x62 | 0x6B => [.Value, .Value, .Done, .Done, .Done],
+        // `LetValueOnPersistentFrame` and `StructMemberContext`.
+        0x42 | 0x64 => [.Path, .Value, .Done, .Done, .Done],
+        // `BitFieldConst`.
+        0x11 => [.Path, .Skip(1), .Done, .Done, .Done],
+        // Casts to a class or an interface.
+        0x13 | 0x2E | 0x52 | 0x54 | 0x55 => [.Object, .Value, .Done, .Done, .Done],
+        // `Cast`: the conversion.
+        0x38 => [.Byte, .Value, .Done, .Done, .Done],
+        // `ClassContext`, `Context` and `ContextFailSilent`.
+        0x12 | 0x19 | 0x1A => [.Value, .Skip(4), .Path, .Value, .Done],
+        // Calls by name.
+        0x1B | 0x45 => [.Name, .Until(0x16), .Done, .Done, .Done],
+        // Calls of a known function.
+        0x1C | 0x46 | 0x63 | 0x68 => [.Object, .Until(0x16), .Done, .Done, .Done],
+        0x1F => [.String, .Done, .Done, .Done, .Done],
+        0x34 => [.UnicodeString, .Done, .Done, .Done, .Done],
+        0x29 => [.Text, .Done, .Done, .Done, .Done],
+        // `ObjectConst`.
+        0x20 => [.Object, .Done, .Done, .Done, .Done],
+        // `NameConst` and `InstanceDelegate`.
+        0x21 | 0x4B => [.Name, .Done, .Done, .Done, .Done],
+        // `RotationConst`, `VectorConst` and `TransformConst`.
+        0x22 | 0x23 => [.Coordinates(12), .Done, .Done, .Done, .Done],
+        0x2B => [.Coordinates(40), .Done, .Done, .Done, .Done],
+        // `Vector3fConst`.
+        0x41 => [.Skip(12), .Done, .Done, .Done, .Done],
+        // `ByteConst` and `IntConstByte`.
+        0x24 | 0x2C => [.Skip(1), .Done, .Done, .Done, .Done],
+        // `Int64Const`, `UInt64Const` and `DoubleConst`.
+        0x35 | 0x36 | 0x37 => [.Skip(8), .Done, .Done, .Done, .Done],
+        // `StructConst`.
+        0x2F => [.Object, .Skip(4), .Until(0x30), .Done, .Done],
+        // `SetArray`, `SetSet` and `SetMap`.
+        0x31 => [.ArrayTarget, .Until(0x32), .Done, .Done, .Done],
+        0x39 => [.Value, .Skip(4), .Until(0x3A), .Done, .Done],
+        0x3B => [.Value, .Skip(4), .Until(0x3C), .Done, .Done],
+        // `SetConst`, `MapConst` and `ArrayConst`.
+        0x3D => [.Path, .Skip(4), .Until(0x3E), .Done, .Done],
+        0x3F => [.Path, .Path, .Skip(4), .Until(0x40), .Done],
+        0x65 => [.Path, .Skip(4), .Until(0x66), .Done, .Done],
+        // `BindDelegate`.
+        0x61 => [.Name, .Value, .Value, .Done, .Done],
+        // `SwitchValue`.
+        0x69 => [.CaseCount, .Skip(4), .Value, .Cases, .Done],
+        // `AutoRtfmTransact` and `AutoRtfmStopTransact`.
+        0x70 => [.Skip(4), .Skip(4), .Until(0x71), .Done, .Done],
+        0x71 => [.Skip(5), .Done, .Done, .Done, .Done],
+        _ => { return .None }
+    }
+    .Some(list)
+}
+
+/// What the versions of a package decide about its scripts.
+@derive(Copy)
+priv struct ScriptLayout {
+    large_world: bool
+    path_owner: bool
+    /// Texts can have translator notes, which moved the later kinds of literals up by one.
+    text_notes: bool
+    array_target_value: bool
+}
+
+priv fn Summary.script_layout(s: Summary) -> ScriptLayout {
+    ScriptLayout {
+        large_world: s.versions.is_ue5(ue5.LARGE_WORLD_COORDINATES)
+        path_owner: s.has_custom(.Release, 30) || s.has_custom(.FortniteMain, 33)
+        text_notes: s.has_custom(.FortniteMain, 260)
+        array_target_value: s.versions.is_ue4(ue4.CHANGE_SETARRAY_BYTECODE)
+    }
+}
+
+/// An expression whose operands are not all read.
+@derive(Copy)
+struct Expression {
+    token: u8
+    operands: [Operand; 5]
+    step: u8 = 0
+    /// Whether `Until` has read an expression yet.
+    started: bool = false
+    /// The parts of a switch's cases that are still to come, the default included.
+    parts: u32 = 0
+}
+
+/// Reads a whole script and keeps its texts. `c` spans exactly the script.
+fn Decoder.script(mut w: Decoder, move c: cursor.Cur) -> Rows fails { Failure } {
+    let from = w.details.texts.len().to_u32()
+    let start = c.at()
+    let read = try w.expressions(mut c, mut start)
+    if read is .Err(failure) {
+        // A failed read is named by where it started, and the sentences of the walk name that themselves.
+        if failure.fault.archive_kind() is .Some(_) { w.doc.trail.push(.Position { field: .Script, at: start }) }
+        fail failure
+    }
+    Rows { from, to: w.details.texts.len().to_u32() }
+}
+
+/// `start` follows the reads: after a failed one it is where that read began.
+priv fn Decoder.expressions(mut w: Decoder, mut c: cursor.Cur, mut start: u32) fails { Failure } {
+    let layout = w.pack.summary.script_layout()
+    let open: Vec<Expression> = []
+    let last: u8 = script_token.END_OF_SCRIPT
+    while c.left() != 0 || !open.is_empty() {
+        if open.len() >= MAX_SCRIPT_DEPTH { fail c.fault(.ScriptDepth, .Whole) }
+        start = c.at()
+        let token = c.u8(.Whole)?
+        let .Some(list) = operands(token) else { fail c.fault_at(start.to_u64(), .ScriptToken(token), .Whole) }
+        open.push(Expression { token, operands: list })
+        // Finish every expression that needs no further one inside it.
+        while !open.is_empty() {
+            let top = open.len() - 1
+            let e = open[top]
+            let needs_more = w.advance_script(mut c, mut start, mut e, last, layout)?
+            open[top] = e
+            if needs_more { break }
+            last = e.token
+            open.truncate(top)
+        }
+    }
+    if last != script_token.END_OF_SCRIPT { fail c.fault(.ScriptEnd, .Whole) }
+}
+
+/// Reads operands of `e` until it is complete, or returns true when the next one is an expression.
+/// `last` is the token of the expression that was completed before.
+priv fn Decoder.advance_script(mut w: Decoder, mut c: cursor.Cur, mut start: u32, mut e: Expression, last: u8, layout: ScriptLayout) -> bool fails { Failure } {
+    while e.step < 5 {
+        let operand = e.operands[e.step.to_u64()]
+        start = c.at()
+        match operand {
+            .Done => { return false }
+            .Value => {
+                e.step += 1
+                return true
+            }
+            .Until(token) => {
+                if !e.started || last != token {
+                    e.started = true
+                    return true
+                }
+            }
+            .Object => { let _ = c.i32(.Whole)? }
+            .Name => { let _ = c.name(.Whole)? }
+            .Path => script_path(mut c, mut start, layout)?,
+            .Skip(bytes) => c.skip(bytes.to_u64(), .Whole)?,
+            .Coordinates(bytes) => c.skip(if layout.large_world { bytes.to_u64() * 2 } else { bytes.to_u64() }, .Whole)?,
+            .Byte => { let _ = c.u8(.Whole)? }
+            .String | .UnicodeString => skip_script_string(mut c, mut start, operand == .UnicodeString)?,
+            .Text => w.script_text(mut c, mut start, layout)?,
+            .ArrayTarget => {
+                if layout.array_target_value {
+                    e.step += 1
+                    return true
+                }
+                script_path(mut c, mut start, layout)?
+            }
+            .CaseCount => { e.parts = c.u16(.Whole)?.to_u32() * 3 + 1 }
+            .Cases => {
+                // Counted back from the default, the parts of each case are a result, an offset and a value.
+                while e.parts > 0 {
+                    e.parts -= 1
+                    if e.parts % 3 != 2 { return true }
+                    start = c.at()
+                    c.skip(4, .Whole)?
+                }
+            }
+        }
+        e.step += 1
+    }
+    false
+}
+
+priv fn script_path(mut c: cursor.Cur, mut start: u32, layout: ScriptLayout) fails { Failure } {
+    start = c.at()
+    let count = c.i32(.Whole)?
+    if count < 0 || count > MAX_PATH_NAMES { fail c.fault(.ScriptFieldPath(count), .Whole) }
+    for _ in 0..count {
+        start = c.at()
+        let _ = c.name(.Whole)?
+    }
+    if layout.path_owner {
+        start = c.at()
+        let _ = c.i32(.Whole)?
+    }
+}
+
+/// Moves past a string and its null, and fails exactly when reading it would. `start` is then where the
+/// null was. A string without an end is refused as that, whatever its units are.
+priv fn skip_script_string(mut c: cursor.Cur, mut start: u32, wide: bool) fails { Failure } {
+    if !wide {
+        c.skip(std.bytes.find_byte(c.rest(), 0, c.left().to_u64(), 0), .Whole)?
+        start = c.at()
+        let _ = c.u8(.Whole)?
+        return
+    }
+    let is_valid = true
+    let after_high = false
+    loop {
+        start = c.at()
+        let unit = c.u16(.Whole)?
+        // A low surrogate stands after a high one and nowhere else.
+        if (unit >= 0xDC00 && unit < 0xE000) != after_high { is_valid = false }
+        if unit == 0 { break }
+        after_high = unit >= 0xD800 && unit < 0xDC00
+    }
+    if !is_valid { fail c.fault(.ScriptUtf16, .Whole) }
+}
+
+/// Reads a string up to its null: Latin-1 or, when `wide`, UTF-16.
+priv fn Decoder.script_string(mut w: Decoder, mut c: cursor.Cur, mut start: u32, wide: bool) -> Text fails { Failure } {
+    let from = c.at()
+    skip_script_string(mut c, mut start, wide)?
+    let bytes = c.input()[from.to_u64()..start.to_u64()]
+    if wide {
+        let units: Vec<u16> = []
+        for i in 0..bytes.len / 2 { units.push(bytes[i * 2].to_u16() | (bytes[i * 2 + 1].to_u16() << 8)) }
+        let read = try std.utf16.utf16_to_utf8_strict(units.view_of())
+        let .Ok(text) = read else { fail c.fault(.ScriptUtf16, .Whole) }
+        return w.doc.pool.add(text)?
+    }
+    if std.bytes.is_ascii(bytes) { return Text { start: from, len: start - from } }
+    let text = std.bytes.Bytes.new()
+    for byte in bytes { let _ = text.push_scalar(byte.to_u32()) }
+    w.doc.pool.add_bytes(text.view_of())?
+}
+
+/// Reads an operand of a text literal, which the compiler always writes as a string constant.
+priv fn Decoder.script_operand(mut w: Decoder, mut c: cursor.Cur, mut start: u32) -> Text fails { Failure } {
+    start = c.at()
+    let token = c.u8(.Whole)?
+    if token != script_token.STRING && token != script_token.UNICODE_STRING { fail c.fault(.ScriptOperand(token), .Whole) }
+    w.script_string(mut c, mut start, token == script_token.UNICODE_STRING)?
+}
+
+/// Reads a text literal and keeps it, unless it is the empty one.
+priv fn Decoder.script_text(mut w: Decoder, mut c: cursor.Cur, mut start: u32, layout: ScriptLayout) fails { Failure } {
+    let saved = c.u8(.Whole)?
+    let has_notes = layout.text_notes && saved == 2
+    // The kind in the older numbering.
+    let kind = if layout.text_notes && saved >= 2 { saved - 1 } else { saved }
+    if kind > 4 { fail c.fault(.ScriptText(saved), .Whole) }
+    let node = match kind {
+        0 => { return }
+        1 => {
+            let source = w.script_operand(mut c, mut start)?
+            let key = w.script_operand(mut c, mut start)?
+            let space = w.script_operand(mut c, mut start)?
+            let notes = if has_notes { w.script_operand(mut c, mut start)? } else { Text.empty() }
+            w.keyed_text(space, key, source, notes)
+        }
+        2 | 3 => {
+            let source = w.script_operand(mut c, mut start)?
+            w.unkeyed_text(source)
+        }
+        _ => {
+            start = c.at()
+            let _ = c.i32(.Whole)?
+            let table = w.script_operand(mut c, mut start)?
+            let key = w.script_operand(mut c, mut start)?
+            w.table_text(table, key)
+        }
+    }
+    w.details.texts.push(node)
+}
+
+/// Two upper-case digits.
+fn hex_byte(v: u8) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(v.to_u64(), 2, .Upper)
+    std.text.from_utf8_lossy(out.view_of())
+}

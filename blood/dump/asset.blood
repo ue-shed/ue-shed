@@ -1,0 +1,343 @@
+/// Decoded exports in canonical form.
+namespace dump
+
+pub fn write_asset(mut k: Canon, s: Source, asset: uasset.Asset, mut path: std.bytes.Bytes) {
+    match asset {
+        .DataTable(t) => {
+            k.open_tag("data_table")
+            k.open()
+            k.word(if t.composite { "composite" } else { "plain" })
+            write_object_path(mut k, s, mut path)
+            write_maybe_guid(mut k, t.guid)
+            write_maybe_path(mut k, s, t.row_struct, mut path)
+            k.open()
+            for parent in s.details.parents[t.parents.from.to_u64()..t.parents.to.to_u64()] { write_maybe_path(mut k, s, .Some(parent), mut path) }
+            k.close()
+            write_stream_at(mut k, s, t.properties)
+            k.open()
+            for row in s.details.table_rows[t.rows.from.to_u64()..t.rows.to.to_u64()] {
+                k.open()
+                write_name(mut k, row.name)
+                write_stream_at(mut k, s, row.properties)
+                k.close()
+            }
+            k.close()
+            k.close()
+        }
+        .CurveTable(t) => {
+            k.open_tag("curve_table")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            k.word(match t.mode {
+                .Empty => "empty",
+                .Simple => "simple_curves",
+                .Rich => "rich_curves",
+            })
+            write_stream_at(mut k, s, t.properties)
+            k.open()
+            for curve in s.details.curves[t.rows.from.to_u64()..t.rows.to.to_u64()] {
+                k.open()
+                write_name(mut k, curve.name)
+                k.open()
+                for key in s.details.keys[curve.keys.from.to_u64()..curve.keys.to.to_u64()] { write_key(mut k, key) }
+                k.close()
+                k.close()
+            }
+            k.close()
+            k.close()
+        }
+        .StringTable(t) => {
+            k.open_tag("string_table")
+            write_string_table(mut k, s, t, mut path)
+        }
+        .DataAsset(a) => {
+            k.open_tag("data_asset")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            write_class_path(mut k, s, mut path)
+            write_maybe_guid(mut k, a.guid)
+            write_stream_at(mut k, s, a.properties)
+            k.close()
+        }
+        .Object(o) => {
+            k.open_tag("u_object")
+            write_object(mut k, s, o, mut path)
+        }
+        .Enum(e) => {
+            k.open_tag("enum")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            k.word(match e.form {
+                .Regular => "regular",
+                .Namespaced => "namespaced",
+                .EnumClass => "enum_class",
+            })
+            write_stream_at(mut k, s, e.properties)
+            k.open()
+            for entry in s.details.enumerators[e.entries.from.to_u64()..e.entries.to.to_u64()] {
+                k.open()
+                write_name(mut k, entry.name)
+                k.i64(entry.value)
+                write_maybe_text(mut k, s, entry.display_name)
+                k.close()
+            }
+            k.close()
+            k.close()
+        }
+        .Struct(t) => {
+            k.open_tag("struct")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            k.u32(t.flags)
+            write_stream_at(mut k, s, t.properties)
+            k.open()
+            for field in s.details.fields[t.fields.from.to_u64()..t.fields.to.to_u64()] {
+                k.open()
+                write_name(mut k, field.name)
+                write_name(mut k, field.type_name)
+                write_maybe_path(mut k, s, field.refers_to, mut path)
+                write_maybe_text(mut k, s, field.display_name)
+                k.close()
+            }
+            k.close()
+            write_stream_at(mut k, s, t.defaults)
+            k.close()
+        }
+        .Skeleton(t) => {
+            k.open_tag("skeleton")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            write_maybe_guid(mut k, t.guid)
+            write_stream_at(mut k, s, t.properties)
+            k.open()
+            for bone in s.details.bones[t.bones.from.to_u64()..t.bones.to.to_u64()] {
+                k.open()
+                write_name(mut k, bone.name)
+                k.i32(bone.parent)
+                k.close()
+            }
+            k.close()
+            write_maybe_value(mut k, s, t.reference_pose)
+            write_span(mut k, t.tail.at, t.tail.len)
+            k.close()
+        }
+        .AnimSequence(a) => {
+            k.open_tag("anim_sequence")
+            k.open()
+            write_object_path(mut k, s, mut path)
+            write_maybe_guid(mut k, a.guid)
+            write_stream_at(mut k, s, a.properties)
+            write_guid(mut k, a.skeleton)
+            k.u32(a.global_strip.to_u32())
+            k.u32(a.class_strip.to_u32())
+            k.u32(a.raw_tracks)
+            k.bool(a.has_compressed_data)
+            k.close()
+        }
+        .GraphNode(n) => {
+            k.open_tag("blueprint_graph_node")
+            write_graph_node(mut k, s, n, mut path)
+        }
+        .Function(f) => {
+            k.open_tag("function")
+            k.open()
+            write_object(mut k, s, f.object, mut path)
+            k.open()
+            for text in s.details.texts[f.texts.from.to_u64()..f.texts.to.to_u64()] { write_ftext_at(mut k, s, text) }
+            k.close()
+            k.close()
+        }
+    }
+    k.close()
+}
+
+priv fn write_object_path(mut k: Canon, s: Source, mut path: std.bytes.Bytes) {
+    path.clear()
+    let _ = s.package.push_path(s.read.input, uasset.PackageIndex.of_export(s.export), mut path)
+    k.string(path.view_of())
+}
+
+priv fn write_class_path(mut k: Canon, s: Source, mut path: std.bytes.Bytes) {
+    write_class(mut k, s.package, s.read.input, s.package.exports.links[s.export].class, mut path)
+}
+
+priv fn write_maybe_text(mut k: Canon, s: Source, text: Option<uasset.Text>) {
+    if text is .Some(t) { k.string(s.read.text(t)) } else { k.null() }
+}
+
+/// The path of a reference, or null when there is none or it points nowhere.
+priv fn write_maybe_path(mut k: Canon, s: Source, index: Option<uasset.PackageIndex>, mut path: std.bytes.Bytes) {
+    path.clear()
+    if index is .Some(at) && s.package.push_path(s.read.input, at, mut path) { k.string(path.view_of()) } else { k.null() }
+}
+
+priv fn write_maybe_value(mut k: Canon, s: Source, at: Option<u32>) {
+    if at is .Some(node) { write_value(mut k, s, node) } else { k.null() }
+}
+
+priv fn write_object(mut k: Canon, s: Source, o: uasset.Object, mut path: std.bytes.Bytes) {
+    k.open()
+    write_maybe_value(mut k, s, o.native)
+    write_object_path(mut k, s, mut path)
+    write_class_path(mut k, s, mut path)
+    write_maybe_guid(mut k, o.guid)
+    write_stream_at(mut k, s, o.properties)
+    write_span(mut k, o.tail.at, o.tail.len)
+    k.close()
+}
+
+priv fn write_key(mut k: Canon, key: uasset.CurveKey) {
+    match key {
+        .Simple { time, value } => {
+            k.open_tag("simple")
+            k.open()
+            k.f32_bits(time)
+            k.f32_bits(value)
+        }
+        .Rich(r) => {
+            k.open_tag("rich")
+            k.open()
+            k.u32(r.interp.to_u32())
+            k.u32(r.tangent.to_u32())
+            k.u32(r.weight.to_u32())
+            for bits in [r.time, r.value, r.arrive, r.arrive_weight, r.leave, r.leave_weight] { k.f32_bits(bits) }
+        }
+    }
+    k.close()
+    k.close()
+}
+
+priv fn write_string_table(mut k: Canon, s: Source, t: uasset.StringTable, mut path: std.bytes.Bytes) {
+    k.open()
+    write_object_path(mut k, s, mut path)
+    k.string(s.read.text(t.namespace_name))
+    k.open()
+    for entry in s.details.strings[t.entries.from.to_u64()..t.entries.to.to_u64()] {
+        k.open()
+        k.string(s.read.text(entry.key))
+        k.string(s.read.text(entry.source))
+        k.string(s.read.text(entry.dev_notes))
+        k.close()
+    }
+    k.close()
+    k.open()
+    for noted in s.details.noted[t.notes.from.to_u64()..t.notes.to.to_u64()] {
+        k.open()
+        k.string(s.read.text(noted.key))
+        k.open()
+        for note in s.details.notes[noted.notes.from.to_u64()..noted.notes.to.to_u64()] {
+            k.open()
+            path.clear()
+            let _ = s.package.names.push_to(s.read.input, note.name, mut path)
+            k.string(path.view_of())
+            k.string(s.read.text(note.value))
+            k.close()
+        }
+        k.close()
+        k.close()
+    }
+    k.close()
+    k.close()
+}
+
+priv fn write_graph_node(mut k: Canon, s: Source, n: uasset.GraphNode, mut path: std.bytes.Bytes) {
+    k.open()
+    write_object_path(mut k, s, mut path)
+    write_class_path(mut k, s, mut path)
+    write_maybe_guid(mut k, n.guid)
+    write_stream_at(mut k, s, n.properties)
+    k.open()
+    for i in n.pins.from..n.pins.to {
+        if s.details.pins[i] is .Some(pin) { write_pin(mut k, s, pin) } else { k.null() }
+    }
+    k.close()
+    k.open()
+    for pin in s.details.user_pins[n.user_pins.from.to_u64()..n.user_pins.to.to_u64()] {
+        k.open()
+        write_name(mut k, pin.name)
+        write_pin_type(mut k, pin.kind)
+        k.u32(pin.direction.to_u32())
+        k.string(s.read.text(pin.default_value))
+        k.close()
+    }
+    k.close()
+    write_span(mut k, n.tail.at, n.tail.len)
+    k.close()
+}
+
+priv fn write_pin(mut k: Canon, s: Source, pin: uasset.Pin) {
+    k.open()
+    write_index(mut k, pin.owner)
+    write_guid(mut k, pin.id)
+    write_name(mut k, pin.name)
+    write_ftext_at(mut k, s, pin.friendly_name)
+    k.i32(pin.source_index)
+    k.string(s.read.text(pin.tooltip))
+    k.word(match pin.direction {
+        .Input => "input",
+        .Output => "output",
+    })
+    write_pin_type(mut k, pin.kind)
+    k.string(s.read.text(pin.default_value))
+    k.string(s.read.text(pin.generated_default))
+    write_index(mut k, pin.default_object)
+    write_ftext_at(mut k, s, pin.default_text)
+    write_links(mut k, s, pin.linked_to)
+    write_links(mut k, s, pin.sub_pins)
+    write_link(mut k, pin.parent)
+    write_link(mut k, pin.pass_through)
+    write_guid(mut k, pin.persistent_id)
+    k.u32(pin.flags)
+    k.close()
+}
+
+priv fn write_links(mut k: Canon, s: Source, rows: uasset.Rows) {
+    k.open()
+    for link in s.details.links[rows.from.to_u64()..rows.to.to_u64()] { write_link(mut k, link) }
+    k.close()
+}
+
+priv fn write_link(mut k: Canon, link: Option<uasset.PinRef>) {
+    let .Some(l) = link else {
+        k.null()
+        return
+    }
+    k.open()
+    write_index(mut k, l.owner)
+    write_guid(mut k, l.id)
+    k.close()
+}
+
+priv fn write_pin_type(mut k: Canon, t: uasset.PinType) {
+    k.open()
+    write_name(mut k, t.terminal.category)
+    write_name(mut k, t.terminal.subcategory)
+    write_index(mut k, t.terminal.object)
+    k.word(match t.container {
+        .None => "none",
+        .Array => "array",
+        .Set => "set",
+        .Map => "map",
+    })
+    if t.value is .Some(v) {
+        k.open()
+        write_name(mut k, v.category)
+        write_name(mut k, v.subcategory)
+        write_index(mut k, v.object)
+        k.bool(v.is_const)
+        k.bool(v.is_weak)
+        k.bool(v.is_wrapper)
+        k.close()
+    } else { k.null() }
+    k.bool(t.is_reference)
+    k.bool(t.terminal.is_weak)
+    k.open()
+    write_index(mut k, t.member_parent)
+    write_name(mut k, t.member_name)
+    write_guid(mut k, t.member_id)
+    k.close()
+    k.bool(t.terminal.is_const)
+    k.bool(t.terminal.is_wrapper)
+    k.bool(t.is_single_precision)
+    k.close()
+}

@@ -1,0 +1,184 @@
+/// Times the parser on packages held in memory, for comparison with the Rust tool `decode-speed`,
+/// which has the same options, operations and output. `run-speed.py` runs both.
+///
+/// The operations that visit fold everything they decoded into one number. Both parsers must reach
+/// the same one, so neither can win by leaving work out or putting it off.
+///
+/// The tool is the dump with the files of this folder in the place of its own.
+namespace dump
+
+priv const USAGE: str = "speed --list <file> --operation <name> [--runs <count>] [--warmups <count>] [--batch-ms <milliseconds>]"
+
+@derive(Show)
+pub struct Refused { reason: str }
+
+@derive(Copy, Eq)
+priv enum Operation {
+    /// Nothing, so a driver can subtract what the inputs themselves take.
+    Load
+    /// Reads headers.
+    Parse
+    /// Reads headers with their metadata, dependencies and gatherable texts, and visits them.
+    Header
+    /// Reads headers as a search index does: dependencies and class paths, no other paths.
+    Index
+    /// Decodes the exports of packages whose headers were read before.
+    Decode
+    /// Reads headers and decodes exports.
+    Combined
+    /// The same, and visits every value.
+    Visit
+    /// The same with the text filter, which most properties do not pass.
+    Text
+    /// Reads and decodes every package once and holds on to all of it.
+    Keep
+}
+
+priv fn operation(name: view str) -> Option<Operation> {
+    if name == "load" { return .Some(.Load) }
+    if name == "parse" { return .Some(.Parse) }
+    if name == "header" { return .Some(.Header) }
+    if name == "index" { return .Some(.Index) }
+    if name == "decode" { return .Some(.Decode) }
+    if name == "combined" { return .Some(.Combined) }
+    if name == "visit" { return .Some(.Visit) }
+    if name == "text" { return .Some(.Text) }
+    if name == "keep" { return .Some(.Keep) }
+    .None
+}
+
+priv struct Args {
+    list: str = ""
+    name: str = "visit"
+    operation: Operation = .Visit
+    runs: u64 = 11
+    warmups: u64 = 2
+    batch_ns: u64 = 30_000_000
+}
+
+priv fn read_args(words: Vec<str>) -> Args fails { Refused } {
+    let a = Args {}
+    let i: u64 = 0
+    while i < words.len() {
+        let flag: view str = words[i]
+        if i + 1 == words.len() { fail Refused { reason: "$flag requires a value\n$USAGE" } }
+        let value: view str = words[i + 1]
+        i += 2
+        if flag == "--list" {
+            a.list = value.to_owned()
+        } else if flag == "--operation" {
+            let Some(known) = operation(value) else { fail Refused { reason: "unknown operation: $value\n$USAGE" } }
+            a.operation = known
+            a.name = value.to_owned()
+        } else {
+            let Some(n) = number(value) else { fail Refused { reason: "$flag $value is not a number\n$USAGE" } }
+            if flag == "--runs" { a.runs = n }
+            else if flag == "--warmups" { a.warmups = n }
+            else if flag == "--batch-ms" { a.batch_ns = n * 1_000_000 }
+            else { fail Refused { reason: "unknown argument: $flag\n$USAGE" } }
+        }
+    }
+    if a.list.len == 0 || a.runs == 0 { fail Refused { reason: USAGE } }
+    a
+}
+
+/// Runs the operation once over every input. Returns the folded number, or the number of exports
+/// for operations that do not visit.
+@inline(never)
+priv fn pass(mut w: Work, inputs: Vec<std.bytes.Bytes>, operation: Operation) -> u64 {
+    let o = Output.new(false)
+    let exports: u64 = 0
+    for i in 0..inputs.len() {
+        let input = inputs[i].view_of()
+        if operation == .Index {
+            visit_index(mut w, mut o.value, input) catch { _ => o.value.null() }
+            continue
+        }
+        if operation == .Decode {
+            // The decoder owns the package it works on, so it borrows this one for a while.
+            std.mem.swap(mut w.decoder.pack, mut w.packages[i])
+            decode(mut w, input)
+            exports += w.decoder.pack.exports.len().to_u64()
+            std.mem.swap(mut w.decoder.pack, mut w.packages[i])
+            continue
+        }
+        let read = true
+        w.decoder.pack.read(input) catch { _ => read = false }
+        if !read {
+            o.value.null()
+            continue
+        }
+        exports += w.decoder.pack.exports.len().to_u64()
+        match operation {
+            .Header => w.header.write(mut o, w.decoder.pack, 0, input),
+            .Combined => decode(mut w, input),
+            .Visit | .Text => visit(mut w, mut o.value, input),
+            _ => {}
+        }
+    }
+    match operation {
+        .Header | .Index | .Visit | .Text => o.value.sum(),
+        _ => exports,
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Refused } {
+    let args = read_args(std.os.args())?
+    let inputs: Vec<std.bytes.Bytes> = []
+    let total: u64 = 0
+    let list = std.sys.Fs.read_text(args.list)?
+    for line in list.split("\n") {
+        if line.len == 0 { continue }
+        let bytes = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(line, mut bytes)?
+        total += bytes.len()
+        inputs.push(bytes)
+    }
+    let w = Work.new()
+    if args.operation == .Text { w.decoder.use_filter(text_filter()) }
+    if args.operation == .Decode {
+        for i in 0..inputs.len() {
+            let package = uasset.Package.new()
+            // One that fails has no exports to decode, and the count shows it.
+            package.read(inputs[i].view_of()) catch { _ => package = uasset.Package.new() }
+            w.packages.push(package)
+        }
+    }
+    let result: u64 = 0
+    let iterations: u64 = 1
+    let samples = std.bytes.Bytes.new()
+    if args.operation == .Keep {
+        let started = std.perf.now_ns()
+        result = keep(mut w, inputs)
+        samples.push_u64(std.perf.now_ns() - started)
+    } else if args.operation != .Load {
+        for _ in 0..args.warmups { let _ = pass(mut w, inputs, args.operation).black_box() }
+        let started = std.perf.now_ns()
+        result = pass(mut w, inputs, args.operation)
+        let took = std.perf.now_ns() - started
+        iterations = args.batch_ns / (took + 1) + 1
+        for run in 0..args.runs {
+            let from = std.perf.now_ns()
+            for _ in 0..iterations {
+                if pass(mut w, inputs, args.operation).black_box() != result {
+                    fail Refused { reason: "two passes over the same packages differ" }
+                }
+            }
+            if run > 0 { samples.push_byte(',') }
+            samples.push_u64((std.perf.now_ns() - from) / iterations)
+        }
+    }
+    let calls = std.perf.heap_allocs()
+    let bytes = std.perf.heap_bytes()
+    let _ = (if args.operation == .Keep { keep(mut w, inputs) } else { pass(mut w, inputs, args.operation) }).black_box()
+    calls = std.perf.heap_allocs() - calls
+    bytes = std.perf.heap_bytes() - bytes
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"parser\":\"blood\",\"operation\":\"${args.name}\",\"packages\":${inputs.len()},\"bytes\":$total,\"result\":\"")
+    out.push_hex(result, 16, .Lower)
+    out.push_str("\",\"iterations\":$iterations,\"samplesNs\":[")
+    out.push_bytes(samples.view_of())
+    out.push_str("],\"heap\":{\"allocations\":$calls,\"bytes\":$bytes,\"peakBytes\":null}}\n")
+    std.sys.Stdio.write_out(out.view_of())?
+}

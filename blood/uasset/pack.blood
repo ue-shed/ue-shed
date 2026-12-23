@@ -1,0 +1,127 @@
+/// A package without its exports' contents: summary, names, imports, exports and soft paths.
+///
+/// Nothing here holds the input. Every operation that needs text or a table row takes `input`, and
+/// it must be the bytes the package was read from, or a longer read of the same file. A package can
+/// be read into again; that forgets the last file and keeps the storage.
+namespace uasset
+
+pub struct Package {
+    pub summary: Summary
+    pub names: Names
+    pub soft_paths: Vec<SoftPath>
+    pub imports: Imports
+    pub exports: Exports
+    priv depths: Vec<u8>
+    /// How much of the names' pool the summary's texts take.
+    priv summary_text: u64
+    priv lacks_soft_paths: bool
+}
+
+pub fn Package.new() -> Package {
+    Package {
+        summary: Summary {}, names: Names.new(), soft_paths: [], imports: Imports.new(), exports: Exports.new(), depths: []
+        summary_text: 0, lacks_soft_paths: false
+    }
+}
+
+/// Reads a whole file. After a failure the package holds nothing useful until the next read.
+pub fn Package.read(mut p: Package, input: [u8]) fails { Failure } { p.read_header(input, input.len)? }
+
+/// Reads a header whose file has `file_len` bytes. `input` must reach the header's end.
+pub fn Package.read_header(mut p: Package, input: [u8], file_len: u64) fails { Failure } {
+    p.read_summary(input, file_len)?
+    p.read_tables(input, file_len)?
+}
+
+/// Reads only the summary, which tells how many bytes [[Package.read_tables]] needs.
+pub fn Package.read_summary(mut p: Package, input: [u8], file_len: u64) fails { Failure } {
+    p.summary_text = 0
+    p.forget_tables()
+    p.summary.read(mut p.names.pool, input, file_len)?
+    p.summary_text = p.names.pool.len()
+}
+
+priv fn Package.forget_tables(mut p: Package) {
+    p.names.clear_to(p.summary_text)
+    p.soft_paths.clear()
+    p.imports.links.clear()
+    p.exports.links.clear()
+}
+
+/// Reads the tables after [[Package.read_summary]], from an `input` that may be longer or shorter
+/// than the one the summary came from. After a failure it can be called again with more input.
+pub fn Package.read_tables(mut p: Package, input: [u8], file_len: u64) fails { Failure } {
+    p.read_tables_keeping(input, file_len, true)?
+}
+
+/// [[Package.read_tables]]; without `soft` the soft object paths are checked and not kept.
+fn Package.read_tables_keeping(mut p: Package, input: [u8], file_len: u64, soft: bool) fails { Failure } {
+    p.forget_tables()
+    p.lacks_soft_paths = !soft
+    let c = cursor.Cur.over(input)?
+    c.set_table(.Summary)
+    if p.summary.len > input.len { fail c.fault_at(input.len, .SummaryPastHeader, .Whole) }
+    let apart = c
+    p.read_names(mut c)?
+    // A failed seek reports where the cursor was, which soft paths must not change for the imports.
+    read_soft_paths(mut p.soft_paths, mut p.names.pool, mut apart, p.summary, soft)?
+    let names = p.names.len()
+    p.imports.read(mut c, p.summary, names)?
+    p.exports.read(mut c, p.summary, names, file_len)?
+    check_chains(p.imports.links, p.exports.links, mut p.depths)?
+}
+
+priv fn Package.read_names(mut p: Package, mut c: cursor.Cur) fails { Failure } {
+    c.set_table(.Names)
+    let table = p.summary.names
+    c.seek(table.offset.to_u64(), .Whole)?
+    charge.room(c, table.count, 4, .Count)?
+    let hashed = p.summary.versions.is_ue4(ue4.NAME_HASHES)
+    p.names.texts.reserve(table.count.to_u64())
+    for i in 0..table.count {
+        c.set_row(i)
+        p.names.read(mut c, .Whole)?
+        if hashed { c.skip(4, .Hashes)? }
+    }
+}
+
+/// Whether `soft_paths` is the file's table. An [[Index]] leaves it out.
+@inline
+pub fn Package.keeps_soft_paths(p: Package) -> bool { !p.lacks_soft_paths }
+
+@inline
+pub fn Package.has_index(p: Package, index: PackageIndex) -> bool {
+    match index.target() {
+        .Null => true,
+        .Import(i) => i < p.imports.links.len(),
+        .Export(i) => i < p.exports.links.len(),
+    }
+}
+
+/// The row an import or export is inside of. Null, and an index that points nowhere, have none.
+@inline
+pub fn Package.outer(p: Package, index: PackageIndex) -> PackageIndex {
+    match index.target() {
+        .Import(i) => if i < p.imports.links.len() { p.imports.links[i].outer } else { PackageIndex.null() },
+        .Export(i) => if i < p.exports.links.len() { p.exports.links[i].outer } else { PackageIndex.null() },
+        .Null => PackageIndex.null(),
+    }
+}
+
+/// A name with its number. Text the table already holds in the input is not copied; anything else
+/// goes to `pool`. `.None` when the name is not in the table.
+pub fn Package.name_text(p: Package, input: [u8], name: NameRef, mut pool: Pool) -> Option<Text> fails { Failure } {
+    if !p.names.has(name) { return .None }
+    let text = p.names.texts[name.index]
+    if name.number == 0 && !text.is_pooled() { return .Some(text) }
+    let from = pool.len()
+    // A number adds at most eleven bytes.
+    if text.len.to_u64() + 11 > MAX_BYTES - from { fail Failure.unplaced(.TextPoolFull, .Whole) }
+    let _ = p.names.push_to(input, name, mut pool.bytes)
+    .Some(pool.tail(from))
+}
+
+/// Everything added to the pool since it had `from` bytes, which fits a [[Text]].
+fn Pool.tail(p: Pool, from: u64) -> Text {
+    Text { start: 0x8000_0000 | from.to_u32(), len: (p.bytes.len() - from).to_u32() }
+}

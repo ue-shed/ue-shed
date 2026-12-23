@@ -7,11 +7,25 @@ license = "MIT"
 
 [workspace]
 
+# Only for measuring how large the parser is as a library.
+[lib]
+name = "uasset_probe"
+path = "src/probe.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 uasset-parser = { path = "../../../crates/uasset-parser" }
 uasset-inspection = { path = "../../../crates/uasset-inspection" }
 serde_json = "1.0"
 sha2 = "0.10"
+mimalloc = { version = "=0.1.52", default-features = false, optional = true }
+
+[features]
+# For `decode-speed`: count heap use, or run on the allocator that the shipped `uasset` tool uses.
+count-allocations = []
+mimalloc = ["dep:mimalloc"]
+# For the library: a function without the parser, whose size is subtracted.
+empty-probe = []
 
 # Mirrors the root release profile; must be kept in sync.
 [profile.release]

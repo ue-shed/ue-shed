@@ -1,0 +1,100 @@
+/// The package list: one path per line, with at most one change to make after reading the file.
+namespace dump
+
+@derive(Copy, Eq, Show)
+pub enum Mutation {
+    /// Keep the first `len` bytes.
+    Truncate { len: u64 }
+    Xor { offset: u64, mask: u8 }
+    /// Overwrite four bytes, lowest first.
+    U32 { offset: u64, value: u32 }
+}
+
+@derive(Copy)
+pub struct Entry {
+    /// The path's place in the list's text.
+    priv from: u64
+    priv to: u64
+    pub mutation: Option<Mutation>
+}
+
+pub struct List { priv text: str, pub entries: Vec<Entry> }
+
+@derive(Show)
+pub struct BadList { line: u64 }
+
+pub fn List.read(move text: str) -> List fails { BadList } {
+    let entries: Vec<Entry> = []
+    {
+        let bytes: [u8] = text
+        let at: u64 = 0
+        while at < bytes.len {
+            let end = std.bytes.find_byte(bytes, at, bytes.len, '\n')
+            let stop = end
+            // Only a carriage return with a line feed belongs to the line's end.
+            if end < bytes.len && end > at && bytes[end - 1] == '\r' { stop -= 1 }
+            let .Some(entry) = read_entry(bytes, at, stop) else { fail BadList { line: entries.len() } }
+            entries.push(entry)
+            at = end + 1
+        }
+    }
+    List { text, entries }
+}
+
+pub fn List.path(l: List, e: Entry) -> view str from { l } { l.text[e.from..e.to] }
+
+priv fn read_entry(text: [u8], from: u64, end: u64) -> Option<Entry> {
+    let to = std.bytes.find_byte(text, from, end, '\t')
+    if to == from { return .None }
+    if to == end { return .Some(Entry { from, to, mutation: .None }) }
+    let words: [[u8]; 3] = [b"", b"", b""]
+    let n: u64 = 0
+    let at = to
+    while at < end {
+        if n == 3 { return .None }
+        let next = std.bytes.find_byte(text, at + 1, end, '\t')
+        words[n] = text[at + 1..next]
+        n += 1
+        at = next
+    }
+    let mutation = read_mutation(words, n)
+    if mutation is .None { return .None }
+    .Some(Entry { from, to, mutation })
+}
+
+priv fn read_mutation(words: [[u8]; 3], n: u64) -> Option<Mutation> {
+    let .Some(first) = number(words[1]) else { return .None }
+    if n == 2 && std.bytes.eq(words[0], b"trunc") { return .Some(.Truncate { len: first }) }
+    if n != 3 { return .None }
+    let .Some(second) = number(words[2]) else { return .None }
+    if std.bytes.eq(words[0], b"xor") && second <= 255 {
+        return .Some(.Xor { offset: first, mask: second.to_u8() })
+    }
+    if std.bytes.eq(words[0], b"u32") && second <= std.u32.MAX {
+        return .Some(.U32 { offset: first, value: second.to_u32() })
+    }
+    .None
+}
+
+/// Decimal digits only, without a sign.
+pub fn number(text: [u8]) -> Option<u64> {
+    if text.len == 0 { return .None }
+    let n: u64 = 0
+    for b in text {
+        if b < '0' || b > '9' { return .None }
+        let digit = (b - '0').to_u64()
+        if n > (std.u64.MAX - digit) / 10 { return .None }
+        n = n * 10 + digit
+    }
+    .Some(n)
+}
+
+/// Makes the change, or none when it does not fit inside the file.
+pub fn Mutation.apply(m: Mutation, mut bytes: std.bytes.Bytes) {
+    let len = bytes.len()
+    match m {
+        .Truncate(keep) => if keep < len { bytes.truncate(keep) },
+        .Xor { offset, mask } => if offset < len { bytes.set(offset, bytes.view_of()[offset] ^ mask) },
+        .U32 { offset, value } => if len >= 4 && offset <= len - 4 { bytes.put_u32_le(offset, value) },
+    }
+}

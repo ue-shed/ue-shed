@@ -1,0 +1,55 @@
+/// A header read for indexing: what a package search needs, and nothing it does not.
+///
+/// An index accepts and refuses exactly the headers a [[Package]] does. It checks the soft object
+/// paths without keeping them, and it can read a header whose middle was never loaded.
+namespace uasset
+
+pub struct Index {
+    pub package: Package
+    priv classes: Vec<u64>
+}
+
+pub fn Index.new() -> Index { Index { package: Package.new(), classes: [] } }
+
+/// Reads the header of a file of `file_len` bytes. `input` must reach the header's end.
+pub fn Index.read(mut x: Index, input: [u8], file_len: u64) fails { Failure } {
+    x.package.read_summary(input, file_len)?
+    x.read_tables(input, file_len)?
+}
+
+/// Reads the tables after `package.read_summary`, which may have seen only a prefix of `input`.
+pub fn Index.read_tables(mut x: Index, input: [u8], file_len: u64) fails { Failure } {
+    x.package.read_tables_keeping(input, file_len, false)?
+}
+
+/// [[Index.read_tables]] for an `input` whose bytes from `unread` on were never loaded. Call it
+/// with the start of [[Summary.unindexed_span]], and read the dependencies with
+/// [[Dependencies.read_around]]. A failure may only mean that something needed was not loaded, so
+/// load the whole header and read again to find out.
+pub fn Index.read_leading(mut x: Index, input: [u8], unread: u32, file_len: u64) fails { Failure } {
+    let end = if unread < input.len { unread.to_u64() } else { input.len }
+    x.read_tables(input[..end], file_len)?
+}
+
+/// The distinct classes of the exports, imports before exports and each in table order.
+/// [[Package.push_path]] gives the path of one.
+pub fn Index.classes(mut x: Index) -> Vec<PackageIndex> {
+    x.classes.clear()
+    for link in x.package.exports.links {
+        match link.class.target() {
+            .Null => {}
+            .Import(i) => x.classes.push(i.to_u64()),
+            .Export(i) => x.classes.push(EXPORTS_AFTER | i.to_u64()),
+        }
+    }
+    x.classes.sort_u64()
+    x.classes.dedup()
+    let out = Vec.with_capacity<PackageIndex>(x.classes.len())
+    for key in x.classes {
+        let row = (key & 0xFFFF_FFFF).to_u32()
+        out.push(if key < EXPORTS_AFTER { PackageIndex.of_import(row) } else { PackageIndex.of_export(row) })
+    }
+    out
+}
+
+priv const EXPORTS_AFTER: u64 = 0x1_0000_0000

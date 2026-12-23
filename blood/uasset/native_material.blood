@@ -1,0 +1,74 @@
+/// The inputs of material nodes: a connection, and for a material's own inputs a constant.
+namespace uasset
+
+/// Whether [[Decoder.material_input]] reads this type in this package. Editor-filtered and cooked
+/// packages save the inputs in another form.
+fn Decoder.has_material_input(w: Decoder, t: TypeId) -> bool {
+    let .Some(identity) = w.types.param(t, 0) else { return false }
+    let versions = w.pack.summary.versions
+    let is_input = match w.types.sym(identity) {
+        .ExpressionInput | .MaterialAttributesInput | .ColorMaterialInput | .ScalarMaterialInput
+        | .VectorMaterialInput | .Vector2MaterialInput | .ShadingModelMaterialInput => true,
+        .SubstrateMaterialInput => versions.ue5 != 0,
+        _ => false,
+    }
+    is_input && versions.ue4 == LATEST_UE4 && versions.has_known_serializers()
+        && !versions.has_flag(package_flag.FILTER_EDITOR_ONLY) && !versions.has_flag(package_flag.COOKED)
+        && w.is_from(identity, .ScriptEngine) && w.pack.summary.has_custom(.CoreObject, 1)
+}
+
+/// The struct `name`, which must be one that [[Decoder.has_material_input]] accepts.
+fn Decoder.material_input(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool fails { Failure } {
+    let open = w.doc.open_fields()
+    w.member("Expression")?
+    if !w.read_known_object(mut c)? { return false }
+    let output = c.i32(.Whole)?
+    w.member("OutputIndex")?
+    w.doc.int(output.to_i64())
+    w.member("InputName")?
+    if w.pack.summary.has_custom(.Framework, 31) {
+        w.read_known_name(mut c)?
+    } else {
+        let text = w.doc.pool.read(mut c, .Whole)?
+        w.doc.string(text)
+    }
+    for mask in ["Mask", "MaskR", "MaskG", "MaskB", "MaskA"] {
+        let value = c.i32(.Whole)?
+        w.member(mask)?
+        w.doc.int(value.to_i64())
+    }
+    if name != .ExpressionInput && name != .MaterialAttributesInput {
+        let constant = c.bool(.Whole)?
+        w.member("UseConstant")?
+        w.doc.bool(constant)
+        w.member("Constant")?
+        w.material_constant(mut c, name)?
+    }
+    w.doc.close(open)
+    true
+}
+
+priv fn Decoder.material_constant(mut w: Decoder, mut c: cursor.Cur, name: Sym) fails { Failure } {
+    match name {
+        .ScalarMaterialInput => {
+            let bits = c.u32(.Whole)?
+            w.doc.float(bits)
+        }
+        // These stayed floats when other vectors became doubles.
+        .VectorMaterialInput => w.read_axes(mut c, 3, .Float)?,
+        .Vector2MaterialInput => w.read_axes(mut c, 2, .Float)?,
+        .ColorMaterialInput => {
+            if w.pack.summary.versions.ue5 != 0 && w.pack.summary.has_custom(.FortniteMain, 171) {
+                let at = c.run(16, .Whole)?
+                w.doc.linear_color(at)
+            } else {
+                let bgra = c.u32(.Whole)?
+                w.doc.color(bgra)
+            }
+        }
+        _ => {
+            let value = c.u32(.Whole)?
+            w.doc.uint(value.to_u64())
+        }
+    }
+}

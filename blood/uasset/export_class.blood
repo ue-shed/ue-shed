@@ -1,0 +1,248 @@
+/// What the class of an export decides about reading it, worked out once per class and package.
+namespace uasset
+
+/// Which decoder reads the exports of a class.
+@derive(Copy, Eq, Show)
+enum Plan {
+    /// Nobody asked yet.
+    Unknown
+    /// Not read at all: there is no class, or it saves nothing but bytes of its own.
+    Opaque
+    /// Not an asset, unless a graph lists the export as a node.
+    Ignored
+    Function
+    DataTable
+    CompositeTable
+    CurveTable
+    StringTable
+    DataAsset
+    Enum
+    Struct
+    Skeleton
+    AnimSequence
+    Object
+}
+
+/// What a class and the package's versions decide. Everything after `is_node` is about the bytes that
+/// follow an object's properties.
+@derive(Copy, Eq, Show)
+struct ClassFacts {
+    plan: Plan = .Unknown
+    /// Whether the name alone makes its exports graph nodes.
+    is_node: bool = false
+    /// A node that saves the pins a user added.
+    is_editable_node: bool = false
+    is_dynamic_cast: bool = false
+    /// Whether its exports are Blueprints, which hold graphs. The classes they make are not.
+    is_blueprint_asset: bool = false
+    /// Whether its exports write a JSON text before their properties.
+    is_import_data: bool = false
+    /// A class made from a Blueprint, whose exports are classes themselves.
+    is_blueprint: bool = false
+    /// A Niagara system that saves the compiled data of its emitters as tagged structs.
+    is_niagara: bool = false
+    is_morph: bool = false
+    /// Whether the exports are actors or components in a version whose native data is known. Without
+    /// it, whatever follows the properties is a tail.
+    is_placed: bool = false
+    has_cooked_label: bool = false
+    has_modified_list: bool = false
+    has_static_bounds: bool = false
+    /// A static mesh component of UE 4.27, whose only native data is a list of LODs.
+    is_old_mesh: bool = false
+    mesh: Option<MeshForm> = .None
+    /// Whose declarations tell what an older tag leaves out.
+    legacy: LegacyClass = .Other
+}
+
+/// Which records a static mesh component saves.
+@derive(Copy, Eq, Show)
+struct MeshForm {
+    has_paint_flag: bool
+    /// Absent for a plain static mesh component.
+    instances: Option<InstanceForm> = .None
+}
+
+@derive(Copy, Eq, Show)
+struct InstanceForm {
+    has_cooked_flag: bool
+    has_data_flag: bool
+    has_custom_data: bool
+    has_tree: bool
+}
+
+/// The engine classes among the ancestors of a class that have native data of their own.
+@derive(Copy, Eq, Show)
+struct Ancestry {
+    actor: bool = false
+    component: bool = false
+    scene: bool = false
+    morph: bool = false
+    mesh: bool = false
+    instanced: bool = false
+    hierarchical: bool = false
+    old_mesh: bool = false
+    legacy: LegacyClass = .Other
+}
+
+const FUNCTION: str = "/Script/CoreUObject.Function"
+const BLUEPRINT_CLASS: str = "/Script/Engine.BlueprintGeneratedClass"
+priv const MAX_BLUEPRINT_PARENTS: u32 = 64
+
+/// What is known about the class at `index`.
+fn Decoder.class_facts(mut w: Decoder, input: [u8], index: PackageIndex) -> ClassFacts {
+    let imports = w.pack.imports.len()
+    let total = imports + w.pack.exports.len()
+    let slot = match index.target() { .Null => total, .Import(i) => i, .Export(i) => imports + i }
+    if slot >= total { return ClassFacts { plan: .Opaque } }
+    while w.classes.len() < total.to_u64() { w.classes.push(ClassFacts {}) }
+    if w.classes[slot].plan == .Unknown { w.classes[slot] = w.pack.judge_class(input, index, mut w.class_path) }
+    w.classes[slot]
+}
+
+/// `path` is scratch.
+priv fn Package.judge_class(p: Package, input: [u8], class: PackageIndex, mut path: std.bytes.Bytes) -> ClassFacts {
+    path.clear()
+    let is_import_data = p.summary.has_editor_data() && p.is_import_data(input, class)
+    if !p.push_path(input, class, mut path) { return ClassFacts { plan: .Opaque, is_import_data } }
+    let plan = plan_of(path.view_of())
+    let s: view Summary = p.summary
+    let facts = ClassFacts {
+        plan, is_import_data, is_node: is_node_class(path.view_of()), is_editable_node: is_editable_node(path.view_of()),
+        is_dynamic_cast: std.bytes.eq(path.view_of(), DYNAMIC_CAST), is_blueprint: is_blueprint_class(path.view_of()),
+        is_blueprint_asset: std.bytes.ends_with(path.view_of(), b"Blueprint"),
+        is_niagara: s.versions.ue5 == 0 && s.has_custom(.Niagara, 51) && std.bytes.eq(path.view_of(), b"/Script/Niagara.NiagaraSystem"),
+    }
+    let a = p.ancestry(input, class, mut path)
+    if s.versions.has_legacy_tags() { facts.legacy = if facts.is_blueprint { .BlueprintClass } else { a.legacy } }
+    if plan != .Object { return facts }
+    facts.is_morph = a.morph && s.has_custom(.Editor, 23) && s.has_custom(.FortniteMain, 211) && s.has_custom(.SpecialProject, 8)
+    facts.is_placed = (a.actor || a.component) && s.versions.has_graph()
+    if !facts.is_placed { return facts }
+    facts.has_cooked_label = a.actor && s.has_custom(.SpecialProject, 4)
+    facts.has_modified_list = a.component && s.has_custom(.FortniteRelease, 4)
+    facts.has_static_bounds = a.component && a.scene && s.has_custom(.SpecialProject, 2)
+    facts.is_old_mesh = a.old_mesh
+    if a.mesh { facts.mesh = s.mesh_form(a) }
+    facts
+}
+
+/// Whether the class at `class` is a `UAssetImportData`, going by its own name as Rust does.
+priv fn Package.is_import_data(p: Package, input: [u8], class: PackageIndex) -> bool {
+    let named: Option<NameRef> = match class.target() {
+        .Null => .None,
+        .Import(at) => if at < p.imports.len() { .Some(p.imports.links[at].name) } else { .None },
+        .Export(at) => if at < p.exports.len() { .Some(p.exports.links[at].name) } else { .None },
+    }
+    let .Some(name) = named else { return false }
+    let .Some(text) = p.names.base(input, name) else { return false }
+    name.number == 0 && std.bytes.ends_with(text, b"ImportData")
+}
+
+/// The decoder for the class at `path`. The model knows the engine's own classes; a project's data
+/// assets are recognized by their name.
+fn plan_of(path: [u8]) -> Plan {
+    if std.bytes.eq(path, b"/Script/Landscape.LandscapeHeightmapTextureEdgeFixup") { return .Opaque }
+    if std.bytes.eq(path, FUNCTION) { return .Function }
+    for ignored in ["/Script/CoreUObject.Package", "/Script/CoreUObject.MetaData", "/Script/Engine.AssetImportData"] {
+        if std.bytes.eq(path, ignored) { return .Ignored }
+    }
+    if schema.ClassId.find(path) is .Some(class) {
+        for known in KNOWN_PLANS { if class.is_a(known.base) { return known.plan } }
+    }
+    if std.bytes.ends_with(path, b"DataAsset") { .DataAsset } else { .Object }
+}
+
+priv struct KnownPlan { base: schema.ClassId, plan: Plan }
+
+/// A composite table is a data table, so it comes first.
+priv const KNOWN_PLANS: [KnownPlan; 9] = [
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.CompositeDataTable"), plan: .CompositeTable },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.DataTable"), plan: .DataTable },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.CurveTable"), plan: .CurveTable },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.StringTable"), plan: .StringTable },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.UserDefinedEnum"), plan: .Enum },
+    KnownPlan { base: schema.ClassId.known("/Script/CoreUObject.UserDefinedStruct"), plan: .Struct },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.Skeleton"), plan: .Skeleton },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.AnimSequence"), plan: .AnimSequence },
+    KnownPlan { base: schema.ClassId.known("/Script/Engine.DataAsset"), plan: .DataAsset },
+]
+
+/// Blueprint nodes keep Unreal's prefix, and a comment has a class of its own.
+priv fn is_node_class(path: [u8]) -> bool {
+    let from: u64 = 0
+    if std.bytes.rfind_byte(path, '.') is .Some(dot) { from = dot + 1 }
+    let name = path[from..]
+    std.bytes.eq(name, b"K2Node") || std.bytes.starts_with(name, b"K2Node_") || std.bytes.eq(name, b"EdGraphNode_Comment")
+}
+
+/// The three classes of generated classes. None of them adds data to that of a class.
+fn is_blueprint_class(path: [u8]) -> bool {
+    std.bytes.eq(path, BLUEPRINT_CLASS) || std.bytes.eq(path, b"/Script/Engine.AnimBlueprintGeneratedClass")
+        || std.bytes.eq(path, b"/Script/UMG.WidgetBlueprintGeneratedClass")
+}
+
+/// Collects the native ancestors of the class at `index`, going up through classes that Blueprints in
+/// this package made. `path` holds that of the class and is scratch from then on.
+priv fn Package.ancestry(p: Package, input: [u8], index: PackageIndex, mut path: std.bytes.Bytes) -> Ancestry {
+    let a = Ancestry {}
+    let class = index
+    let is_native = false
+    for _ in 0..MAX_BLUEPRINT_PARENTS {
+        if schema.ClassId.find(path.view_of()) is .Some(known) { a.add(known) }
+        if !is_native && std.bytes.starts_with(path.view_of(), b"/Script/") {
+            is_native = true
+            a.legacy = LegacyClass.of(path.view_of())
+            if p.summary.versions.ue5 == 0 { a.add_native(path.view_of()) }
+        }
+        let .Export(at) = class.target() else { break }
+        path.clear()
+        let generator = p.exports.links[at].class
+        if generator.is_null() || !p.push_path(input, generator, mut path) || !std.bytes.eq(path.view_of(), BLUEPRINT_CLASS) { break }
+        class = p.exports.row(input, at).super_class
+        path.clear()
+        if !p.push_path(input, class, mut path) { break }
+    }
+    a
+}
+
+priv const ACTOR_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.Actor")
+priv const COMPONENT_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.ActorComponent")
+priv const SCENE_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.SceneComponent")
+priv const MORPH_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.MorphTarget")
+priv const MESH_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.StaticMeshComponent")
+priv const INSTANCED_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.InstancedStaticMeshComponent")
+priv const HIERARCHICAL_CLASS: schema.ClassId = schema.ClassId.known("/Script/Engine.HierarchicalInstancedStaticMeshComponent")
+
+priv fn Ancestry.add(mut a: Ancestry, class: schema.ClassId) {
+    a.actor = a.actor || class.is_a(ACTOR_CLASS)
+    a.component = a.component || class.is_a(COMPONENT_CLASS)
+    a.scene = a.scene || class.is_a(SCENE_CLASS)
+    a.morph = a.morph || class.is_a(MORPH_CLASS)
+    a.mesh = a.mesh || class.is_a(MESH_CLASS)
+    a.instanced = a.instanced || class.is_a(INSTANCED_CLASS)
+    a.hierarchical = a.hierarchical || class.is_a(HIERARCHICAL_CLASS)
+}
+
+/// What only UE 4.27 decides by the nearest native class. The spline component is not in the model.
+priv fn Ancestry.add_native(mut a: Ancestry, path: [u8]) {
+    a.old_mesh = std.bytes.eq(path, b"/Script/Engine.StaticMeshComponent")
+    a.component = a.component || std.bytes.eq(path, b"/Script/Engine.SplineMeshComponent")
+}
+
+/// The records of a static mesh component, or `.None` when one of them has a form that is not known.
+/// Nothing of a component is read then.
+priv fn Summary.mesh_form(s: Summary, a: Ancestry) -> Option<MeshForm> {
+    if !s.versions.is_ue5(ue5.LARGE_WORLD_COORDINATES) || !s.has_custom(.Rendering, 26) { return .None }
+    let form = MeshForm { has_paint_flag: s.has_custom(.FortniteMain, 166) }
+    if !a.instanced { return .Some(form) }
+    if !s.has_custom(.Mobile, 1) { return .None }
+    if a.hierarchical && !s.has_custom(.Release, 14) { return .None }
+    form.instances = .Some(InstanceForm {
+        has_cooked_flag: s.has_custom(.FortniteMain, 11) || s.has_custom(.Editor, 24),
+        has_data_flag: s.has_custom(.FortniteMain, 115),
+        has_custom_data: s.has_custom(.Rendering, 40),
+        has_tree: a.hierarchical,
+    })
+    .Some(form)
+}

@@ -1,0 +1,232 @@
+/// Structs whose own serializers were checked against several engine versions. Each is only probed
+/// for: whatever does not fit is left to the decoders that come after.
+namespace uasset
+
+/// The first version whose packages hold `FSpline` as this parser knows it.
+priv const SPLINE_VERSION: i32 = 1017
+
+/// The module that `identity`, a struct's name in a type, was declared in. `.None` when the package does
+/// not say, as older tags do not, or when its name is numbered or missing.
+fn Decoder.module_of(w: Decoder, identity: TypeId) -> Option<Sym> {
+    let .Some(module) = w.types.param(identity, 0) else { return .None }
+    let name = w.types.name(module)
+    if name.number != 0 || !w.pack.names.has(name) { return .None }
+    .Some(w.types.sym(module))
+}
+
+/// Whether the struct is from `module`, or from an older package that does not name the module.
+fn Decoder.is_from(w: Decoder, identity: TypeId, module: Sym) -> bool {
+    match w.module_of(identity) {
+        .Some(saved) => saved == module,
+        .None => w.pack.summary.versions.has_legacy_tags(),
+    }
+}
+
+/// Structs with a serializer of their own that are only probed for.
+pub fn Decoder.saved_struct(mut w: Decoder, mut c: cursor.Cur, t: TypeId) -> bool {
+    let .Some(identity) = w.types.param(t, 0) else { return false }
+    let m = w.mark()
+    let probe = c
+    let read = try w.read_saved(mut probe, t, identity)
+    let at = probe.at()
+    w.settle(m, mut c, read, at)
+}
+
+/// Decides by the struct's name. `false` may leave nodes behind here.
+priv fn Decoder.read_saved(mut w: Decoder, mut c: cursor.Cur, t: TypeId, identity: TypeId) -> bool fails { Failure } {
+    let name = w.types.sym(identity)
+    let versions = w.pack.summary.versions
+    let verified = versions.ue4 == LATEST_UE4 && versions.has_known_serializers()
+    match name {
+        .ExpressionInput | .MaterialAttributesInput | .ColorMaterialInput | .ScalarMaterialInput
+        | .VectorMaterialInput | .Vector2MaterialInput | .ShadingModelMaterialInput | .SubstrateMaterialInput =>
+            w.has_material_input(t) && w.material_input(mut c, name)?,
+        .NiagaraDataInterfaceGPUParamInfo | .NiagaraDataInterfaceGeneratedFunction | .NiagaraVariableCommonReference =>
+            w.has_shader_parameters(t) && w.shader_parameters(mut c, name)?,
+        .PerPlatformFloat | .PerPlatformInt | .PerPlatformBool => {
+            let known = w.is_from(identity, .ScriptEngine) || w.is_from(identity, .ScriptCoreUObject)
+            verified && known && w.per_platform(mut c, name)?
+        }
+        .PerPlatformFrameRate => verified && w.module_of(identity) == .Some(.ScriptCoreUObject) && w.per_platform(mut c, name)?,
+        .SkeletalMeshSamplingLODBuiltData => verified && w.is_from(identity, .ScriptEngine) && w.mesh_sampling(mut c)?,
+        .GameplayTagContainer => {
+            let module = w.module_of(identity)
+            let known = module is .None || module == .Some(.ScriptGameplayTags)
+            // Newer packages name the type completely, and its layout reads it.
+            verified && !versions.is_ue5(ue5.COMPLETE_TYPE_NAME) && known && w.gameplay_tags(mut c)?
+        }
+        .KeyHandleMap => {
+            if !is_modern_engine_struct(w, identity) { return false }
+            // Its serializer writes to transactions only, never to packages.
+            let open = w.doc.open_fields()
+            w.doc.close(open)
+            true
+        }
+        .Spline => is_modern_engine_struct(w, identity) && versions.ue5 >= SPLINE_VERSION && w.spline(mut c)?,
+        _ => false,
+    }
+}
+
+priv fn is_modern_engine_struct(w: Decoder, identity: TypeId) -> bool {
+    let version = w.pack.summary.versions.ue5
+    version != 0 && w.pack.summary.versions.has_known_serializers() && w.module_of(identity) == .Some(.ScriptEngine)
+}
+
+/// Reads a name that must be in the package's table.
+fn Decoder.read_known_name(mut w: Decoder, mut c: cursor.Cur) fails { Failure } {
+    let name = c.name(.Whole)?
+    w.pack.names.check(name, c, .Whole)?
+    w.doc.name(name)
+}
+
+/// Reads a package index and says whether it is null or points at something.
+fn Decoder.read_known_object(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let raw = c.i32(.Whole)?
+    if !w.pack.has_index(PackageIndex { raw }) { return false }
+    w.doc.object(raw)
+    true
+}
+
+/// Reads a count of elements of at least `size` bytes each.
+fn read_length(mut c: cursor.Cur, size: u64) -> u32 fails { Failure } {
+    let count = c.count(.Whole)?
+    charge.room(c, count, size, .Whole)?
+    count
+}
+
+/// `TPerPlatformProperty`: a flag, the default, and unless the flag says otherwise a map of overrides.
+priv fn Decoder.per_platform(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool fails { Failure } {
+    let stripped = c.bool(.Whole)?
+    let open = w.doc.open_fields()
+    w.member("OverridesSerialized")?
+    w.doc.bool(!stripped)
+    w.member("Default")?
+    w.platform_value(mut c, name)?
+    if !stripped {
+        let count = read_length(mut c, if name == .PerPlatformFrameRate { 16 } else { 12 })?
+        w.member("PerPlatform")?
+        let map = w.doc.open_map(count)
+        for _ in 0..count {
+            w.read_known_name(mut c)?
+            w.platform_value(mut c, name)?
+        }
+        w.doc.close(map)
+    }
+    w.doc.close(open)
+    true
+}
+
+priv fn Decoder.platform_value(mut w: Decoder, mut c: cursor.Cur, name: Sym) fails { Failure } {
+    match name {
+        .PerPlatformFloat => {
+            let bits = c.u32(.Whole)?
+            w.doc.float(bits)
+        }
+        .PerPlatformBool => {
+            let value = c.bool(.Whole)?
+            w.doc.bool(value)
+        }
+        .PerPlatformInt => {
+            let value = c.i32(.Whole)?
+            w.doc.int(value.to_i64())
+        }
+        _ => {
+            let open = w.doc.open_fields()
+            for part in ["Numerator", "Denominator"] {
+                let value = c.i32(.Whole)?
+                w.member(part)?
+                w.doc.int(value.to_i64())
+            }
+            w.doc.close(open)
+        }
+    }
+}
+
+/// `FSkeletalMeshSamplingLODBuiltData`, which is one weighted random sampler.
+priv fn Decoder.mesh_sampling(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let open = w.doc.open_fields()
+    w.member("AreaWeightedTriangleSampler")?
+    let sampler = w.doc.open_fields()
+    w.member("Prob")?
+    w.packed_words(mut c, .Float)?
+    w.member("Alias")?
+    w.packed_words(mut c, .Int32)?
+    let weight = c.u32(.Whole)?
+    w.member("TotalWeight")?
+    w.doc.float(weight)
+    w.doc.close(sampler)
+    w.doc.close(open)
+    true
+}
+
+/// Reads a counted array of numbers of four bytes.
+priv fn Decoder.packed_words(mut w: Decoder, mut c: cursor.Cur, elem: Elem) fails { Failure } {
+    let count = read_length(mut c, 4)?
+    let at = c.run(count.to_u64() * 4, .Whole)?
+    w.doc.packed(elem, at, count)
+}
+
+/// `FGameplayTagContainer` where tags do not tell the module: its tags as bare names.
+priv fn Decoder.gameplay_tags(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let count = read_length(mut c, 8)?
+    let open = w.doc.open_fields()
+    w.member("GameplayTags")?
+    let tags = w.doc.open_array(count)
+    for _ in 0..count { w.read_known_name(mut c)? }
+    w.doc.close(tags)
+    w.doc.close(open)
+    true
+}
+
+/// `FSpline`: the number of an implementation, then its data. 0 has none and 1 is four curves.
+priv fn Decoder.spline(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let implementation = c.u8(.Whole)?
+    if implementation > 1 { return false }
+    let open = w.doc.open_fields()
+    w.member("Implementation")?
+    w.doc.uint(implementation.to_u64())
+    if implementation == 1 {
+        for (name, axes) in [("PositionCurve", 3u64), ("RotationCurve", 4), ("ScaleCurve", 3), ("ReparamTable", 1)] {
+            w.member(name)?
+            w.spline_curve(mut c, axes)?
+        }
+    }
+    w.doc.close(open)
+    true
+}
+
+/// An `FInterpCurve`. Its values are a `float` when they have one axis and `double`s otherwise.
+priv fn Decoder.spline_curve(mut w: Decoder, mut c: cursor.Cur, axes: u64) fails { Failure } {
+    let value_size = if axes == 1 { 4 } else { axes * 8 }
+    let count = read_length(mut c, 5 + 3 * value_size)?
+    let open = w.doc.open_fields()
+    w.member("Points")?
+    let points = w.doc.open_array(count)
+    for _ in 0..count {
+        let point = w.doc.open_fields()
+        let time = c.u32(.Whole)?
+        w.member("InVal")?
+        w.doc.float(time)
+        for name in ["OutVal", "ArriveTangent", "LeaveTangent"] {
+            w.member(name)?
+            if axes == 1 {
+                let bits = c.u32(.Whole)?
+                w.doc.float(bits)
+            } else {
+                w.read_axes(mut c, axes, .Double)?
+            }
+        }
+        let mode = c.u8(.Whole)?
+        w.member("InterpMode")?
+        w.doc.uint(mode.to_u64())
+        w.doc.close(point)
+    }
+    w.doc.close(points)
+    let looped = c.bool(.Whole)?
+    w.member("IsLooped")?
+    w.doc.bool(looped)
+    let offset = c.u32(.Whole)?
+    w.member("LoopKeyOffset")?
+    w.doc.float(offset)
+    w.doc.close(open)
+}

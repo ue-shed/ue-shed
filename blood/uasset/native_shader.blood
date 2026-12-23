@@ -1,0 +1,104 @@
+/// What Niagara saves about the shader parameters and functions of its data interfaces.
+namespace uasset
+
+/// The latest versions of Niagara's own format that were checked, in UE 4.27 and in UE 5.
+priv const LATEST_NIAGARA_UE4: i32 = 68
+priv const LATEST_NIAGARA_UE5: i32 = 93
+
+/// Versions that added the generated functions, their variadic parameters and their usage mask.
+priv const GENERATED_FUNCTIONS: i32 = 55
+priv const VARIADIC_PARAMETERS: i32 = 77
+priv const USAGE_MASK: i32 = 91
+
+priv fn Decoder.niagara_version(w: Decoder) -> i32 { w.pack.summary.custom_version(.Niagara) ?? -1 }
+
+/// Whether [[Decoder.shader_parameters]] reads this type in this package.
+fn Decoder.has_shader_parameters(w: Decoder, t: TypeId) -> bool {
+    let .Some(identity) = w.types.param(t, 0) else { return false }
+    let versions = w.pack.summary.versions
+    let module: Sym = match w.types.sym(identity) {
+        .NiagaraDataInterfaceGPUParamInfo | .NiagaraDataInterfaceGeneratedFunction => .ScriptNiagaraShader,
+        .NiagaraVariableCommonReference => {
+            if versions.ue5 == 0 { return false }
+            .ScriptNiagaraCore
+        }
+        _ => { return false }
+    }
+    let latest = if versions.ue5 == 0 { LATEST_NIAGARA_UE4 } else { LATEST_NIAGARA_UE5 }
+    versions.ue4 == LATEST_UE4 && versions.has_known_serializers() && w.is_from(identity, module)
+        && w.niagara_version() <= latest
+}
+
+/// The struct `name`, which must be one that [[Decoder.has_shader_parameters]] accepts.
+fn Decoder.shader_parameters(mut w: Decoder, mut c: cursor.Cur, name: Sym) -> bool fails { Failure } {
+    match name {
+        .NiagaraVariableCommonReference => w.common_reference(mut c)?,
+        .NiagaraDataInterfaceGeneratedFunction => w.generated_function(mut c)?,
+        _ => {
+            let open = w.doc.open_fields()
+            for part in ["DataInterfaceHLSLSymbol", "DIClassName"] {
+                w.member(part)?
+                let text = w.doc.pool.read(mut c, .Whole)?
+                w.doc.string(text)
+            }
+            if w.niagara_version() >= GENERATED_FUNCTIONS {
+                let count = read_length(mut c, 16)?
+                w.member("GeneratedFunctions")?
+                let functions = w.doc.open_array(count)
+                for _ in 0..count { if !w.generated_function(mut c)? { return false } }
+                w.doc.close(functions)
+            }
+            w.doc.close(open)
+            true
+        }
+    }
+}
+
+priv fn Decoder.generated_function(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let open = w.doc.open_fields()
+    w.member("DefinitionName")?
+    w.read_known_name(mut c)?
+    w.member("InstanceName")?
+    let instance = w.doc.pool.read(mut c, .Whole)?
+    w.doc.string(instance)
+    let count = read_length(mut c, 16)?
+    w.member("Specifiers")?
+    let specifiers = w.doc.open_array(count)
+    for _ in 0..count {
+        let pair = w.doc.open_fields()
+        w.member("Key")?
+        w.read_known_name(mut c)?
+        w.member("Value")?
+        w.read_known_name(mut c)?
+        w.doc.close(pair)
+    }
+    w.doc.close(specifiers)
+    let modern = w.pack.summary.versions.ue5 != 0
+    if modern && w.niagara_version() >= VARIADIC_PARAMETERS {
+        for part in ["VariadicInputs", "VariadicOutputs"] {
+            let parameters = read_length(mut c, 12)?
+            w.member(part)?
+            let list = w.doc.open_array(parameters)
+            for _ in 0..parameters { if !w.common_reference(mut c)? { return false } }
+            w.doc.close(list)
+        }
+    }
+    if modern && w.niagara_version() >= USAGE_MASK {
+        let mask = c.u16(.Whole)?
+        w.member("MiscUsageBitMask")?
+        w.doc.uint(mask.to_u64())
+    }
+    w.doc.close(open)
+    true
+}
+
+/// `FNiagaraVariableCommonReference`: a name and the object that is its type.
+priv fn Decoder.common_reference(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
+    let open = w.doc.open_fields()
+    w.member("Name")?
+    w.read_known_name(mut c)?
+    w.member("UnderlyingType")?
+    if !w.read_known_object(mut c)? { return false }
+    w.doc.close(open)
+    true
+}

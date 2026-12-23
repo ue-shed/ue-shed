@@ -1,0 +1,178 @@
+/// The gatherable text table: the localizable text that Unreal's gather step takes from a saved
+/// package without loading it.
+namespace uasset
+
+pub const MAX_LOCALIZATION_DEPTH: u32 = 32
+
+/// One namespace and source text, used at `sites[from..to]`.
+@derive(Copy)
+pub struct GatheredText {
+    /// As saved. The editor has already removed the package's own marker, so brackets at the end
+    /// belong to the namespace.
+    pub namespace_name: Text
+    pub source: Text
+    pub from: u32
+    pub to: u32
+}
+
+/// A place that uses a text, under its own key.
+@derive(Copy)
+pub struct TextSite {
+    pub key: Text
+    /// Such as `/Game/Map.Map:Actor.Component.Text`.
+    pub place: Text
+    pub editor_only: bool
+    pub optional: bool
+}
+
+/// The table in saved order. Texts resolve against the input and `pool`; reading again keeps the
+/// storage.
+pub struct GatheredTexts {
+    pub texts: Vec<GatheredText>
+    pub sites: Vec<TextSite>
+    pub pool: Pool
+    /// Where a failed read was, for the report.
+    pub trail: Trail
+}
+
+pub fn GatheredTexts.new() -> GatheredTexts {
+    GatheredTexts { texts: [], sites: [], pool: Pool.new(), trail: Trail.new() }
+}
+
+/// Reads the table from an `input` that reaches the header's end. Returns false for a package too
+/// old to have one.
+pub fn GatheredTexts.read(mut g: GatheredTexts, s: Summary, input: [u8]) -> bool fails { Failure } {
+    g.texts.clear()
+    g.sites.clear()
+    g.pool.clear()
+    g.trail.clear()
+    let .Some(table) = s.gatherable_text else { return false }
+    let has_dev_notes = s.has_text_dev_notes()
+    let c = cursor.Cur.over(input)?
+    c.seek(table.offset.to_u64(), .GatherableText)?
+    charge.room(c, table.count, 16, .GatherableTextCount)?
+    g.texts.reserve(table.count.to_u64())
+    for i in 0..table.count {
+        g.trail.push(.Item { field: .GatherableText, index: i, tail: .Whole })
+        let namespace_name = g.pool.read(mut c, .NamespaceName)?
+        let source = g.pool.read(mut c, .SourceString)?
+        skip_notes(mut g.trail, mut c, .SourceMetadata, 0)?
+        let from = g.sites.len().to_u32()
+        let count = c.count(.SitesCount)?
+        charge.room(c, count, 24, .SitesCount)?
+        g.sites.reserve(count.to_u64())
+        for site in 0..count {
+            g.trail.push(.Item { field: .Sites, index: site, tail: .Whole })
+            let key = g.pool.read(mut c, .KeyName)?
+            let place = g.pool.read(mut c, .SiteDescription)?
+            let editor_only = c.bool(.IsEditorOnly)?
+            let optional = c.bool(.IsOptional)?
+            if has_dev_notes { skip_text(mut c, .DevNotes)? }
+            skip_notes(mut g.trail, mut c, .InfoMetadata, 0)?
+            skip_notes(mut g.trail, mut c, .KeyMetadata, 0)?
+            g.trail.pop()
+            g.sites.push(TextSite { key, place, editor_only, optional })
+        }
+        g.trail.pop()
+        g.texts.push(GatheredText { namespace_name, source, from, to: g.sites.len().to_u32() })
+    }
+    true
+}
+
+/// Checks a localization metadata object and moves past it: named values, each of a saved type.
+priv fn skip_notes(mut trail: Trail, mut c: cursor.Cur, field: Field, depth: u32) fails { Failure } {
+    trail.push(.Field { field })
+    let count = c.count(.ValueCount)?
+    charge.room(c, count, 8, .ValueCount)?
+    for i in 0..count {
+        trail.push(.Item { field: .Values, index: i, tail: .Whole })
+        skip_text(mut c, .Key)?
+        skip_note(mut trail, mut c, depth)?
+        trail.pop()
+    }
+    trail.pop()
+}
+
+/// `ELocMetadataType`: nothing, a bool, a string, an array or an object. Nothing is not saved.
+priv fn skip_note(mut trail: Trail, mut c: cursor.Cur, depth: u32) fails { Failure } {
+    let at = c.at().to_u64()
+    let kind = c.i32(.ValueType)?
+    if (kind == 3 || kind == 4) && depth >= MAX_LOCALIZATION_DEPTH { fail c.fault_at(at, .LocalizationDepth, .Whole) }
+    if kind == 1 {
+        let _ = c.bool(.Value)?
+    } else if kind == 2 {
+        skip_text(mut c, .Value)?
+    } else if kind == 3 {
+        let count = c.count(.ItemCount)?
+        charge.room(c, count, 4, .ItemCount)?
+        for i in 0..count {
+            trail.push(.Item { field: .Value, index: i, tail: .Whole })
+            skip_note(mut trail, mut c, depth + 1)?
+            trail.pop()
+        }
+    } else if kind == 4 {
+        skip_notes(mut trail, mut c, .Value, depth + 1)?
+    } else {
+        fail c.fault_at(at, .LocalizationType(kind), .ValueType)
+    }
+}
+
+/// Whether Unreal's gather reads this table instead of loading the package, as
+/// `CalculatePackageLocCacheState` decides. When it does not, the table may be missing or stale.
+/// `path` is the package's name or file, which tells external actors apart.
+pub fn Package.is_gathered_from_table(p: Package, input: [u8], path: view str) -> bool {
+    let v = p.summary.versions
+    let flagged = v.has_flag(package_flag.REQUIRES_LOCALIZATION_GATHER)
+    if !v.is_ue4(ue4.LOCALIZATION_GATHER_FLAGGING) { return false }
+    // `GatheredTextEditorOnlyPackageLocId`.
+    if !v.is_ue4(ue4.TEXT_IN_PACKAGES) || !p.summary.has_custom(.Editor, 20) {
+        if flagged { return false }
+    } else if !v.is_ue4(ue4.DIALOGUE_WAVE_NAMESPACE) {
+        if p.has_dialogue_wave(input) { return false }
+    } else if flagged && !p.summary.has_custom(.FortniteMain, 82) {
+        // `FixedLocalizationGatherForExternalActorPackage`.
+        let bytes: [u8] = path
+        if std.bytes.find(bytes, 0, bytes.len, b"__ExternalActors__") < bytes.len { return false }
+    }
+    if !v.is_ue4(ue4.TEXT_IN_PACKAGES) || !flagged { return true }
+    p.summary.gatherable_text is .Some(table) && table.offset != 0
+}
+
+priv fn Package.has_dialogue_wave(p: Package, input: [u8]) -> bool {
+    let path = std.bytes.Bytes.new()
+    for link in p.exports.links {
+        if link.class.is_null() { continue }
+        path.clear()
+        let _ = p.push_path(input, link.class, mut path)
+        if std.bytes.eq(path.view_of(), b"/Script/Engine.DialogueWave") { return true }
+    }
+    false
+}
+
+/// Removes the package's own `[marker]` from the end of a namespace saved in a text, with any white
+/// space before it. Namespaces in the gatherable text table have had this done already.
+pub fn without_package_marker(name: [u8]) -> [u8] from { name } {
+    if name.len == 0 || name[name.len - 1] != ']' { return name }
+    let .Some(open) = std.bytes.rfind_byte(name, '[') else { return name }
+    let end = open
+    while end > 0 {
+        let space = trailing_space(name[..end])
+        if space == 0 { break }
+        end -= space
+    }
+    name[..end]
+}
+
+/// The bytes of the Unicode white space character `text` ends with, or 0.
+priv fn trailing_space(text: [u8]) -> u64 {
+    let n = text.len
+    if n >= 1 && (text[n - 1] == ' ' || (text[n - 1] >= 9 && text[n - 1] <= 13)) { return 1 }
+    // U+0085 and U+00A0.
+    if n >= 2 && text[n - 2] == 0xC2 && (text[n - 1] == 0x85 || text[n - 1] == 0xA0) { return 2 }
+    if n < 3 { return 0 }
+    let last = (text[n - 3].to_u32() << 16) | (text[n - 2].to_u32() << 8) | text[n - 1].to_u32()
+    // U+1680, U+2000 to U+200A, U+2028, U+2029, U+202F, U+205F and U+3000.
+    if last == 0xE19A80 || (last >= 0xE28080 && last <= 0xE2808A) || last == 0xE280A8 || last == 0xE280A9
+        || last == 0xE280AF || last == 0xE2819F || last == 0xE38080 { return 3 }
+    0
+}

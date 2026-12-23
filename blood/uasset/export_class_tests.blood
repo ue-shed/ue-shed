@@ -1,0 +1,135 @@
+namespace uasset
+
+/// What the model says about how a class is saved, as a plan.
+priv fn plan_in_model(class: schema.ClassId) -> Plan {
+    let plan: Plan = if schema.class_is_a(class.path(), "/Script/Engine.DataAsset") { .DataAsset } else { .Object }
+    for i in 0..class.step_count() {
+        match class.step(i) {
+            .Some(.DataTableRows) => { plan = if schema.class_is_a(class.path(), "/Script/Engine.CompositeDataTable") { .CompositeTable } else { .DataTable } }
+            .Some(.CurveTableRows) => { plan = .CurveTable }
+            .Some(.StringTableData) => { plan = .StringTable }
+            .Some(.EnumData) => { plan = .Enum }
+            .Some(.StructDefinition) => { plan = .Struct }
+            .Some(.SkeletonReferenceBones) => { plan = .Skeleton }
+            .Some(.AnimSequenceUncookedData) => { plan = .AnimSequence }
+            _ => {}
+        }
+    }
+    plan
+}
+
+test "each class is read the way the model says it is saved" {
+    for i in 0..schema.class_count() {
+        let .Some(class) = schema.ClassId.at(i) else { assert false; continue }
+        let plan = plan_of(class.path())
+        if plan == .Function || plan == .Ignored || plan == .Opaque { continue }
+        // Structs and enums of the engine save more, which stays in the tail of an object.
+        if plan == .Object && std.bytes.starts_with(class.path(), b"/Script/CoreUObject.") { continue }
+        assert plan == plan_in_model(class)
+    }
+}
+
+test "a project's data assets are known by their name" {
+    assert plan_of("/Script/Example.BigDataAsset") == .DataAsset
+    assert plan_of("/Script/Example.DataAssetBig") == .Object && plan_of("/Script/Example.Thing") == .Object
+    assert plan_of("") == .Object
+}
+
+test "nodes and generated classes are known by their name" {
+    for path in ["/Script/BlueprintGraph.K2Node_CallFunction", "/Script/A.K2Node", "/Script/UnrealEd.EdGraphNode_Comment", "K2Node_X"] {
+        assert is_node_class(path)
+    }
+    for path in ["/Script/A.K2NodeX", "/Script/A.EdGraphNode", "/Script/K2Node_A.Thing", "", "."] { assert !is_node_class(path) }
+    assert is_blueprint_class("/Script/UMG.WidgetBlueprintGeneratedClass") && !is_blueprint_class("/Script/Engine.Blueprint")
+}
+
+/// The facts about the engine class `name` with one custom version changed.
+priv fn facts_at(ue5_version: i32, name: view str, key: Guid, version: i32) -> ClassFacts fails { Failure } {
+    let s = Sheet.new(ue5_version)
+    s.custom(key, version)
+    let path = "/Script/Engine.$name"
+    let class = s.class(path)
+    s.build()?
+    s.w.class_facts(s.file.view_of(), PackageIndex { raw: class })
+}
+
+/// Each record starts with one version, and the one before it must not have the record.
+test "a record is read from the version that added it" {
+    for (version, has) in [(3i32, false), (4, true)] {
+        assert facts_at(1018, "Actor", custom.SPECIAL_PROJECT, version)?.has_cooked_label == has
+        assert facts_at(1018, "ActorComponent", custom.FORTNITE_RELEASE, version)?.has_modified_list == has
+    }
+    for (version, has) in [(1i32, false), (2, true)] {
+        assert facts_at(1018, "SceneComponent", custom.SPECIAL_PROJECT, version)?.has_static_bounds == has
+    }
+    for (key, first) in [(custom.EDITOR, 23i32), (custom.FORTNITE_MAIN, 211), (custom.SPECIAL_PROJECT, 8)] {
+        assert !facts_at(1018, "MorphTarget", key, first - 1)?.is_morph && facts_at(1018, "MorphTarget", key, first)?.is_morph
+    }
+    assert facts_at(1018, "StaticMeshComponent", custom.RENDERING, 25)?.mesh == .None
+    assert facts_at(1018, "StaticMeshComponent", custom.RENDERING, 26)?.mesh == .Some(MeshForm { has_paint_flag: true })
+    assert facts_at(1018, "StaticMeshComponent", custom.FORTNITE_MAIN, 165)?.mesh == .Some(MeshForm { has_paint_flag: false })
+    assert facts_at(1018, "InstancedStaticMeshComponent", custom.MOBILE, 0)?.mesh == .None
+    assert facts_at(1018, "HierarchicalInstancedStaticMeshComponent", custom.RELEASE, 13)?.mesh == .None
+    assert facts_at(1018, "InstancedStaticMeshComponent", custom.RELEASE, 13)?.mesh is .Some(_)
+}
+
+/// Package with the class `parent`, a Blueprint class below it and an instance of that.
+priv fn blueprint_facts(ue5_version: i32, parent: str, generator: str, super_index: i32) -> ClassFacts fails { Failure } {
+    let s = Sheet.new(ue5_version)
+    let native = s.class(parent)
+    let made_by = s.class(generator)
+    let class = s.add(made_by, "Made_C", [1])
+    s.build()?
+    s.set_row(class, 4, (if super_index == 0 { native } else { super_index }).to_u32())?
+    s.w.class_facts(s.file.view_of(), PackageIndex.of_export(class))
+}
+
+test "a class that a Blueprint made has the records of its native ancestor" {
+    let mesh = "/Script/Engine.StaticMeshComponent"
+    let facts = blueprint_facts(1018, mesh, BLUEPRINT_CLASS, 0)?
+    assert facts.plan == .Object && facts.is_placed && facts.mesh is .Some(_) && !facts.is_blueprint
+    assert blueprint_facts(0, mesh, BLUEPRINT_CLASS, 0)?.is_old_mesh
+    // A class of another kind of Blueprint is not followed, and neither is one that is its own parent.
+    assert !blueprint_facts(1018, mesh, "/Script/Engine.AnimBlueprintGeneratedClass", 0)?.is_placed
+    for index in [1i32, 99, -99, std.i32.MIN] { assert !blueprint_facts(1018, mesh, BLUEPRINT_CLASS, index)?.is_placed }
+}
+
+test "only the nearest native class of UE 4.27 decides about its LODs" {
+    assert facts_at(0, "StaticMeshComponent", custom.MOBILE, 1)?.is_old_mesh
+    assert !facts_at(0, "InstancedStaticMeshComponent", custom.MOBILE, 1)?.is_old_mesh
+    assert facts_at(0, "SplineMeshComponent", custom.MOBILE, 1)?.is_placed
+    assert !facts_at(1018, "SplineMeshComponent", custom.MOBILE, 1)?.is_placed
+}
+
+/// A package may itself be called like the engine's own modules, and then its classes count as native.
+test "a class in a package of scripts is its own nearest native class" {
+    for (package, nearest) in [("/Game/Example", LegacyClass.LandscapeComponent), ("/Script/Examp", .Other)] {
+        let s = Sheet.new(0)
+        let native = s.class("/Script/Landscape.LandscapeComponent")
+        let made_by = s.class(BLUEPRINT_CLASS)
+        let class = s.add(made_by, "Made_C", [1])
+        s.build()?
+        let at = std.bytes.rfind(s.file.view_of(), b"/Game/Example") ?? 0
+        let bytes: [u8] = package
+        for k in 0..bytes.len { s.file.set(at + k, bytes[k]) }
+        s.set_row(class, 4, native.to_u32())?
+        assert s.w.class_facts(s.file.view_of(), PackageIndex.of_export(class)).legacy == nearest
+    }
+}
+
+test "facts belong to one package" {
+    let s = Sheet.new(1018)
+    let class = s.class("/Script/Engine.DataTable")
+    s.build()?
+    let index = PackageIndex { raw: class }
+    assert s.w.class_facts(s.file.view_of(), index).plan == .DataTable
+    for raw in [0i32, 1, -99, std.i32.MIN, std.i32.MAX] {
+        assert s.w.class_facts(s.file.view_of(), PackageIndex { raw }).plan == .Opaque
+    }
+    let other = Sheet.new(1018)
+    let _ = other.class("/Script/Engine.CurveTable")
+    other.build()?
+    s.w.pack.read(other.file.view_of())?
+    s.w.begin(other.file.view_of())
+    assert s.w.class_facts(other.file.view_of(), index).plan == .CurveTable
+}

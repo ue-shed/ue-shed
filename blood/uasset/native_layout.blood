@@ -1,0 +1,198 @@
+/// Reading what a [[schema.Layout]] describes.
+///
+/// A value that takes a fixed number of bytes and accepts any is checked once and then only copied to
+/// the document. Everything else is read field by field, with the trail telling where.
+namespace uasset
+
+/// How a layout is read, the same for all of its parts.
+@derive(Copy)
+priv struct Reading {
+    /// The trail's length outside the layout.
+    outside: u64
+    /// Whether records with a [[schema.RecordShape]] become single values.
+    shaped: bool
+    /// Whether to check bulk arrays and leave them empty.
+    omit_bulk: bool
+}
+
+/// Appends what `layout` describes, as one value.
+pub fn Decoder.layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout) -> bool fails { Failure } {
+    let how = Reading { outside: w.doc.trail.len(), shaped: false, omit_bulk: false }
+    let _ = w.read_layout(mut c, layout, how)?
+    true
+}
+
+/// [[Decoder.layout]] with each record that has the [[schema.RecordShape]] of a `Guid`, `Color` or
+/// `Vector` as that value. Mesh components are reported like this.
+pub fn Decoder.shaped_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout) -> bool fails { Failure } {
+    let how = Reading { outside: w.doc.trail.len(), shaped: true, omit_bulk: false }
+    let _ = w.read_layout(mut c, layout, how)?
+    true
+}
+
+/// [[Decoder.shaped_layout]] for a host that sets [[Filter]]`.omit_bulk`. Arrays of numbers, and of records
+/// of nothing but numbers, are checked and left empty, unless they lie inside another array or a map.
+/// Returns how many elements were left out.
+pub fn Decoder.layout_without_bulk(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout) -> u32 fails { Failure } {
+    let how = Reading { outside: w.doc.trail.len(), shaped: true, omit_bulk: true }
+    w.read_layout(mut c, layout, how)?
+}
+
+/// Returns how many array elements were left out.
+priv fn Decoder.read_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout, how: Reading) -> u32 fails { Failure } {
+    if layout.accepts_any_bytes() && layout.min_size() <= c.left() {
+        let at = c.run(layout.min_size(), .Whole)?
+        w.put_fixed(c.input(), at, layout, how.shaped)?
+        return 0
+    }
+    match layout.kind() {
+        .String => {
+            let text = w.doc.pool.read(mut c, .Whole)?
+            w.doc.string(text)
+        }
+        .Name => {
+            let name = c.name(.Whole)?
+            w.doc.name(name)
+        }
+        .Bool => {
+            let value = c.bool(.Whole)?
+            w.doc.bool(value)
+        }
+        // These fit above, so this reports the missing bytes.
+        .Int64 | .Int32 | .Float | .Double | .UInt8 | .Padding => { let _ = c.run(layout.min_size(), .Whole)? }
+        .Record => { return w.read_record(mut c, layout, how)? }
+        .Array => { return w.read_elements(mut c, layout.child(), how)? }
+        .SizedArray => {
+            let expected = layout.child().min_size().to_u32()
+            let size = c.u32(.ElementSize)?
+            if size != expected {
+                let inner = (w.doc.trail.len() - how.outside).to_u32()
+                fail c.fault(.ElementSize { size, expected, inner }, .Whole)
+            }
+            return w.read_elements(mut c, layout.child(), how)?
+        }
+        .Map => w.read_map(mut c, layout, how)?,
+    }
+    0
+}
+
+priv fn Decoder.read_record(mut w: Decoder, mut c: cursor.Cur, record: schema.Layout, how: Reading) -> u32 fails { Failure } {
+    let omitted: u32 = 0
+    let open = w.doc.open_fields()
+    let field = record.child()
+    for _ in 0..record.child_count() {
+        let name = w.doc.label(field.name())?
+        w.doc.trail.push(.Named(name))
+        if field.kind() == .Padding {
+            let _ = c.run(field.min_size(), .Whole)?
+        } else {
+            w.doc.field(name)
+            omitted += w.read_layout(mut c, field, how)?
+        }
+        w.doc.trail.pop()
+        field = field.next()
+    }
+    w.doc.close(open)
+    omitted
+}
+
+priv fn Decoder.read_elements(mut w: Decoder, mut c: cursor.Cur, element: schema.Layout, how: Reading) -> u32 fails { Failure } {
+    let count = c.count(.Count)?
+    let size = element.min_size()
+    charge.room(c, count, size, .Whole)?
+    if element.accepts_any_bytes() {
+        let at = c.run(count.to_u64() * size, .Whole)?
+        if how.omit_bulk {
+            let open = w.doc.open_array(0)
+            w.doc.close(open)
+            return count
+        }
+        w.put_fixed_array(c.input(), at, count, element, how.shaped)?
+        return 0
+    }
+    let nested = Reading { omit_bulk: false, ..how }
+    let open = w.doc.open_array(count)
+    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Whole })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Whole, index, tail: .Whole })
+        let _ = w.read_layout(mut c, element, nested)?
+    }
+    w.doc.trail.pop()
+    w.doc.close(open)
+    0
+}
+
+priv fn Decoder.read_map(mut w: Decoder, mut c: cursor.Cur, map: schema.Layout, how: Reading) fails { Failure } {
+    let key = map.child()
+    let value = key.next()
+    let count = c.count(.Count)?
+    charge.room(c, count, key.min_size() + value.min_size(), .Whole)?
+    let nested = Reading { omit_bulk: false, ..how }
+    let open = w.doc.open_map(count)
+    w.doc.trail.push(.Item { field: .Whole, index: 0, tail: .Key })
+    for index in 0..count {
+        w.doc.trail.replace(.Item { field: .Whole, index, tail: .Key })
+        let _ = w.read_layout(mut c, key, nested)?
+        w.doc.trail.replace(.Item { field: .Whole, index, tail: .Value })
+        let _ = w.read_layout(mut c, value, nested)?
+    }
+    w.doc.trail.pop()
+    w.doc.close(open)
+}
+
+/// Appends an array whose bytes, at `at`, were checked and accept any value.
+priv fn Decoder.put_fixed_array(mut w: Decoder, input: [u8], at: u32, count: u32, element: schema.Layout, shaped: bool) fails { Failure } {
+    let packed: Option<Elem> = match element.kind() {
+        .UInt8 => .Some(.UInt8),
+        .Int32 => .Some(.Int32),
+        .Int64 => .Some(.Int64),
+        .Float => .Some(.Float),
+        .Double => .Some(.Double),
+        _ => .None,
+    }
+    if packed is .Some(elem) {
+        w.doc.packed(elem, at, count)
+        return
+    }
+    let size = element.min_size().to_u32()
+    let open = w.doc.open_array(count)
+    for i in 0..count { w.put_fixed(input, at + i * size, element, shaped)? }
+    w.doc.close(open)
+}
+
+/// Appends a value whose bytes, at `at`, were checked and accept any value.
+priv fn Decoder.put_fixed(mut w: Decoder, input: [u8], at: u32, layout: schema.Layout, shaped: bool) fails { Failure } {
+    let from = at.to_u64()
+    match layout.kind() {
+        .UInt8 => w.doc.uint(input[from].to_u64()),
+        .Int32 => w.doc.int(std.bytes.load_i32_le(input, from).to_i64()),
+        .Int64 => w.doc.int(std.bytes.load_u64_le(input, from).to_i64()),
+        .Float => w.doc.float(std.bytes.load_u32_le(input, from)),
+        .Double => w.doc.double(std.bytes.load_u64_le(input, from)),
+        .Record => {
+            if shaped {
+                match layout.shape() {
+                    .Guid => { w.doc.guid(at); return }
+                    .Color => { w.doc.color(std.bytes.load_u32_le(input, from)); return }
+                    .Vector => { w.doc.vector(at, true); return }
+                    .Fields => {}
+                }
+            }
+            let open = w.doc.open_fields()
+            let field = layout.child()
+            let next = at
+            for _ in 0..layout.child_count() {
+                if field.kind() != .Padding {
+                    let name = w.doc.label(field.name())?
+                    w.doc.field(name)
+                    w.put_fixed(input, next, field, shaped)?
+                }
+                next += field.min_size().to_u32()
+                field = field.next()
+            }
+            w.doc.close(open)
+        }
+        // These hold something that can be wrong, and padding is no value.
+        .String | .Name | .Bool | .Padding | .Array | .SizedArray | .Map => {}
+    }
+}

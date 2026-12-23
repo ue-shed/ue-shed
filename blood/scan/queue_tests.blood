@@ -1,0 +1,77 @@
+namespace scan
+
+priv fn listing(folders: Vec<str>, files: Vec<str>) -> Listing {
+    let made = Listing { folders: folders.clone(), files: files.clone(), batches: [], failed: false }
+    made.divide()
+    made
+}
+
+/// Works off a queue as one thread would. Gives each file with its number.
+priv fn drained(mut q: Queue, inside: |str| -> Listing) -> Vec<(u32, str)> {
+    let read: Vec<(u32, str)> = []
+    loop {
+        match q.next() {
+            .Done => { break }
+            .List { folder } => {
+                let found = inside(folder)
+                let _ = q.add(mut found)
+            },
+            .Read { batch } => for i in 0..batch.paths.len() { read.push((batch.first + i.to_u32(), batch.paths[i].clone())) },
+        }
+    }
+    read
+}
+
+test "every file is read once, under the number that its path has in the order" {
+    let q = Queue.new()
+    let read = drained(mut q, { folder =>
+        if folder == "" { return listing(["b", "a"], ["z.uasset", "c.uasset"]) }
+        let files: Vec<str> = []
+        for i in 0..40 { files.push("$folder/$i.uasset") }
+        listing([], files)
+    })
+    assert read.len() == 82
+    let by_number: Vec<str> = Vec.filled(82, "")
+    for (number, path) in read {
+        assert by_number[number] == ""
+        by_number[number] = path.clone()
+    }
+    let paths: Vec<str> = []
+    for number in sorted(q.paths) { paths.push(by_number[number].clone()) }
+    let want = paths.clone()
+    want.sort_by { a, b => std.bytes.cmp(a, b) }
+    assert paths == want && paths[0] == "a/0.uasset" && paths[81] == "z.uasset"
+}
+
+test "a queue counts its tasks and knows the last folder" {
+    let q = Queue.new()
+    assert q.next() is .List { folder: _ }
+    let root = listing(["one", "two"], ["a.umap"])
+    assert q.add(mut root) == (3u64, false)
+    let one = listing([], [])
+    assert q.next() is .List { folder: _ }
+    assert q.add(mut one) == (0u64, false)
+    let files: Vec<str> = []
+    for i in 0..33 { files.push("two/$i.uasset") }
+    let two = listing([], files)
+    assert q.next() is .List { folder: _ }
+    assert q.add(mut two) == (3u64, true)
+    for _ in 0..4 { assert q.next() is .Read { batch: _ } }
+    assert q.next() is .Done
+}
+
+test "a folder that cannot be listed is remembered" {
+    let q = Queue.new()
+    let _ = q.next()
+    let bad = Listing { folders: ["x"], files: [], batches: [], failed: true }
+    let _ = q.add(mut bad)
+    let good = listing([], [])
+    let _ = q.add(mut good)
+    assert q.failed
+}
+
+test "only a package's extension is taken off" {
+    assert stem("a/b.uasset") == "a/b"
+    assert stem("a/b.umap") == "a/b"
+    assert stem("a/b.uexp") == "a/b.uexp"
+}

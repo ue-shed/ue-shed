@@ -1,0 +1,131 @@
+/// Puts texts in byte order.
+///
+/// Unreal saves the names of a package in order, but as if `a` and `A` were the same letter. So they are a few
+/// ordered runs, which only have to be merged. Many share beginnings such as `/Script/` and `/Game/`: texts are
+/// compared as numbers made of eight bytes, and those that are equal by the next eight.
+namespace index
+
+/// A text to sort, with eight of its bytes as a big-endian number. Which eight depends on how far the text
+/// equals others; they only tell it from those.
+@derive(Copy)
+struct Key { start: u64, text: uasset.Text }
+
+/// The bytes that keys point into.
+@derive(Copy)
+struct Source { input: [u8], pool: view uasset.Pool }
+
+/// Storage for merging.
+struct Room { priv keys: Vec<Key>, priv ends: Vec<u64> }
+
+fn Room.new() -> Room { Room { keys: [], ends: [] } }
+
+@inline
+fn Source.bytes(s: Source, key: Key) -> [u8] from { s } { key.text.bytes(s.input, s.pool) }
+
+@inline
+fn Key.of(text: uasset.Text, source: Source) -> Key { Key { start: eight(text.bytes(source.input, source.pool)), text } }
+
+/// The first eight bytes. Missing ones count as 0.
+@inline
+priv fn eight(text: [u8]) -> u64 {
+    if text.len >= 8 { return std.bytes.load_u64_be(text, 0) }
+    let start: u64 = 0
+    for i in 0..8 { start = (start << 8) | (if i < text.len { text[i].to_u64() } else { 0 }) }
+    start
+}
+
+/// A run of equal keys this short is settled by comparing the texts.
+priv const FEW: u64 = 4
+/// Texts equal for so long are compared as a whole. This also limits how deep [[settle]] goes.
+priv const FAR: u64 = 128
+
+/// Sorts keys made by [[Key.of]].
+fn sort(mut keys: [Key], source: Source, mut room: Room) { sort_from(mut keys, source, 0, mut room) }
+
+/// Sorts keys of the eight bytes at `at`, before which the texts are equal.
+priv fn sort_from(mut keys: [Key], source: Source, at: u64, mut room: Room) {
+    merge_runs(mut keys, mut room)
+    let from: u64 = 0
+    while from < keys.len {
+        let start = keys[from].start
+        let to = from + 1
+        while to < keys.len && keys[to].start == start { to += 1 }
+        if to - from > 1 { settle(mut keys[from..to], source, at + 8, mut room) }
+        from = to
+    }
+}
+
+/// Sorts texts whose first `at` bytes are equal, or missing where another has a 0.
+priv fn settle(mut keys: [Key], source: Source, at: u64, mut room: Room) {
+    if keys.len <= FEW || at >= FAR {
+        keys.sort_unstable_by { a, b => std.bytes.cmp(source.bytes(a), source.bytes(b)) }
+        return
+    }
+    for key in mut keys {
+        let text = source.bytes(key)
+        key.start = eight(text[std.num.min(at, text.len)..])
+    }
+    sort_from(mut keys, source, at, mut room)
+}
+
+/// Sorts by `start` alone.
+priv fn merge_runs(mut keys: [Key], mut room: Room) {
+    room.ends.clear()
+    for i in 1..keys.len {
+        if keys[i].start < keys[i - 1].start { room.ends.push(i) }
+    }
+    if room.ends.len() == 0 { return }
+    room.ends.push(keys.len)
+    while room.keys.len() < keys.len { room.keys.push(keys[0]) }
+    let is_in_room = false
+    while room.ends.len() > 1 {
+        if is_in_room { merge_pairs(room.keys[..keys.len], mut keys, mut room.ends) }
+        else { merge_pairs(keys, mut room.keys[..keys.len], mut room.ends) }
+        is_in_room = !is_in_room
+    }
+    if is_in_room { let _ = keys.copy_from(room.keys[..keys.len]) }
+}
+
+/// Merges each two runs that follow each other. `ends` tells where runs end, before and after.
+///
+/// What is taken from one run is mostly many keys in a row, such as all names that start with a small `b`.
+priv fn merge_pairs(from: [Key], mut to: [Key], mut ends: Vec<u64>) {
+    let runs = ends.len()
+    let left: u64 = 0
+    let pair: u64 = 0
+    while pair * 2 < runs {
+        let middle = ends[pair * 2]
+        let end = if pair * 2 + 1 < runs { ends[pair * 2 + 1] } else { middle }
+        let right = middle
+        let at = left
+        while left < middle && right < end {
+            let next = from[right]
+            while left < middle && from[left].start <= next.start {
+                to[at] = from[left]
+                left += 1
+                at += 1
+            }
+            if left == middle { break }
+            let last = from[left].start
+            while right < end && from[right].start < last {
+                to[at] = from[right]
+                right += 1
+                at += 1
+            }
+        }
+        while left < middle {
+            to[at] = from[left]
+            left += 1
+            at += 1
+        }
+        while right < end {
+            to[at] = from[right]
+            right += 1
+            at += 1
+        }
+        ends[pair] = end
+        left = end
+        pair += 1
+    }
+    ends.truncate(pair)
+}

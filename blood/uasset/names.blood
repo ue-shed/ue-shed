@@ -50,6 +50,10 @@ fn Names.clear_to(mut n: Names, kept: u64) {
 @inline
 pub fn Names.len(n: Names) -> u32 { n.texts.len().to_u32() }
 
+/// Every name without its number, in the order of the table.
+@inline
+pub fn Names.texts(n: Names) -> [Text] from { n } { n.texts.view_of() }
+
 /// Appends the terminated string at the cursor. A header reader that never decodes stops here.
 pub fn Names.read(mut n: Names, mut c: cursor.Cur, field: Field) fails { Failure } {
     let text = n.pool.read(mut c, field)?

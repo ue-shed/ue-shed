@@ -14,9 +14,9 @@ pub struct Reader {
     header: uasset.Index
     depends: uasset.Dependencies
     keys: Vec<Key>
-    /// Class paths one after another, and where each ends.
+    room: Room
+    /// Class paths one after another.
     paths: std.bytes.Bytes
-    ends: Vec<u32>
     pub record: std.bytes.Bytes
 }
 
@@ -31,8 +31,8 @@ pub struct Extent {
 
 pub fn Reader.new() -> Reader {
     Reader {
-        header: uasset.Index.new(), depends: uasset.Dependencies.new(), keys: []
-        paths: std.bytes.Bytes.new(), ends: [], record: std.bytes.Bytes.new()
+        header: uasset.Index.new(), depends: uasset.Dependencies.new(), keys: [], room: Room.new()
+        paths: std.bytes.Bytes.new(), record: std.bytes.Bytes.new()
     }
 }
 
@@ -77,70 +77,45 @@ priv fn Reader.write(mut r: Reader, input: [u8]) {
 
 priv fn Reader.write_classes(mut r: Reader, input: [u8]) {
     r.paths.clear()
-    r.ends.clear()
     r.keys.clear()
     for class in r.header.classes() {
         let from = r.paths.len()
         let _ = r.header.package.push_path(input, class, mut r.paths)
-        r.keys.push(Key.of(r.paths.view_range(from, r.paths.len()), r.ends.len().to_u32()))
-        r.ends.push(r.paths.len().to_u32())
+        r.keys.push(Key { start: 0, text: uasset.Text { start: from.to_u32(), len: (r.paths.len() - from).to_u32() } })
     }
-    let paths = r.paths.view_of()
-    let ends = r.ends.view_of()
-    write_distinct(mut r.record, mut r.keys, |i| path_at(paths, ends, i))
-}
-
-priv fn path_at(paths: [u8], ends: [u32], i: u32) -> [u8] from { paths } {
-    let from = if i == 0 { 0u32 } else { ends[i - 1] }
-    paths[from.to_u64()..ends[i].to_u64()]
+    let source = Source { input: r.paths.view_of(), pool: r.header.package.names.pool }
+    for key in mut r.keys { key = Key.of(key.text, source) }
+    let _ = write_distinct(mut r.record, mut r.keys, source, mut r.room)
 }
 
 priv fn Reader.write_names(mut r: Reader, input: [u8]) {
     let names: view uasset.Names = r.header.package.names
+    let source = Source { input, pool: names.pool }
     r.keys.clear()
-    for i in 0..names.len() {
-        let name = plain_name(names, input, i)
-        if name == b"TextProperty" { r.record.put_u32_le(HAS_TEXT_AT, 1) }
-        r.keys.push(Key.of(name, i))
-    }
-    write_distinct(mut r.record, mut r.keys, |i| plain_name(names, input, i))
+    for text in names.texts() { r.keys.push(Key.of(text, source)) }
+    if write_distinct(mut r.record, mut r.keys, source, mut r.room) { r.record.put_u32_le(HAS_TEXT_AT, 1) }
 }
 
 priv const HAS_TEXT_AT: u64 = 12
 
-@inline
-priv fn plain_name(names: uasset.Names, input: [u8], i: u32) -> [u8] from { names, input } {
-    names.base(input, uasset.NameRef { index: i, number: 0 }) ?? b""
-}
-
-/// A text to sort: its first eight bytes as a big-endian number, which settles most comparisons
-/// without looking at the text, and its place.
-@derive(Copy)
-priv struct Key { start: u64, at: u32 }
-
-priv fn Key.of(text: [u8], at: u32) -> Key {
-    if text.len >= 8 { return Key { start: std.bytes.load_u64_be(text, 0), at } }
-    let start: u64 = 0
-    for i in 0..8 { start = (start << 8) | (if i < text.len { text[i].to_u64() } else { 0 }) }
-    Key { start, at }
-}
-
-/// The count and then each distinct text once, in byte order.
-priv fn write_distinct(mut out: std.bytes.Bytes, mut keys: Vec<Key>, text: |u32| -> [u8]) {
-    keys.sort_unstable_by { a, b =>
-        if a.start != b.start { return a.start.cmp(b.start) }
-        std.bytes.cmp(text(a.at), text(b.at))
-    }
+/// The count and then each distinct text once, in byte order. Returns whether one is `TextProperty`.
+priv fn write_distinct(mut out: std.bytes.Bytes, mut keys: Vec<Key>, source: Source, mut room: Room) -> bool {
+    sort(mut keys, source, mut room)
     let count_at = out.len()
     let count: u32 = 0
+    let has_text = false
     out.push_u32_le(0)
+    let last: [u8] = b""
     for i in 0..keys.len() {
-        let value = text(keys[i].at)
-        if i > 0 && keys[i].start == keys[i - 1].start && value == text(keys[i - 1].at) { continue }
-        push_text(mut out, value)
+        let text = keys[i].text.bytes(source.input, source.pool)
+        if i > 0 && text == last { continue }
+        if text == b"TextProperty" { has_text = true }
+        push_text(mut out, text)
         count += 1
+        last = text
     }
     out.put_u32_le(count_at, count)
+    has_text
 }
 
 @inline

@@ -1,0 +1,75 @@
+namespace index
+
+/// Whether [[sort]] agrees with the standard library.
+priv fn is_right(texts: Vec<str>) -> bool {
+    let input = std.bytes.Bytes.new()
+    let spans: Vec<uasset.Text> = []
+    for text in texts {
+        spans.push(uasset.Text { start: input.len().to_u32(), len: text.len.to_u32() })
+        input.push_str(text)
+    }
+    let pool = uasset.Pool.new()
+    let source = Source { input: input.view_of(), pool }
+    let keys: Vec<Key> = []
+    for span in spans { keys.push(Key.of(span, source)) }
+    let room = Room.new()
+    sort(mut keys, source, mut room)
+    let want = texts.clone()
+    want.sort_by { a, b => std.bytes.cmp(a, b) }
+    for i in 0..want.len() {
+        let text: [u8] = want[i]
+        if source.bytes(keys[i]) != text { return false }
+    }
+    keys.len() == want.len()
+}
+
+test "few or no texts are sorted" {
+    assert is_right([])
+    assert is_right(["one"])
+    assert is_right(["b", "a"])
+    assert is_right(["", "a", ""])
+}
+
+test "names in Unreal's order are put in byte order" {
+    assert is_right(["Actor", "bAlways", "bHidden", "Blueprint", "Class", "component", "Engine", "extent", "None", "Zed", "zoom", "_first"])
+}
+
+test "texts that begin alike are told apart by what follows" {
+    let texts: Vec<str> = []
+    for i in 0..200 {
+        let n = i * 7919 % 200
+        texts.push("/Game/A/Long/Folder/Name/$n")
+        texts.push("/Script/Engine.Class$n")
+        texts.push("/Script/$n")
+    }
+    assert is_right(texts)
+}
+
+test "a text comes before those it begins" {
+    assert is_right(["/Script/Engine", "/Script/", "/Script", "/Script/EngineSettings", "/Script/Engine.Actor", "/Scrip", "/Script/E", "/Script/En"])
+}
+
+test "a missing byte is not a zero" {
+    assert is_right(["same", "same\\0", "same\\0\\0", "same\\0\\0\\0\\0", "same\\0\\0\\0\\0\\0", "same\\u{1}", "sam", "same"])
+}
+
+test "texts that are alike for long are compared to the end" {
+    let long = "x".repeat(300)
+    let texts: Vec<str> = []
+    for i in 0..40 { texts.push("$long${i * 17 % 40}") }
+    texts.push(long.clone())
+    texts.push(long.clone())
+    assert is_right(texts)
+}
+
+test "any order is sorted" {
+    let seed: u64 = 7
+    for size in [2u64, 3, 5, 17, 64, 65, 500] {
+        let texts: Vec<str> = []
+        for _ in 0..size {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            texts.push("${(seed >> 40) % 1000}")
+        }
+        assert is_right(texts)
+    }
+}

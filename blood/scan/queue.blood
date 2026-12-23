@@ -1,0 +1,114 @@
+/// What waits to be done while a folder is scanned: folders to list and files to read.
+///
+/// Folders go first, because each gives work to other threads. So reading starts with the first folder
+/// that has files and not after the last one.
+namespace scan
+
+/// Files of one folder that a thread reads in one go.
+struct Batch {
+    /// Relative to the scanned folder.
+    paths: Vec<str> = []
+    /// The number of the first. Files are numbered in the order they were found.
+    first: u32 = 0
+}
+
+enum Task {
+    List { folder: str }
+    Read { batch: Batch }
+    /// Every folder was listed and every batch was taken.
+    Done
+}
+
+/// Call [[Queue.next]] once for each task that [[Queue.add]] counts, and once per thread after the last.
+struct Queue {
+    priv folders: Vec<str>
+    priv batches: Vec<Batch>
+    /// Folders that wait or are being listed. The queue only grows while there are any.
+    priv unlisted: u64
+    /// The files of each folder, in the order of their numbers.
+    paths: Vec<Vec<str>>
+    priv count: u32
+    failed: bool
+}
+
+fn Queue.new() -> Queue { Queue { folders: [""], batches: [], unlisted: 1, paths: [], count: 0, failed: false } }
+
+fn Queue.next(mut q: Queue) -> Task {
+    if q.folders.try_pop() is .Some(folder) { return .List { folder } }
+    if q.batches.try_pop() is .Some(batch) { return .Read { batch } }
+    .Done
+}
+
+/// Takes over what was in a folder. Gives how many tasks that made, and whether it was the last folder.
+fn Queue.add(mut q: Queue, mut listing: Listing) -> (u64, bool) {
+    let made = listing.folders.len() + listing.batches.len()
+    q.unlisted = q.unlisted + listing.folders.len() - 1
+    q.failed = q.failed || listing.failed
+    while listing.folders.try_pop() is .Some(folder) { q.folders.push(move folder) }
+    while listing.batches.try_pop() is .Some(batch) {
+        batch.first += q.count
+        q.batches.push(move batch)
+    }
+    q.count += listing.files.len().to_u32()
+    q.paths.push(std.mem.take(mut listing.files))
+    (made, q.unlisted == 0)
+}
+
+/// What is directly in a folder.
+struct Listing { folders: Vec<str>, files: Vec<str>, batches: Vec<Batch>, failed: bool }
+
+priv const BATCH: u64 = 16
+
+fn list(root: view str, folder: view str) -> Listing needs { std.sys.Fs } {
+    let listing = Listing { folders: [], files: [], batches: [], failed: false }
+    let place = if folder.len == 0 { root.to_owned() } else { "$root/$folder" }
+    let entries: Vec<std.sys.DirEntry> = []
+    match (try std.sys.Fs.list(place)) {
+        .Ok(found) => entries = found,
+        .Err(_) => listing.failed = true,
+    }
+    for entry in entries {
+        let path = if folder.len == 0 { entry.name.clone() } else { "$folder/${entry.name}" }
+        if entry.kind is .Dir { listing.folders.push(path) }
+        else if stem(path).len < path.len { listing.files.push(path) }
+    }
+    listing.divide()
+    listing
+}
+
+/// Makes batches of the files.
+fn Listing.divide(mut listing: Listing) {
+    let from: u64 = 0
+    while from < listing.files.len() {
+        let batch = Batch { first: from.to_u32() }
+        for i in from..std.num.min(from + BATCH, listing.files.len()) { batch.paths.push(listing.files[i].clone()) }
+        from += batch.paths.len()
+        listing.batches.push(move batch)
+    }
+}
+
+/// The path without a package's extension.
+fn stem(path: view str) -> view str {
+    for end in [".uasset", ".umap"] {
+        if path.ends_with(end) { return path[..path.len - end.len] }
+    }
+    path
+}
+
+/// The numbers of all files in byte order of their paths.
+fn sorted(found: Vec<Vec<str>>) -> Vec<u32> {
+    let places: Vec<(u32, u32)> = []
+    let order: Vec<u32> = []
+    for folder in 0..found.len() {
+        for i in 0..found[folder].len() {
+            order.push(places.len().to_u32())
+            places.push((folder.to_u32(), i.to_u32()))
+        }
+    }
+    order.sort_unstable_by { a, b =>
+        let (left, i) = places[a]
+        let (right, k) = places[b]
+        std.bytes.cmp(found[left][i], found[right][k])
+    }
+    order
+}

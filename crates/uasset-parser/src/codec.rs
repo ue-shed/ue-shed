@@ -82,9 +82,9 @@ impl<'a> StructReplayCache<'a> {
 pub(crate) struct DecodeScope<'f, 'a> {
     pub(crate) depth: usize,
     pub(crate) filter: Option<&'a dyn PropertyDecodeFilter>,
-    /// Whether text saved as a named or ordered format is read, rather than kept as a gap that
-    /// [`text_formats::retry_record`] looks at once more.
-    reads_text_formats: bool,
+    /// How much text saved as named or ordered formats may still render. Without one, such text is
+    /// kept as a gap that [`text_formats::retry_record`] looks at once more.
+    text_budget: Option<&'f text_formats::TextBudget>,
     /// The filter's [`PropertyDecodeFilter::omit_unrequested_records`] answer, asked once.
     omit_unrequested: bool,
     /// Whether each package name is one of [`crate::asset::DECODER_READ_PROPERTIES`], indexed by
@@ -119,7 +119,7 @@ impl<'f, 'a> DecodeScope<'f, 'a> {
         Self {
             depth: 0,
             filter,
-            reads_text_formats: false,
+            text_budget: None,
             omit_unrequested: filter.is_some_and(|filter| filter.omit_unrequested_records()),
             decoder_read_names,
             struct_replays,
@@ -831,7 +831,7 @@ fn decode_property_record<'a>(
     // Retry only an actual unsupported history, after the original decoder has
     // established its raw result. A failed whole-record probe retains that result,
     // even when an earlier container element decoded successfully in the probe.
-    if !scope.reads_text_formats
+    if scope.text_budget.is_none()
         && matches!(
             record.value,
             PropertyValue::Raw {
@@ -1106,9 +1106,9 @@ fn decode_typed_value<'a>(
             path,
         )),
         "TextProperty" => {
-            if scope.reads_text_formats {
+            if let Some(budget) = scope.text_budget {
                 let mut probe = payload.clone();
-                if let Some(text) = text_formats::read_text(&mut probe, package, path, 0) {
+                if let Some(text) = text_formats::read_text(&mut probe, package, path, 0, budget) {
                     *payload = probe;
                     return Ok(Some(PropertyValue::Text(Box::new(text))));
                 }

@@ -1,13 +1,55 @@
 //! Bounded retries for saved named/ordered formats with locale-independent text arguments.
 use super::*;
 use crate::property::{NamedTextFormatArgument, TextFormatArgumentValue};
+use std::cell::Cell;
 use std::collections::HashMap;
+
+/// How much text the formats in one property may still render. [`rendered_text_limit`] bounds each
+/// of them by its own size, so without this a large property could keep 64 times as much text.
+pub(super) struct TextBudget(Cell<usize>);
+
+impl Default for TextBudget {
+    fn default() -> Self {
+        Self(Cell::new(
+            crate::archive::ArchiveLimits::default().max_allocation_bytes,
+        ))
+    }
+}
+
+impl TextBudget {
+    #[cfg(test)]
+    pub(super) fn of(bytes: usize) -> Self {
+        Self(Cell::new(bytes))
+    }
+
+    /// Once a text doesn't fit, no later one does, so how the rest reads doesn't depend on what
+    /// was left.
+    fn take(&self, bytes: usize) -> Option<()> {
+        let left = self.0.get().checked_sub(bytes);
+        self.0.set(left.unwrap_or(0));
+        left.map(|_| ())
+    }
+
+    pub(super) fn is_spent(&self) -> bool {
+        self.0.get() == 0
+    }
+}
 
 pub(super) fn retry_record<'a>(
     source: &'a [u8],
     record: &PropertyRecord,
     package: &'a Package,
     scope: DecodeScope<'_, 'a>,
+) -> Option<PropertyValue> {
+    retry_record_within(source, record, package, scope, &TextBudget::default())
+}
+
+fn retry_record_within<'a>(
+    source: &'a [u8],
+    record: &PropertyRecord,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
+    budget: &TextBudget,
 ) -> Option<PropertyValue> {
     let name = package.resolve_name_str(record.type_name.name)?;
     if !matches!(
@@ -34,7 +76,7 @@ pub(super) fn retry_record<'a>(
             name: record.name,
         },
         DecodeScope {
-            reads_text_formats: true,
+            text_budget: Some(budget),
             ..scope
         },
     )
@@ -47,6 +89,7 @@ pub(super) fn read_text(
     package: &Package,
     path: &dyn std::fmt::Display,
     depth: usize,
+    budget: &TextBudget,
 ) -> Option<TextValue> {
     if depth >= crate::asset::MAX_TEXT_HISTORY_DEPTH {
         return None;
@@ -61,7 +104,7 @@ pub(super) fn read_text(
     // TextHistory.cpp (UE4.27/5.7/5.8): FormatText then native argument map/array.
     // TMap's native serializer uses one TSparseArray count, not property delta framing.
     // FTextHistory_Generated::Serialize in UE5 contributes no bytes.
-    let format = Box::new(read_text(&mut probe, package, path, depth + 1)?);
+    let format = Box::new(read_text(&mut probe, package, path, depth + 1, budget)?);
     if matches!(format.history, TextHistory::StringTableEntry { .. }) {
         return None;
     }
@@ -77,7 +120,7 @@ pub(super) fn read_text(
             if places.insert(name.clone(), index).is_some() {
                 return None;
             }
-            let value = argument(&mut probe, package, path, depth + 1)?;
+            let value = argument(&mut probe, package, path, depth + 1, budget)?;
             arguments.push(NamedTextFormatArgument { name, value });
         }
         let source = render(
@@ -91,6 +134,7 @@ pub(super) fn read_text(
                 &format,
                 arguments.iter().map(|argument| &argument.value),
             ),
+            budget,
         )?;
         TextValue {
             source,
@@ -102,7 +146,7 @@ pub(super) fn read_text(
             .ok()?;
         let mut arguments = Vec::with_capacity(capacity);
         for _ in 0..count {
-            arguments.push(argument(&mut probe, package, path, depth + 1)?);
+            arguments.push(argument(&mut probe, package, path, depth + 1, budget)?);
         }
         let source = render(
             &format.source,
@@ -119,6 +163,7 @@ pub(super) fn read_text(
                 }
             },
             rendered_text_limit(probe.tell() - start, &format, &arguments),
+            budget,
         )?;
         TextValue {
             source,
@@ -134,6 +179,7 @@ fn argument(
     package: &Package,
     path: &dyn std::fmt::Display,
     depth: usize,
+    budget: &TextBudget,
 ) -> Option<TextFormatArgumentValue> {
     // Text.cpp FFormatArgumentValue::ToFormattedString uses the current locale
     // for numeric arguments. Preserve those histories raw rather than inventing a locale.
@@ -141,7 +187,7 @@ fn argument(
         return None;
     }
     Some(TextFormatArgumentValue::Text(Box::new(read_text(
-        reader, package, path, depth,
+        reader, package, path, depth, budget,
     )?)))
 }
 
@@ -200,11 +246,19 @@ fn render<'a>(
     format: &str,
     lookup: impl Fn(&str) -> Option<&'a TextValue>,
     limit: usize,
+    budget: &TextBudget,
 ) -> Option<String> {
     // UE4.27/5.7/5.8 TextFormatter.cpp: a pipe only begins a modifier at a token
     // boundary and before an identifier followed by '('. Pipes in category paths
     // such as "{0}|{1}" are literal text. Never evaluate locale-dependent modifiers.
     let mut output = String::new();
+    let mut append = |value: &str| {
+        if value.len() > limit.checked_sub(output.len())? {
+            return None;
+        }
+        budget.take(value.len())?;
+        append(&mut output, value, limit)
+    };
     let mut tail = format;
     while !tail.is_empty() {
         if let Some(rest) = tail.strip_prefix('`') {
@@ -212,7 +266,7 @@ fn render<'a>(
             if !matches!(escaped, '`' | '{' | '}' | '|') {
                 return None;
             }
-            append(&mut output, &rest[..escaped.len_utf8()], limit)?;
+            append(&rest[..escaped.len_utf8()])?;
             tail = &rest[escaped.len_utf8()..];
         } else if let Some(argument) = tail.strip_prefix('{') {
             let end = argument.find('}')?;
@@ -225,7 +279,7 @@ fn render<'a>(
                 return None;
             }
             // Braces and pipes in replacement text are never a new format program.
-            append(&mut output, &text.source, limit)?;
+            append(&text.source)?;
             tail = &argument[end + 1..];
         } else {
             if let Some(modifier) = tail.strip_prefix('|')
@@ -240,7 +294,7 @@ fn render<'a>(
             if literal.contains('}') {
                 return None;
             }
-            append(&mut output, literal, limit)?;
+            append(literal)?;
             tail = &tail[end..];
         }
     }
@@ -489,8 +543,62 @@ mod tests {
                 reason: RawReason::UnsupportedTextHistory(2)
             }
         );
-        assert!(render("12345", |_| None, 4).is_none());
-        assert_eq!(render("1234", |_| None, 4), Some("1234".into()));
+        let budget = TextBudget::default();
+        assert!(render("12345", |_| None, 4, &budget).is_none());
+        assert_eq!(render("1234", |_| None, 4, &budget), Some("1234".into()));
+    }
+
+    #[test]
+    fn formats_in_one_property_share_a_budget() {
+        let package = package(1018);
+        let greeting = format(2, "Hello {0}", &[("0", base("you"))]);
+        let mut array = vec![];
+        push_i32(&mut array, 2);
+        array.extend_from_slice(&greeting);
+        array.extend_from_slice(&greeting);
+        let read = |bytes: &[u8], kind, parameters: &[i32], budget: &TextBudget| {
+            let record = record(bytes, kind, parameters);
+            retry_record_within(bytes, &record, &package, DecodeScope::root(None), budget)
+        };
+        // Each is well within 64 times its saved size.
+        let length = "Hello you".len();
+        assert!(read(&greeting, 2, &[], &TextBudget::of(length)).is_some());
+        assert!(read(&array, 3, &[2], &TextBudget::of(2 * length)).is_some());
+        let short = TextBudget::of(2 * length - 1);
+        assert!(read(&array, 3, &[2], &short).is_none());
+        assert!(short.is_spent());
+        assert!(read(&greeting, 2, &[], &short).is_none());
+
+        // A text that is too long for itself doesn't use up the others' budget.
+        let whole = TextBudget::of(100);
+        assert!(render("12345", |_| None, 4, &whole).is_none());
+        assert!(!whole.is_spent());
+    }
+
+    #[test]
+    fn an_optional_shares_the_budget_of_the_property_around_it() {
+        let package = package(1018);
+        let mut bytes = vec![];
+        push_i32(&mut bytes, 1);
+        bytes.extend_from_slice(&format(2, "Hello {0}", &[("0", base("you"))]));
+        let ty = record(&bytes, 2, &[2]).type_name;
+        let read = |budget: Option<&TextBudget>| {
+            optionals::decode(
+                &bytes,
+                &ty,
+                &mut Reader::new(&bytes),
+                &package,
+                &"Optional",
+                DecodeScope {
+                    text_budget: budget,
+                    ..DecodeScope::root(None)
+                },
+                ContainerSerializer::Tagged,
+            )
+        };
+        assert!(read(None).is_some());
+        assert!(read(Some(&TextBudget::of(9))).is_some());
+        assert!(read(Some(&TextBudget::of(8))).is_none());
     }
 
     #[test]

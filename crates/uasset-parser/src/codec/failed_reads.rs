@@ -24,7 +24,8 @@ struct Key {
     reading: Reading,
     depth: usize,
     is_filtered: bool,
-    reads_text_formats: bool,
+    /// Whether text formats are read and, if so, whether the property may still render any.
+    text_formats: Option<bool>,
 }
 
 #[derive(Eq, Hash, PartialEq)]
@@ -168,13 +169,14 @@ impl<'f, 'a> DecodeScope<'f, 'a> {
             reading,
             depth: self.depth,
             is_filtered: self.filter.is_some(),
-            reads_text_formats: self.reads_text_formats,
+            text_formats: self.text_budget.map(|budget| !budget.is_spent()),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::text_formats::TextBudget;
     use super::*;
     use crate::package::{CustomVersion, test_package};
     use crate::test_support::{push_i32, write_legacy_property_tag, write_property_terminator};
@@ -424,6 +426,23 @@ mod tests {
         let scope = DecodeScope::root(Some(&filter));
         decode_property_stream_values_at_depth(&bytes, &mut stream, package, scope).unwrap();
         (stream, filter.calls.into_inner())
+    }
+
+    #[test]
+    fn a_failure_without_text_budget_says_nothing_about_a_reading_with_one() {
+        let failed = FailedReads::default();
+        let (spent, whole) = (TextBudget::of(0), TextBudget::default());
+        let scope = |budget| DecodeScope {
+            failed_reads: Some(&failed),
+            text_budget: Some(budget),
+            is_reread: true,
+            ..DecodeScope::root(None)
+        };
+        let bytes = Span::new(0, 8).unwrap();
+        let reading = || Reading::NiagaraVariable("Count");
+        scope(&spent).remember_failure(bytes, reading, None);
+        assert!(scope(&spent).failure(bytes, reading).is_some());
+        assert!(scope(&whole).failure(bytes, reading).is_none());
     }
 
     #[test]

@@ -1533,19 +1533,21 @@ fn enum_entries(
     cpp_form: EnumCppForm,
     entries: Vec<(NameRef, i64)>,
 ) -> Vec<EnumEntry> {
-    let mut display_names = display_name_map(package, properties);
+    let mut display_names = DisplayNames::of(package, properties);
+    let mut ids = std::collections::HashMap::new();
     entries
         .into_iter()
         .map(|(name, value)| {
-            let display_name = package.name_base(name).and_then(|qualified| {
-                let short = match cpp_form {
+            let id = *ids.entry(name.index()).or_insert_with(|| {
+                let qualified = package.name_base(name)?;
+                display_names.id(match cpp_form {
                     EnumCppForm::Regular => qualified,
                     _ => qualified.split_once("::")?.1,
-                };
-                display_names
-                    .remove(&(short.to_ascii_lowercase(), name.number()))
-                    .map(str::to_owned)
+                })
             });
+            let display_name = id
+                .and_then(|id| display_names.texts.remove(&(id, name.number())))
+                .map(str::to_owned);
             EnumEntry {
                 name,
                 value,
@@ -1558,28 +1560,46 @@ fn enum_entries(
 /// The display strings of a decoded `UUserDefinedEnum` property stream by entry name. Names compare
 /// as `FName` does, without case, and the first of two equal ones counts. Empty when the map is
 /// absent or carries unexpected value types.
-fn display_name_map<'a>(
-    package: &Package,
-    properties: &'a PropertyStream,
-) -> std::collections::HashMap<(String, u32), &'a str> {
-    let mut names = std::collections::HashMap::new();
-    let map = properties
-        .records
-        .iter()
-        .find(|record| package.resolve_name_str(record.name) == Some("DisplayNameMap"));
-    if let Some(PropertyValue::Map(entries)) = map.map(|record| &record.value) {
-        for entry in entries {
-            if let PropertyValue::Name(name) = entry.key
-                && let PropertyValue::Text(text) = &entry.value
-                && let Some(base) = package.name_base(name)
-            {
-                names
-                    .entry((base.to_ascii_lowercase(), name.number()))
-                    .or_insert(text.source.as_str());
+///
+/// Many numbered names can share one long base, so each base is folded and kept once.
+#[derive(Default)]
+struct DisplayNames<'a> {
+    ids: std::collections::HashMap<String, usize>,
+    /// By the ID of the base name and the number.
+    texts: std::collections::HashMap<(usize, u32), &'a str>,
+}
+
+impl<'a> DisplayNames<'a> {
+    fn of(package: &Package, properties: &'a PropertyStream) -> Self {
+        let mut names = Self::default();
+        let mut ids = std::collections::HashMap::new();
+        let map = properties
+            .records
+            .iter()
+            .find(|record| package.resolve_name_str(record.name) == Some("DisplayNameMap"));
+        if let Some(PropertyValue::Map(entries)) = map.map(|record| &record.value) {
+            for entry in entries {
+                if let PropertyValue::Name(name) = entry.key
+                    && let PropertyValue::Text(text) = &entry.value
+                    && let Some(base) = package.name_base(name)
+                {
+                    let id = *ids.entry(name.index()).or_insert_with(|| {
+                        let next = names.ids.len();
+                        *names.ids.entry(base.to_ascii_lowercase()).or_insert(next)
+                    });
+                    names
+                        .texts
+                        .entry((id, name.number()))
+                        .or_insert(text.source.as_str());
+                }
             }
         }
+        names
     }
-    names
+
+    fn id(&self, base: &str) -> Option<usize> {
+        self.ids.get(&base.to_ascii_lowercase()).copied()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -4212,7 +4232,11 @@ fn read_curve_key_count<'a>(
             &path,
         )?;
         let element = tag.type_name.parameters.first();
-        if package.resolve_name_str(tag.type_name.name) != Some("StructProperty")
+        let is_struct = |ty: &crate::property::PropertyTypeName| {
+            package.resolve_name_str(ty.name) == Some("StructProperty")
+        };
+        if !record.type_name.parameters.first().is_some_and(is_struct)
+            || !is_struct(&tag.type_name)
             || element.and_then(|element| package.resolve_name_str(element.name))
                 != Some(&format!("{curve}Key"))
             || payload.remaining() != 0
@@ -5967,16 +5991,16 @@ mod tests {
         assert!((key.leave_tangent - 0.277_777_8).abs() < 1e-6);
     }
 
-    #[test]
-    fn curve_keys_of_another_struct_are_not_read_as_curve_keys() {
+    /// Replaces the first `old` in the UE 4.27 table with simple curves and checks that it no longer
+    /// decodes.
+    fn assert_damaged_curve_table_is_malformed(old: &[u8], new: &[u8]) {
         let mut bytes =
             include_bytes!("../../../fixtures/curve-tables/4.27/CT_Simple.uasset").to_vec();
-        let name = b"SimpleCurveKey\0";
         let at = bytes
-            .windows(name.len())
-            .position(|window| window == name)
+            .windows(old.len())
+            .position(|window| window == old)
             .unwrap();
-        bytes[at..at + 6].copy_from_slice(b"Strang");
+        bytes[at..at + new.len()].copy_from_slice(new);
         let package = Package::parse(&bytes).unwrap();
         for schemas in [
             embedded_source_model() as &dyn SchemaProvider,
@@ -5996,6 +6020,31 @@ mod tests {
             assert_eq!(errors.len(), 1);
             assert_eq!(errors[0].kind(), AssetErrorKind::MalformedData);
         }
+    }
+
+    #[test]
+    fn curve_keys_of_another_struct_are_not_read_as_curve_keys() {
+        assert_damaged_curve_table_is_malformed(b"SimpleCurveKey\0", b"Strang");
+    }
+
+    #[test]
+    fn curve_keys_in_an_array_of_another_type_are_not_read() {
+        let package = Package::parse(include_bytes!(
+            "../../../fixtures/curve-tables/4.27/CT_Simple.uasset"
+        ))
+        .unwrap();
+        let name = |text: &str| {
+            let index = package.names.iter().position(|name| name == text).unwrap();
+            [i32::try_from(index).unwrap().to_le_bytes(), [0; 4]].concat()
+        };
+        let array = name("ArrayProperty");
+        // The size of four keys with their count and tag, the array index and the element type.
+        let size = 4 + 49 + 4 * 8_i32;
+        let tag = [&array[..], &size.to_le_bytes(), &[0; 4]].concat();
+        assert_damaged_curve_table_is_malformed(
+            &[&tag[..], &name("StructProperty")].concat(),
+            &[&tag[..], &array].concat(),
+        );
     }
 
     #[test]
@@ -6489,6 +6538,9 @@ mod tests {
             let expected = (entry.value < 12).then(|| format!("Shade {}", entry.value));
             assert_eq!(entry.display_name, expected);
         }
+        // However many numbers a name has, it is kept once.
+        let names = DisplayNames::of(&package, &properties);
+        assert_eq!((names.ids.len(), names.texts.len()), (1, 12));
     }
 
     /// UE 5.8 saves a `uint8 UnderlyingType` after `CppForm` (FortniteMain `EnumUnderlyingType`);

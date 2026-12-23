@@ -59,26 +59,18 @@ class Line(ctypes.Structure):
     ]
 
 
-class ThreadEntry(ctypes.Structure):
-    _fields_ = [
-        ("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("thread", wintypes.DWORD),
-        ("process", wintypes.DWORD), ("priority", wintypes.LONG), ("change", wintypes.LONG), ("flags", wintypes.DWORD),
-    ]
-
-
 def libraries():
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     help_ = ctypes.WinDLL("dbghelp", use_last_error=True)
+    nt = ctypes.WinDLL("ntdll")
     handle, dword, address = wintypes.HANDLE, wintypes.DWORD, ctypes.c_uint64
     for function, result, arguments in (
-        (kernel.OpenThread, handle, [dword, wintypes.BOOL, dword]),
+        (nt.NtGetNextThread, ctypes.c_long, [handle, handle, dword, dword, dword, ctypes.POINTER(handle)]),
+        (kernel.GetThreadId, dword, [handle]),
         (kernel.CloseHandle, wintypes.BOOL, [handle]),
         (kernel.SuspendThread, dword, [handle]),
         (kernel.ResumeThread, dword, [handle]),
         (kernel.GetThreadContext, wintypes.BOOL, [handle, ctypes.c_void_p]),
-        (kernel.CreateToolhelp32Snapshot, handle, [dword, dword]),
-        (kernel.Thread32First, wintypes.BOOL, [handle, ctypes.POINTER(ThreadEntry)]),
-        (kernel.Thread32Next, wintypes.BOOL, [handle, ctypes.POINTER(ThreadEntry)]),
         (help_.SymSetOptions, dword, [dword]),
         (help_.SymInitialize, wintypes.BOOL, [handle, ctypes.c_char_p, wintypes.BOOL]),
         (help_.SymRefreshModuleList, wintypes.BOOL, [handle]),
@@ -88,7 +80,7 @@ def libraries():
         (help_.StackWalk64, wintypes.BOOL, [dword, handle, handle, ctypes.POINTER(Frame)] + [ctypes.c_void_p] * 5),
     ):
         function.restype, function.argtypes = result, arguments
-    return kernel, help_
+    return kernel, help_, nt
 
 
 def short_name(name):
@@ -100,8 +92,8 @@ def short_name(name):
 
 class Sampler:
     def __init__(self, process, folder):
-        self.kernel, self.help = libraries()
-        self.id, self.handle = process.pid, wintypes.HANDLE(int(process._handle))
+        self.kernel, self.help, self.nt = libraries()
+        self.handle = wintypes.HANDLE(int(process._handle))
         self.threads = {}
         # winnt.h wants a CONTEXT on a 16-byte boundary.
         self.memory = ctypes.create_string_buffer(CONTEXT_BYTES + 16)
@@ -113,19 +105,16 @@ class Sampler:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def find_threads(self):
-        snapshot = self.kernel.CreateToolhelp32Snapshot(4, 0)
-        entry = ThreadEntry(size=ctypes.sizeof(ThreadEntry))
-        found, more = set(), self.kernel.Thread32First(snapshot, ctypes.byref(entry))
-        while more:
-            if entry.process == self.id:
-                found.add(entry.thread)
-            more = self.kernel.Thread32Next(snapshot, ctypes.byref(entry))
-        self.kernel.CloseHandle(snapshot)
-        for gone in self.threads.keys() - found:
-            self.kernel.CloseHandle(self.threads.pop(gone))
-        for new in found - self.threads.keys():
-            if thread := self.kernel.OpenThread(THREAD_ACCESS, False, new):
-                self.threads[new] = thread
+        """Asks the process for its threads. A list of all threads on the machine takes too long."""
+        found, last = {}, wintypes.HANDLE()
+        while True:
+            thread = wintypes.HANDLE()
+            if self.nt.NtGetNextThread(self.handle, last, THREAD_ACCESS, 0, 0, ctypes.byref(thread)) < 0:
+                break
+            found[self.kernel.GetThreadId(thread)] = last = thread
+        for thread in self.threads.values():
+            self.kernel.CloseHandle(thread)
+        self.threads = found
 
     def stack(self, thread):
         """The addresses a thread is in, innermost first. It stands still only while they are read."""

@@ -110,3 +110,15 @@ test "a broken string near the pool's limit is still a broken string" {
     assert got is .Err(_)
     if got is .Err(f) { assert f.fault == .InvalidUtf16 }
 }
+
+test "a numbered name keeps to the pool's limit" {
+    let s = Trial.new(1018)
+    let rock = NameRef { index: s.id("Rock"), number: 3 }
+    s.begin()
+    let pool = Pool.new()
+    pool.limit = 14
+    assert (try s.w.pack.name_text([], rock, mut pool)) is .Err(_)
+    pool.limit = 15
+    let .Some(text) = s.w.pack.name_text([], rock, mut pool)? else { assert false; return }
+    assert text.to_str([], pool) == "Rock_2"
+}

@@ -54,10 +54,10 @@ pub fn Reader.read(mut r: Reader, input: [u8], unread: (u32, u32), file_len: u64
     let p: view uasset.Package = r.header.package
     let saved = p.summary.package_name.bytes(input, p.names.pool)
     r.depends.read_around(p, input, unread, if mounted.len > 0 { mounted } else { saved })?
-    r.write(input)
+    r.write(input)?
 }
 
-priv fn Reader.write(mut r: Reader, input: [u8]) {
+priv fn Reader.write(mut r: Reader, input: [u8]) fails { uasset.Failure } {
     let p: view uasset.Package = r.header.package
     let gathered = p.summary.gatherable_text ?? uasset.TableAt {}
     r.record.clear()
@@ -66,7 +66,7 @@ priv fn Reader.write(mut r: Reader, input: [u8]) {
     r.record.push_u32_le(gathered.offset)
     r.record.push_u32_le(0)
     push_text(mut r.record, p.summary.package_name.bytes(input, p.names.pool))
-    r.write_classes(input)
+    r.write_classes(input)?
     r.write_names(input)
     r.record.push_u32_le(r.depends.rows.len().to_u32())
     for row in r.depends.rows {
@@ -75,13 +75,21 @@ priv fn Reader.write(mut r: Reader, input: [u8]) {
     }
 }
 
-priv fn Reader.write_classes(mut r: Reader, input: [u8]) {
+priv const MAX_PATHS: u64 = 1 << 31
+
+/// Bytes `from..to` of a buffer as a text. Further on than [[MAX_PATHS]] it would mean a pool.
+fn text_at(from: u64, to: u64) -> uasset.Text fails { uasset.Failure } {
+    if to > MAX_PATHS { fail uasset.Failure.unplaced(.TextPoolFull, .Whole) }
+    uasset.Text { start: from.to_u32(), len: (to - from).to_u32() }
+}
+
+priv fn Reader.write_classes(mut r: Reader, input: [u8]) fails { uasset.Failure } {
     r.paths.clear()
     r.keys.clear()
     for class in r.header.classes() {
         let from = r.paths.len()
         let _ = r.header.package.push_path(input, class, mut r.paths)
-        r.keys.push(Key { start: 0, text: uasset.Text { start: from.to_u32(), len: (r.paths.len() - from).to_u32() } })
+        r.keys.push(Key { start: 0, text: text_at(from, r.paths.len())? })
     }
     let source = Source { input: r.paths.view_of(), pool: r.header.package.names.pool }
     for key in mut r.keys { key = Key.of(key.text, source) }

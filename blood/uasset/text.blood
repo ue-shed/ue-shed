@@ -49,6 +49,9 @@ pub fn Pool.new() -> Pool { Pool { bytes: std.bytes.Bytes.new(), limit: POOL_ROO
 @inline
 pub fn Pool.len(p: Pool) -> u64 { p.bytes.len() }
 
+/// How many more bytes fit.
+fn Pool.room(p: Pool) -> u64 { p.limit - std.num.min(p.limit, p.bytes.len()) }
+
 pub fn Pool.clear(mut p: Pool) { p.bytes.clear() }
 
 /// Drops everything past `len`, which came from [[Pool.len]]. Text read since then is void.

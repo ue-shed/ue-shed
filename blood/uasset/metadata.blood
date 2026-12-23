@@ -111,7 +111,7 @@ priv fn Metadata.read_objects(mut m: Metadata, p: Package, mut c: cursor.Cur, co
 priv fn Metadata.object_path(mut m: Metadata, p: Package, input: [u8], index: u32) -> Text fails { Failure } {
     let from = m.pool.len()
     p.push_soft_path(input, p.soft_paths[index], mut m.pool.bytes)
-    if m.pool.len() > MAX_BYTES { fail Failure.unplaced(.TextPoolFull, .Whole) }
+    if m.pool.room() == 0 { fail Failure.unplaced(.TextPoolFull, .Whole) }
     m.pool.tail(from)
 }
 

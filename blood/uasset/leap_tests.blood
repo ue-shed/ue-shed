@@ -73,3 +73,23 @@ test "a stream that would end too late is not passed over" {
     for cut in 1..size { assert !s.outcome(rows.view_of()[..size * 4 - cut], size * 3).ends_with("<>") }
     assert s.outcome(rows.view_of(), size * 3) == "${size * 4} <>"
 }
+
+test "a stream whose values did not fit is not taken for an empty one" {
+    let s = Trial.new(1018)
+    let rows = std.bytes.Bytes.new()
+    for _ in 0..4 { rows.push_bytes(s.row(2).view_of()) }
+    let size = rows.len() / 4
+    s.w.use_filter(Filter { keep: .Some(is_flagged), omit: true })
+    s.begin()
+    let whole = s.outcome(rows.view_of(), size * 3)
+    assert whole != "${size * 4} <>"
+    s.begin()
+    // One node is the stream itself.
+    s.w.doc.max_nodes = 1
+    for i in 0u64..3 {
+        let _ = s.outcome(rows.view_of(), size * i)
+        assert s.w.doc.is_full()
+    }
+    s.w.doc.max_nodes = MAX_NODES
+    expect_text(s.outcome(rows.view_of(), size * 3), whole)
+}

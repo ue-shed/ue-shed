@@ -1,0 +1,9 @@
+namespace index
+
+test "a text cannot say where the paths past two gigabytes are" {
+    let most: u64 = 1 << 31
+    let last = text_at(most - 3, most)?
+    assert !last.is_pooled() && last.len == 3
+    let past = try text_at(most - 3, most + 1)
+    assert past is .Err(f) && f.fault.kind() == .ResourceLimit
+}

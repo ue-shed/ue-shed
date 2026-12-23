@@ -185,7 +185,8 @@ fn Decoder.tagged(mut w: Decoder, mut c: cursor.Cur, is_object: bool, owner: Own
         }
         start = after
     }
-    if judge && w.doc.len() == empty { w.frames.learn_leap(whole, from, start + NAME_LEN) }
+    // A full document takes no nodes, whatever the filter kept.
+    if judge && w.doc.len() == empty && !w.doc.is_full() { w.frames.learn_leap(whole, from, start + NAME_LEN) }
     w.doc.end_stream(stream, start)
     c.follow(start + 8)
 }

@@ -116,7 +116,7 @@ pub fn Package.name_text(p: Package, input: [u8], name: NameRef, mut pool: Pool)
     if name.number == 0 && !text.is_pooled() { return .Some(text) }
     let from = pool.len()
     // A number adds at most eleven bytes.
-    if text.len.to_u64() + 11 > MAX_BYTES - from { fail Failure.unplaced(.TextPoolFull, .Whole) }
+    if text.len.to_u64() + 11 > pool.room() { fail Failure.unplaced(.TextPoolFull, .Whole) }
     let _ = p.names.push_to(input, name, mut pool.bytes)
     .Some(pool.tail(from))
 }

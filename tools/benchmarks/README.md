@@ -344,3 +344,15 @@ python tools/benchmarks/benchmark_phase1_workflows.py --project <project-root> -
 
 Keep project-specific manifests, caches, and reports outside tracked paths (such as `test-results/`).
 `--compare` prints before/after p50 timing deltas and SHA-256 output digest parity per benchmark.
+
+## Where the time goes on Windows
+
+`uasset-decode/sample.py` samples all threads of a program and names the functions they are in. It works
+for Rust and Blood, needs a `.pdb` and no administrator rights:
+
+```powershell
+blood build scan --release --symbols -o scan.exe
+python tools/benchmarks/uasset-decode/sample.py --callers NtCreateFile -- .\scan.exe <Content> -
+```
+
+`scan <Content> - --trace` writes how long each step of a project scan took, `--trace=threads` each thread too.

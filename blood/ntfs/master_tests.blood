@@ -64,6 +64,53 @@ test "a table spread over entries" {
     assert m.used == [0xFFu8, 0x80]
 }
 
+test "entries can have pieces of the table and of its bits in any order" {
+    let list: Vec<u8> = []
+    for part in [line(0x80, 0, 0), line(0x80, 1, 2), line(0x80, 3, 3), line(0xB0, 0, 3), line(0xB0, 1, 2)] { list.push_bytes(part.view_of()) }
+    let first = Draft.file(1)
+    first.here(0x20, list.view_of())
+    first.outside(0x80, 0, 0, 16 * 1024, 16 * 1024, [0x11, 1, 4])
+    let second = Draft.new(1, 1, 1 << 48)
+    second.outside(0x80, 0, 1, 0, 0, [0x11, 2, 50])
+    second.outside(0xB0, 0, 1, 0, 0, [0x11, 1, 71])
+    let third = Draft.new(1, 1, 1 << 48)
+    third.outside(0x80, 0, 3, 0, 0, [0x11, 1, 60])
+    third.outside(0xB0, 0, 0, 4098, 4098, [0x11, 1, 70])
+    let unused = Draft.new(1, 0, 0)
+    let places: Vec<(u64, Vec<u8>)> = [
+        (4 * 4096, page_of([(move first).done(), (move unused).done(), (move second).done(), (move third).done()]))
+        (70 * 4096, page_of([[0xFF, 0x80]]))
+        (71 * 4096, page_of([[7, 9]]))
+    ]
+    let m = Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }?
+    assert m.runs == [Run { from: 0, at: 4, len: 1 }, Run { from: 1, at: 50, len: 2 }, Run { from: 3, at: 60, len: 1 }]
+    assert m.used.len() == 4098 && m.used[0] == 0xFF && m.used[4096] == 7 && m.used[4097] == 9
+}
+
+test "a list that names a piece which isn't there is refused" {
+    for wrong in [line(0x80, 2, 0), line(0xB0, 0, 0), line(0x80, 1, 3)] {
+        let list = line(0x80, 0, 0)
+        list.push_bytes(wrong.view_of())
+        let first = Draft.file(1)
+        first.here(0x20, list.view_of())
+        first.outside(0x80, 0, 0, 4096, 4096, [0x11, 1, 4])
+        let places: Vec<(u64, Vec<u8>)> = [(4 * 4096, page_of([(move first).done()]))]
+        assert (try Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }) is .Err(.LostTable)
+    }
+}
+
+test "a table or bits with holes are refused, however long" {
+    let table = Draft.file(1)
+    table.outside(0x80, 0, 0, 1 << 46, 1 << 46, [0x11, 1, 4, 0x05, 0, 0, 0, 0, 4])
+    let bits = Draft.file(1)
+    bits.outside(0x80, 0, 0, 4096, 4096, [0x11, 1, 4])
+    bits.outside(0xB0, 0, 0, 16, 16, [0x05, 0, 0, 0, 0, 16])
+    for bytes in [(move table).done(), (move bits).done()] {
+        let places: Vec<(u64, Vec<u8>)> = [(4 * 4096, page_of([bytes.clone()]))]
+        assert (try Master.read(small_shape()) { at, mut into => read_from(places.view_of(), at, mut into) }) is .Err(.LostTable)
+    }
+}
+
 test "a table that isn't whole is refused" {
     let gap = Draft.file(1)
     gap.outside(0x80, 0, 1, 16 * 1024, 16 * 1024, [0x11, 1, 4])

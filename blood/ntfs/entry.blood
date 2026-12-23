@@ -6,6 +6,8 @@ const STRIDE: u64 = 512
 const MOST_ENTRY: u64 = 4096
 priv const LEAST_ENTRY: u64 = 48
 priv const FILE: u32 = 0x454C_4946
+/// What Windows puts there instead when it finds a half-written entry.
+priv const BAAD: u32 = 0x4441_4142
 priv const IN_USE: u16 = 1
 priv const FOLDER: u16 = 2
 
@@ -27,6 +29,7 @@ struct Head {
     is_folder: bool
     /// The entry that this one continues, or 0.
     base: u64
+    base_turn: u16
     /// Where the attributes start.
     attributes: u64
 }
@@ -37,12 +40,14 @@ enum Opened { Unused, Damaged, Ready(Head) }
 /// Makes an entry readable. NTFS puts a check number over the last two bytes of each stride when it writes one,
 /// so that a half-written entry shows; what was there is in a list near the start.
 fn open_entry(mut entry: [u8]) -> Opened {
-    if entry.len < LEAST_ENTRY || std.bytes.load_u32_le(entry, 0) != FILE { return .Unused }
+    if entry.len < LEAST_ENTRY { return .Unused }
+    let mark = std.bytes.load_u32_le(entry, 0)
+    if mark != FILE && mark != BAAD { return .Unused }
     let flags = std.bytes.load_u16_le(entry, 0x16)
     if flags & IN_USE == 0 { return .Unused }
     let list = std.bytes.load_u16_le(entry, 4).to_u64()
     let count = std.bytes.load_u16_le(entry, 6).to_u64()
-    if entry.len % STRIDE != 0 || count != entry.len / STRIDE + 1 || list + count * 2 > STRIDE - 2 { return .Damaged }
+    if mark == BAAD || entry.len % STRIDE != 0 || count != entry.len / STRIDE + 1 || list + count * 2 > STRIDE - 2 { return .Damaged }
     let check = std.bytes.load_u16_le(entry, list)
     for i in 1..count {
         let end = i * STRIDE - 2
@@ -52,7 +57,8 @@ fn open_entry(mut entry: [u8]) -> Opened {
     }
     .Ready(Head {
         turn: std.bytes.load_u16_le(entry, 0x10), is_folder: flags & FOLDER != 0
-        base: std.bytes.load_u64_le(entry, 0x20) & NUMBER, attributes: std.bytes.load_u16_le(entry, 0x14).to_u64()
+        base: std.bytes.load_u64_le(entry, 0x20) & NUMBER, base_turn: std.bytes.load_u16_le(entry, 0x26)
+        attributes: std.bytes.load_u16_le(entry, 0x14).to_u64()
     })
 }
 

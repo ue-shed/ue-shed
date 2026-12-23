@@ -80,6 +80,18 @@ test "a folder may have its name in a second entry" {
     assert paths_below(t, 0, 4) == ["Far/a.x"]
 }
 
+test "a name left over from an earlier folder isn't taken" {
+    let folder = Draft.folder(3)
+    let old = Draft.new(8, 1, 1 | (2 << 48))
+    old.name(0, 5, "old", 3)
+    let rest = Draft.new(8, 1, 1 | (3 << 48))
+    rest.name(0, 5, "new", 3)
+    let file = Draft.file(1)
+    file.name(1, 3, "a.x", 3)
+    let t = table_with([root(), (move folder).done(), (move old).done(), (move rest).done(), (move file).done()])
+    assert paths_below(t, 0, 5) == ["new/a.x"]
+}
+
 test "files of deleted folders are left out" {
     let folder = Draft.folder(3)
     folder.name(0, 5, "New", 3)
@@ -119,8 +131,12 @@ test "a half-written entry is counted and left out" {
     file.name(0, 5, "a.x", 3)
     let bytes = (move file).done()
     bytes[1022] = 0
-    let t = table_with([root(), bytes])
-    assert t.damaged == 1 && t.files.is_empty()
+    let marked = Draft.file(1)
+    marked.name(0, 5, "b.x", 3)
+    let found = (move marked).done()
+    put(mut found, 0, 0x4441_4142, 4)
+    let t = table_with([root(), bytes, found])
+    assert t.damaged == 2 && t.files.is_empty()
 }
 
 /// Whatever is in an entry, reading it ends, and all that it says can be asked for.

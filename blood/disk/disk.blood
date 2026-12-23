@@ -96,7 +96,7 @@ pub fn Lane.most(l: Lane) -> u64 { l.room.len() - STEP }
 /// Starts reading `len` bytes at byte `at` of the volume, both multiples of its sector. Ends any earlier read.
 // Not inlined: a compiler that sees both ends may take the memory for unchanged in between.
 @inline(never)
-pub fn Lane.begin(mut l: Lane, d: Disk, at: u64, len: u64) -> bool needs { Kernel } requires len <= l.most() {
+pub fn Lane.begin(mut l: Lane, d: Disk, at: u64, len: u64) -> bool needs { Kernel } requires len > 0 && len <= l.most() {
     let _ = l.wait(d)
     l.len = 0
     l.call[0] = 0
@@ -117,7 +117,7 @@ pub fn Lane.wait(mut l: Lane, d: Disk) -> bool needs { Kernel } {
     let done: u32 = 0
     let is_done = Kernel.finish(d.handle, mut l.call.view_of_mut(), mut done, 1) != 0
     let is_whole = is_done && done.to_u64() == l.running
-    l.len = done.to_u64()
+    l.len = if is_done { done.to_u64() } else { 0 }
     l.running = 0
     is_whole
 }

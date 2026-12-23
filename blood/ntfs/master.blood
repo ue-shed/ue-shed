@@ -20,52 +20,41 @@ pub fn Master.has_used(m: Master, from: u64, to: u64) -> bool {
 
 /// `read` fills a buffer with the bytes from a place on the volume on, or gives false.
 pub fn Master.read(shape: Shape, read: |u64, mut [u8]| -> bool) -> Master fails { Damage } {
-    let first: Vec<u8> = Vec.filled(shape.entry, 0)
-    if !read(shape.table * shape.cluster, mut first.view_of_mut()) { fail Damage.LostTable }
-    let .Ready(head) = open_entry(mut first.view_of_mut()) else { fail Damage.LostTable }
+    let entry: Vec<u8> = Vec.filled(shape.entry, 0)
+    if !read(shape.table * shape.cluster, mut entry.view_of_mut()) { fail Damage.LostTable }
+    let .Ready(head) = open_entry(mut entry.view_of_mut()) else { fail Damage.LostTable }
     let table = Parts.new()
     let bits = Parts.new()
     let list = Parts.new()
-    let listed: Vec<u8> = []
-    let damaged = false
-    let at = head.attributes
-    while attribute(first.view_of(), at, mut damaged) is .Some(a) {
-        at = a.end
-        if a.is_named { continue }
-        if a.kind == DATA { table.add(first.view_of(), a, shape)? }
-        else if a.kind == BITMAP { bits.add(first.view_of(), a, shape)? }
-        else if a.kind == LIST {
-            list.add(first.view_of(), a, shape)?
-            listed = list.bytes(shape, read)?
-        }
+    if !list.add(entry.view_of(), head, LIST, 0, shape)? {
+        let _ = table.add(entry.view_of(), head, DATA, 0, shape)?
+        let _ = bits.add(entry.view_of(), head, BITMAP, 0, shape)?
     }
-    if damaged { fail Damage.LostTable }
-    // The parts of the table that say where more of it is always lie in the part known so far.
-    let entry: Vec<u8> = Vec.filled(shape.entry, 0)
+    // A table in many pieces has a list of them, with a line for each in order. The entries with the
+    // pieces always lie in the part of the table known so far. One can have pieces of both kinds.
+    let listed = list.bytes(shape, read)?
+    let held: u64 = 0
     let i: u64 = 0
-    let last: u64 = 0
     while i + 26 <= listed.len() {
         let line = listed.view_range(i, listed.len())
         let kind = std.bytes.load_u32_le(line, 0)
         let len = std.bytes.load_u16_le(line, 4).to_u64()
+        let first = std.bytes.load_u64_le(line, 8)
         let number = std.bytes.load_u64_le(line, 16) & NUMBER
         if len < 26 { fail Damage.LostTable }
         i += len
-        if number == 0 || number == last || line[6] != 0 || (kind != DATA && kind != BITMAP) { continue }
-        last = number
-        let .Some(place) = place_of(table.runs.view_of(), number, shape) else { fail Damage.LostTable }
-        if !read(place, mut entry.view_of_mut()) { fail Damage.LostTable }
-        let .Ready(more) = open_entry(mut entry.view_of_mut()) else { fail Damage.LostTable }
-        let at = more.attributes
-        while attribute(entry.view_of(), at, mut damaged) is .Some(a) {
-            at = a.end
-            if a.is_named { continue }
-            if a.kind == DATA { table.add(entry.view_of(), a, shape)? }
-            else if a.kind == BITMAP { bits.add(entry.view_of(), a, shape)? }
+        if line[6] != 0 || (kind != DATA && kind != BITMAP) { continue }
+        if number != held {
+            let .Some(place) = place_of(table.runs.view_of(), number, shape) else { fail Damage.LostTable }
+            if !read(place, mut entry.view_of_mut()) { fail Damage.LostTable }
+            let .Ready(more) = open_entry(mut entry.view_of_mut()) else { fail Damage.LostTable }
+            head = more
+            held = number
         }
-        if damaged { fail Damage.LostTable }
+        let is_there = if kind == DATA { table.add(entry.view_of(), head, kind, first, shape)? } else { bits.add(entry.view_of(), head, kind, first, shape)? }
+        if !is_there { fail Damage.LostTable }
     }
-    if table.size == 0 || table.clusters * shape.cluster < table.size { fail Damage.LostTable }
+    if table.size == 0 || table.clusters * shape.cluster < table.size || table.size / shape.entry > MOST_ENTRIES { fail Damage.LostTable }
     // Clusters smaller than an entry can put one in two places. Windows only makes them when told to.
     for run in table.runs {
         if run.from * shape.cluster % shape.entry != 0 { fail Damage.UnusualSizes }
@@ -78,11 +67,13 @@ pub fn Master.read(shape: Shape, read: |u64, mut [u8]| -> bool) -> Master fails 
 priv fn place_of(runs: [Run], number: u64, shape: Shape) -> Option<u64> {
     let byte = number * shape.entry
     let run = run_with(runs, byte / shape.cluster)?
-    if run.at == HOLE { return .None }
     .Some((run.at + byte / shape.cluster - run.from) * shape.cluster + byte % shape.cluster)
 }
 
-/// An attribute of the table, collected from its entries in order.
+/// NTFS numbers no more files than this.
+priv const MOST_ENTRIES: u64 = 1 << 32
+
+/// An attribute of the table, collected from its entries in order. It never has holes.
 priv struct Parts {
     size: u64
     here: Vec<u8>
@@ -92,7 +83,23 @@ priv struct Parts {
 
 priv fn Parts.new() -> Parts { Parts { size: 0, here: [], runs: [], clusters: 0 } }
 
-priv fn Parts.add(mut p: Parts, entry: [u8], a: Attribute, shape: Shape) fails { Damage } {
+/// Adds the piece that starts with cluster `from`. False if the entry doesn't have it.
+priv fn Parts.add(mut p: Parts, entry: [u8], head: Head, kind: u32, from: u64, shape: Shape) -> bool fails { Damage } {
+    let damaged = false
+    let at = head.attributes
+    while attribute(entry, at, mut damaged) is .Some(a) {
+        at = a.end
+        let first = match a.kept { .Here { .. } => 0u64, .Outside { first, .. } => first }
+        if a.kind == kind && !a.is_named && first == from {
+            p.add_piece(entry, a, shape)?
+            return true
+        }
+    }
+    if damaged { fail Damage.LostTable }
+    false
+}
+
+priv fn Parts.add_piece(mut p: Parts, entry: [u8], a: Attribute, shape: Shape) fails { Damage } {
     match a.kept {
         .Here { from, to } => {
             p.here = entry[from..to].to_vec()
@@ -103,6 +110,9 @@ priv fn Parts.add(mut p: Parts, entry: [u8], a: Attribute, shape: Shape) fails {
             if first == 0 { p.size = size }
             let .Some(next) = unpack(entry[runs..a.end], first, shape.clusters, mut p.runs) else { fail Damage.LostTable }
             p.clusters = next
+            for run in p.runs {
+                if run.at == HOLE { fail Damage.LostTable }
+            }
         },
     }
 }
@@ -112,11 +122,11 @@ priv const MOST_BYTES: u64 = 1024 * 1024 * 1024
 
 priv fn Parts.bytes(p: Parts, shape: Shape, read: |u64, mut [u8]| -> bool) -> Vec<u8> fails { Damage } {
     if p.runs.is_empty() { return p.here.clone() }
-    if p.size > MOST_BYTES || p.size > p.clusters * shape.cluster { fail Damage.LostTable }
+    if p.clusters * shape.cluster > MOST_BYTES || p.size > p.clusters * shape.cluster { fail Damage.LostTable }
     let out: Vec<u8> = Vec.filled(p.clusters * shape.cluster, 0)
     for run in p.runs {
         let from = run.from * shape.cluster
-        if run.at != HOLE && !read(run.at * shape.cluster, mut out[from..from + run.len * shape.cluster]) { fail Damage.LostTable }
+        if !read(run.at * shape.cluster, mut out[from..from + run.len * shape.cluster]) { fail Damage.LostTable }
     }
     out.truncate(p.size)
     out

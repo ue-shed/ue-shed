@@ -78,6 +78,8 @@ priv fn scan_disk(d: disk.Disk, root: view str, folder: u64, serial: Option<u64>
     let (shape, master) = open_table(d) catch { disk.Refused { code } => fail Refused { reason: "Windows error $code" }, damage => fail Refused { reason: "$damage" } }
     // The low half is what every way to ask Windows agrees on.
     if serial is .Some(n) && (n ^ shape.serial) & 0xFFFF_FFFF != 0 { fail Refused { reason: "$root is on another volume than its letter says" } }
+    // A read has at least a whole cluster.
+    let how = Reads { most: std.num.max(how.most, shape.cluster), ..how }
     let table = std.Log.span("table")
     let reads = table_reads(shape, master, how.most)
     let next = std.sync.Atomic.new(0u64)
@@ -104,6 +106,7 @@ priv fn scan_disk(d: disk.Disk, root: view str, folder: u64, serial: Option<u64>
     let groups = package_reads(shape, named.view_of(), found.view_of(), starts.view_of(), how)
     let (inside, elsewhere, split) = counted(named.view_of(), found.view_of())
     finding.end_with(.Ok, [.Uint("folders", tree.paths.len()), .Uint("packages", found.len()), .Uint("reads", groups.len()), .Uint("inside", inside), .Uint("elsewhere", elsewhere), .Uint("split", split)])
+    if !tree.is_folder(folder) { fail Refused { reason: "$root is no folder in the file table" } }
     let found_ns = std.perf.now_ns() - started
     let reading = std.Log.span("read")
     let parent = reading.context()
@@ -141,13 +144,14 @@ priv fn open_table(d: disk.Disk) -> (ntfs.Shape, ntfs.Master) needs { disk.Kerne
 priv fn table_reads(shape: ntfs.Shape, master: ntfs.Master, most: u64) -> Vec<Read> {
     let reads: Vec<Read> = []
     for run in master.runs {
-        if run.at == ntfs.HOLE { continue }
         let (from, len) = (run.from * shape.cluster, run.len * shape.cluster)
         let done: u64 = 0
         while done < len {
             let size = std.num.min(len - done, most)
             let first = (from + done) / shape.entry
-            let count = std.num.min(size / shape.entry, master.entries - std.num.min(first, master.entries))
+            // There can be room for more behind the last.
+            if first >= master.entries { break }
+            let count = std.num.min(size / shape.entry, master.entries - first)
             if master.has_used(first, first + count) { reads.push(Read { at: run.at * shape.cluster + done, len: size, first, count }) }
             done += size
         }

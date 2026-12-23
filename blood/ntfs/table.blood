@@ -123,7 +123,7 @@ priv fn Table.add_name(mut t: Table, entry: [u8], a: Attribute, head: Head, numb
     let name = Name {
         entry: number, turn: head.turn, folder_turn: n.folder_turn, len: (t.names.len() - at).to_u32(), folder: n.folder, at, file: ELSEWHERE
     }
-    if head.base != 0 { t.loose.push(Name { entry: head.base, ..name }) }
+    if head.base != 0 { t.loose.push(Name { entry: head.base, turn: head.base_turn, ..name }) }
     else if head.is_folder { t.folders.push(name) }
     else if is_wanted(t.names.view_range(at, t.names.len())) { t.files.push(name) }
     else { t.names.truncate(at) }

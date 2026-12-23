@@ -65,10 +65,11 @@ priv fn Tree.name_folder(mut tree: Tree, name: Name, table: u64) {
     if !tree.is_folder(name.entry) { return }
     let at = tree.places[name.entry] - 1
     let before = tree.folders[at].name
-    if before.folder == NOWHERE { tree.folders[at] = Folder { name: Name { turn: before.turn, ..name }, table: table.to_u32(), path: UNKNOWN } }
+    if before.folder == NOWHERE && before.turn == name.turn { tree.folders[at] = Folder { name, table: table.to_u32(), path: UNKNOWN } }
 }
 
-priv fn Tree.is_folder(tree: Tree, entry: u64) -> bool { entry < tree.places.len() && tree.places[entry] != 0 }
+/// Whether an entry is a folder, wherever it is.
+pub fn Tree.is_folder(tree: Tree, entry: u64) -> bool { entry < tree.places.len() && tree.places[entry] != 0 }
 
 /// Finds the paths of a folder and of all that it is in. `way` is storage.
 priv fn Tree.resolve(mut tree: Tree, folder: u32, tables: [Table], mut way: Vec<u32>) {

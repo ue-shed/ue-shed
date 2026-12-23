@@ -194,8 +194,8 @@ test "a function's script is found behind its fields" {
     }
 }
 
-test "an open expression takes at most 32 bytes" {
-    assert std.mem.size_of<Expression>() <= 32
+test "an open expression takes at most 16 bytes" {
+    assert std.mem.size_of<Expression>() <= 16
 }
 
 test "a string that is no text literal needs no room, and is checked all the same" {

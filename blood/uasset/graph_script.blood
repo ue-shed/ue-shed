@@ -19,105 +19,132 @@ pub const END_OF_SCRIPT: u8 = 0x53
 
 namespace uasset
 
-/// What one token saves after itself, one step at a time.
-@derive(Copy, Eq, Show)
+/// What a token saves after itself, one step at a time.
+@derive(Copy, Eq, Show, std.arena.Ordinal)
 enum Operand {
     /// Nothing more: the expression is complete.
     Done
     /// An expression.
     Value
-    /// Expressions up to and including the one that is this token.
-    Until { token: u8 }
+    /// The first expression of a list, before [[Operand.Rest]].
+    First
+    /// Expressions until the last one read is the token in [[Expression.argument]].
+    Rest
     Object
     Name
     /// The path of a property and, in most versions, the struct it is in.
     Path
-    Skip { bytes: u8 }
-    /// Bytes that double since large world coordinates.
-    Coordinates { bytes: u8 }
+    /// Four bytes that say nothing here, such as a count or an offset.
+    Word
+    /// As many bytes as [[Expression.argument]] says.
+    Skip
+    /// The same, but twice as many since large world coordinates.
+    Coordinates
     Byte
     String
     UnicodeString
     Text
     /// The target of an array assignment, which was a property once.
     ArrayTarget
-    /// The number of cases of a switch.
+    /// The number of cases of a switch, before [[Operand.Cases]].
     CaseCount
     /// The cases, a value and an offset and a result each, and the default result.
     Cases
 }
 
-/// The operands of a token, or nothing for one that Unreal does not save.
-priv fn operands(token: u8) -> Option<[Operand; 5]> {
-    let none: [Operand; 5] = [.Done; 5]
-    let list: [Operand; 5] = match token {
+/// An expression that is being read, or waits for one inside it.
+@derive(Copy)
+struct Expression {
+    /// The operands that are still to come, [[OPERAND_BITS]] each and the next one lowest.
+    left: u32
+    token: u8
+    argument: u8
+    /// The parts of a switch's cases that are still to come, the default included.
+    parts: u32
+}
+
+priv const OPERAND_BITS: u32 = 5
+
+@inline(always)
+priv fn Expression.next(e: Expression) -> Operand { std.arena.Ordinal.of((e.left & 31).to_u64()) }
+
+/// An expression with these operands, of which at most one has an argument.
+@inline(always)
+priv fn Expression.of(token: u8, operands: [Operand], argument: u8) -> Expression {
+    let left: u32 = 0
+    for i in 0..operands.len { left |= std.arena.Ordinal.index(operands[i]).to_u32() << (OPERAND_BITS * i.to_u32()) }
+    Expression { left, token, argument, parts: 0 }
+}
+
+/// What starts with a token, or nothing for one that Unreal does not save.
+priv fn expression(token: u8) -> Option<Expression> {
+    .Some(match token {
         // Tokens that stand alone: `Nothing`, `Self`, small constants, the ends of lists, tracing.
         0x0B | 0x15 | 0x16 | 0x17 | 0x25 | 0x26 | 0x27 | 0x28 | 0x2A | 0x2D | 0x30 | 0x32 | 0x3A | 0x3C | 0x3E
-        | 0x40 | 0x4A | 0x4D | 0x50 | 0x53 | 0x5A | 0x5E | 0x66 | 0x73 => none,
+        | 0x40 | 0x4A | 0x4D | 0x50 | 0x53 | 0x5A | 0x5E | 0x66 | 0x73 => Expression.of(token, [], 0),
         // Variables, and `PropertyConst`.
-        0x00 | 0x01 | 0x02 | 0x33 | 0x48 | 0x6C => [.Path, .Done, .Done, .Done, .Done],
+        0x00 | 0x01 | 0x02 | 0x33 | 0x48 | 0x6C => Expression.of(token, [.Path], 0),
         // `Return`, jumps and wrappers around one expression.
-        0x04 | 0x4E | 0x4F | 0x51 | 0x5D | 0x67 | 0x6D | 0x72 => [.Value, .Done, .Done, .Done, .Done],
+        0x04 | 0x4E | 0x4F | 0x51 | 0x5D | 0x67 | 0x6D | 0x72 => Expression.of(token, [.Value], 0),
         // `Jump`, `PushExecutionFlow`, `SkipOffsetConst`, `NothingInt32`, `IntConst`, `FloatConst`.
-        0x06 | 0x4C | 0x5B | 0x0C | 0x1D | 0x1E => [.Skip(4), .Done, .Done, .Done, .Done],
+        0x06 | 0x4C | 0x5B | 0x0C | 0x1D | 0x1E => Expression.of(token, [.Word], 0),
         // `JumpIfNot` and `Skip`.
-        0x07 | 0x18 => [.Skip(4), .Value, .Done, .Done, .Done],
+        0x07 | 0x18 => Expression.of(token, [.Word, .Value], 0),
         // `Assert`: a line and a flag.
-        0x09 => [.Skip(3), .Value, .Done, .Done, .Done],
+        0x09 => Expression.of(token, [.Skip, .Value], 3),
         // `Let`.
-        0x0F => [.Path, .Value, .Value, .Done, .Done],
+        0x0F => Expression.of(token, [.Path, .Value, .Value], 0),
         // The other assignments, `AddMulticastDelegate`, `RemoveMulticastDelegate`, `ArrayGetByRef`.
-        0x14 | 0x43 | 0x44 | 0x5C | 0x5F | 0x60 | 0x62 | 0x6B => [.Value, .Value, .Done, .Done, .Done],
+        0x14 | 0x43 | 0x44 | 0x5C | 0x5F | 0x60 | 0x62 | 0x6B => Expression.of(token, [.Value, .Value], 0),
         // `LetValueOnPersistentFrame` and `StructMemberContext`.
-        0x42 | 0x64 => [.Path, .Value, .Done, .Done, .Done],
+        0x42 | 0x64 => Expression.of(token, [.Path, .Value], 0),
         // `BitFieldConst`.
-        0x11 => [.Path, .Skip(1), .Done, .Done, .Done],
+        0x11 => Expression.of(token, [.Path, .Skip], 1),
         // Casts to a class or an interface.
-        0x13 | 0x2E | 0x52 | 0x54 | 0x55 => [.Object, .Value, .Done, .Done, .Done],
+        0x13 | 0x2E | 0x52 | 0x54 | 0x55 => Expression.of(token, [.Object, .Value], 0),
         // `Cast`: the conversion.
-        0x38 => [.Byte, .Value, .Done, .Done, .Done],
+        0x38 => Expression.of(token, [.Byte, .Value], 0),
         // `ClassContext`, `Context` and `ContextFailSilent`.
-        0x12 | 0x19 | 0x1A => [.Value, .Skip(4), .Path, .Value, .Done],
+        0x12 | 0x19 | 0x1A => Expression.of(token, [.Value, .Word, .Path, .Value], 0),
         // Calls by name.
-        0x1B | 0x45 => [.Name, .Until(0x16), .Done, .Done, .Done],
+        0x1B | 0x45 => Expression.of(token, [.Name, .First, .Rest], 0x16),
         // Calls of a known function.
-        0x1C | 0x46 | 0x63 | 0x68 => [.Object, .Until(0x16), .Done, .Done, .Done],
-        0x1F => [.String, .Done, .Done, .Done, .Done],
-        0x34 => [.UnicodeString, .Done, .Done, .Done, .Done],
-        0x29 => [.Text, .Done, .Done, .Done, .Done],
+        0x1C | 0x46 | 0x63 | 0x68 => Expression.of(token, [.Object, .First, .Rest], 0x16),
+        0x1F => Expression.of(token, [.String], 0),
+        0x34 => Expression.of(token, [.UnicodeString], 0),
+        0x29 => Expression.of(token, [.Text], 0),
         // `ObjectConst`.
-        0x20 => [.Object, .Done, .Done, .Done, .Done],
+        0x20 => Expression.of(token, [.Object], 0),
         // `NameConst` and `InstanceDelegate`.
-        0x21 | 0x4B => [.Name, .Done, .Done, .Done, .Done],
+        0x21 | 0x4B => Expression.of(token, [.Name], 0),
         // `RotationConst`, `VectorConst` and `TransformConst`.
-        0x22 | 0x23 => [.Coordinates(12), .Done, .Done, .Done, .Done],
-        0x2B => [.Coordinates(40), .Done, .Done, .Done, .Done],
+        0x22 | 0x23 => Expression.of(token, [.Coordinates], 12),
+        0x2B => Expression.of(token, [.Coordinates], 40),
         // `Vector3fConst`.
-        0x41 => [.Skip(12), .Done, .Done, .Done, .Done],
+        0x41 => Expression.of(token, [.Skip], 12),
         // `ByteConst` and `IntConstByte`.
-        0x24 | 0x2C => [.Skip(1), .Done, .Done, .Done, .Done],
+        0x24 | 0x2C => Expression.of(token, [.Skip], 1),
         // `Int64Const`, `UInt64Const` and `DoubleConst`.
-        0x35 | 0x36 | 0x37 => [.Skip(8), .Done, .Done, .Done, .Done],
+        0x35 | 0x36 | 0x37 => Expression.of(token, [.Skip], 8),
         // `StructConst`.
-        0x2F => [.Object, .Skip(4), .Until(0x30), .Done, .Done],
+        0x2F => Expression.of(token, [.Object, .Word, .First, .Rest], 0x30),
         // `SetArray`, `SetSet` and `SetMap`.
-        0x31 => [.ArrayTarget, .Until(0x32), .Done, .Done, .Done],
-        0x39 => [.Value, .Skip(4), .Until(0x3A), .Done, .Done],
-        0x3B => [.Value, .Skip(4), .Until(0x3C), .Done, .Done],
+        0x31 => Expression.of(token, [.ArrayTarget, .First, .Rest], 0x32),
+        0x39 => Expression.of(token, [.Value, .Word, .First, .Rest], 0x3A),
+        0x3B => Expression.of(token, [.Value, .Word, .First, .Rest], 0x3C),
         // `SetConst`, `MapConst` and `ArrayConst`.
-        0x3D => [.Path, .Skip(4), .Until(0x3E), .Done, .Done],
-        0x3F => [.Path, .Path, .Skip(4), .Until(0x40), .Done],
-        0x65 => [.Path, .Skip(4), .Until(0x66), .Done, .Done],
+        0x3D => Expression.of(token, [.Path, .Word, .First, .Rest], 0x3E),
+        0x3F => Expression.of(token, [.Path, .Path, .Word, .First, .Rest], 0x40),
+        0x65 => Expression.of(token, [.Path, .Word, .First, .Rest], 0x66),
         // `BindDelegate`.
-        0x61 => [.Name, .Value, .Value, .Done, .Done],
+        0x61 => Expression.of(token, [.Name, .Value, .Value], 0),
         // `SwitchValue`.
-        0x69 => [.CaseCount, .Skip(4), .Value, .Cases, .Done],
+        0x69 => Expression.of(token, [.CaseCount, .Word, .Value, .Cases], 0),
         // `AutoRtfmTransact` and `AutoRtfmStopTransact`.
-        0x70 => [.Skip(4), .Skip(4), .Until(0x71), .Done, .Done],
-        0x71 => [.Skip(5), .Done, .Done, .Done, .Done],
+        0x70 => Expression.of(token, [.Word, .Word, .First, .Rest], 0x71),
+        0x71 => Expression.of(token, [.Skip], 5),
         _ => { return .None }
-    }
-    .Some(list)
+    })
 }
 
 /// What the versions of a package decide about its scripts.
@@ -139,23 +166,11 @@ priv fn Summary.script_layout(s: Summary) -> ScriptLayout {
     }
 }
 
-/// An expression whose operands are not all read.
-@derive(Copy)
-struct Expression {
-    token: u8
-    operands: [Operand; 5]
-    step: u8 = 0
-    /// Whether `Until` has read an expression yet.
-    started: bool = false
-    /// The parts of a switch's cases that are still to come, the default included.
-    parts: u32 = 0
-}
-
 /// Reads a whole script and keeps its texts. `c` spans exactly the script.
 fn Decoder.script(mut w: Decoder, move c: cursor.Cur) -> Rows fails { Failure } {
     let from = w.details.texts.len().to_u32()
     let start = c.at()
-    let read = try w.expressions(mut c, mut start)
+    let read = try w.expressions(c, mut start)
     if read is .Err(failure) {
         // A failed read is named by where it started, and the sentences of the walk name that themselves.
         if failure.fault.archive_kind() is .Some(_) { w.doc.trail.push(.Position { field: .Script, at: start }) }
@@ -165,79 +180,83 @@ fn Decoder.script(mut w: Decoder, move c: cursor.Cur) -> Rows fails { Failure } 
 }
 
 /// `start` follows the reads: after a failed one it is where that read began.
-priv fn Decoder.expressions(mut w: Decoder, mut c: cursor.Cur, mut start: u32) fails { Failure } {
+///
+/// What needs a cursor in memory gets a copy, so that the walk's own stays in registers.
+priv fn Decoder.expressions(mut w: Decoder, move from: cursor.Cur, mut start: u32) fails { Failure } {
+    let c = from
     let layout = w.pack.summary.script_layout()
-    let open: Vec<Expression> = []
+    w.expressions.clear()
     let last: u8 = script_token.END_OF_SCRIPT
-    while c.left() != 0 || !open.is_empty() {
-        if open.len() >= MAX_SCRIPT_DEPTH { fail c.fault(.ScriptDepth, .Whole) }
+    while c.left() != 0 {
         start = c.at()
         let token = c.u8(.Whole)?
-        let .Some(list) = operands(token) else { fail c.fault_at(start.to_u64(), .ScriptToken(token), .Whole) }
-        open.push(Expression { token, operands: list })
-        // Finish every expression that needs no further one inside it.
-        while !open.is_empty() {
-            let top = open.len() - 1
-            let e = open[top]
-            let needs_more = w.advance_script(mut c, mut start, mut e, last, layout)?
-            open[top] = e
-            if needs_more { break }
-            last = e.token
-            open.truncate(top)
+        let .Some(e) = expression(token) else { fail c.fault_at(start.to_u64(), .ScriptToken(token), .Whole) }
+        loop {
+            start = c.at()
+            // Whether the next operand is an expression.
+            let is_nested = false
+            // What comes after it, which is the same operand again until a list ends.
+            let left = e.left >> OPERAND_BITS
+            let operand = e.next()
+            match operand {
+                .Done => {
+                    last = e.token
+                    let waiting = w.expressions.len()
+                    if waiting == 0 { break }
+                    e = w.expressions[waiting - 1]
+                    w.expressions.truncate(waiting - 1)
+                    continue
+                }
+                .Value | .First => is_nested = true,
+                .Rest => {
+                    if last != e.argument {
+                        left = e.left
+                        is_nested = true
+                    }
+                }
+                .Object => { let _ = c.i32(.Whole)? }
+                .Name => { let _ = c.name(.Whole)? }
+                .Path => script_path(mut c, mut start, layout)?,
+                .Word => c.skip(4, .Whole)?,
+                .Skip => c.skip(e.argument.to_u64(), .Whole)?,
+                .Coordinates => c.skip(if layout.large_world { e.argument.to_u64() * 2 } else { e.argument.to_u64() }, .Whole)?,
+                .Byte => { let _ = c.u8(.Whole)? }
+                .String | .UnicodeString => {
+                    let text = c
+                    skip_script_string(mut text, mut start, operand == .UnicodeString)?
+                    c = text
+                }
+                .Text => {
+                    let text = c
+                    w.script_text(mut text, mut start, layout)?
+                    c = text
+                }
+                .ArrayTarget => {
+                    if layout.array_target_value { is_nested = true } else { script_path(mut c, mut start, layout)? }
+                }
+                .CaseCount => e.parts = c.u16(.Whole)?.to_u32() * 3 + 1,
+                .Cases => {
+                    // Counted back from the default, the parts of each case are a result, an offset and a value.
+                    if e.parts > 0 {
+                        e.parts -= 1
+                        if e.parts % 3 != 2 { is_nested = true } else { c.skip(4, .Whole)? }
+                        left = e.left
+                    }
+                }
+            }
+            e.left = left
+            if !is_nested { continue }
+            w.expressions.push(e)
+            if w.expressions.len() >= MAX_SCRIPT_DEPTH { fail c.fault(.ScriptDepth, .Whole) }
+            let token = c.u8(.Whole)?
+            let .Some(inner) = expression(token) else { fail c.fault_at(start.to_u64(), .ScriptToken(token), .Whole) }
+            e = inner
         }
     }
     if last != script_token.END_OF_SCRIPT { fail c.fault(.ScriptEnd, .Whole) }
 }
 
-/// Reads operands of `e` until it is complete, or returns true when the next one is an expression.
-/// `last` is the token of the expression that was completed before.
-priv fn Decoder.advance_script(mut w: Decoder, mut c: cursor.Cur, mut start: u32, mut e: Expression, last: u8, layout: ScriptLayout) -> bool fails { Failure } {
-    while e.step < 5 {
-        let operand = e.operands[e.step.to_u64()]
-        start = c.at()
-        match operand {
-            .Done => { return false }
-            .Value => {
-                e.step += 1
-                return true
-            }
-            .Until(token) => {
-                if !e.started || last != token {
-                    e.started = true
-                    return true
-                }
-            }
-            .Object => { let _ = c.i32(.Whole)? }
-            .Name => { let _ = c.name(.Whole)? }
-            .Path => script_path(mut c, mut start, layout)?,
-            .Skip(bytes) => c.skip(bytes.to_u64(), .Whole)?,
-            .Coordinates(bytes) => c.skip(if layout.large_world { bytes.to_u64() * 2 } else { bytes.to_u64() }, .Whole)?,
-            .Byte => { let _ = c.u8(.Whole)? }
-            .String | .UnicodeString => skip_script_string(mut c, mut start, operand == .UnicodeString)?,
-            .Text => w.script_text(mut c, mut start, layout)?,
-            .ArrayTarget => {
-                if layout.array_target_value {
-                    e.step += 1
-                    return true
-                }
-                script_path(mut c, mut start, layout)?
-            }
-            .CaseCount => { e.parts = c.u16(.Whole)?.to_u32() * 3 + 1 }
-            .Cases => {
-                // Counted back from the default, the parts of each case are a result, an offset and a value.
-                while e.parts > 0 {
-                    e.parts -= 1
-                    if e.parts % 3 != 2 { return true }
-                    start = c.at()
-                    c.skip(4, .Whole)?
-                }
-            }
-        }
-        e.step += 1
-    }
-    false
-}
-
+@inline(always)
 priv fn script_path(mut c: cursor.Cur, mut start: u32, layout: ScriptLayout) fails { Failure } {
     start = c.at()
     let count = c.i32(.Whole)?

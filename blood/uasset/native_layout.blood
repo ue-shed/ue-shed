@@ -42,6 +42,7 @@ pub fn Decoder.layout_without_bulk(mut w: Decoder, mut c: cursor.Cur, layout: sc
 priv fn Decoder.read_layout(mut w: Decoder, mut c: cursor.Cur, layout: schema.Layout, how: Reading) -> u32 fails { Failure } {
     if layout.accepts_any_bytes() && layout.min_size() <= c.left() {
         let at = c.run(layout.min_size(), .Whole)?
+        if w.doc.number(layout.kind(), c.input(), at) { return 0 }
         let stamp = w.stamps.find(layout, how.shaped)
         w.doc.stamp(w.stamps.all[stamp], c.input(), at, 1)
         return 0

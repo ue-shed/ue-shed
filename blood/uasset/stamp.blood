@@ -82,41 +82,99 @@ priv fn Stamp.put(mut s: Stamp, kind: NodeKind, flag: u8, from: u32, fill: Fill)
     s.nodes.push(Node { kind, flag })
 }
 
+/// Appends a single number, which needs no stamp. `false` if the layout is something else.
+@inline
+fn Doc.number(mut d: Doc, kind: schema.LayoutKind, input: [u8], at: u32) -> bool {
+    let from = at.to_u64()
+    match kind {
+        .UInt8 => d.single(.UInt, 0, input[from].to_u64()),
+        .Int32 => d.single(.Int, 0, std.bytes.load_i32_le(input, from).to_i64().to_u64()),
+        .Int64 => d.single(.Int, 0, std.bytes.load_u64_le(input, from)),
+        .Float => d.single(.Float, 0, std.bytes.load_u32_le(input, from).to_u64()),
+        .Double => d.single(.Double, 0, std.bytes.load_u64_le(input, from)),
+        _ => { return false }
+    }
+    true
+}
+
+/// How many values are filled in together. Their nodes should stay in the nearest cache meanwhile.
+priv const TOGETHER: u64 = 32
+
 /// Appends `count` values whose bytes lie one after the other from `at` on. The caller has checked that
 /// they are in the input.
 fn Doc.stamp(mut d: Doc, s: Stamp, input: [u8], at: u32, count: u32) {
     let each = s.nodes.len()
-    let from = d.nodes.len()
-    if from + each * count.to_u64() > d.limit {
+    if d.nodes.len() + each * count.to_u64() > d.limit {
         d.limit = 0
         return
     }
     d.make_room(each * count.to_u64())
     let size = s.size.to_u64()
-    let gaps: [Gap] = s.gaps.view_of()
-    for i in 0..count.to_u64() {
-        let base = from + i * each
-        let place = at.to_u64() + i * size
-        d.nodes.append_copy(s.nodes)
-        let nodes = d.nodes.slice_mut(base, base + each)
-        let bytes = input[place..place + size]
-        for gap in gaps {
-            let node = gap.node.to_u64()
-            let from = gap.from.to_u64()
-            match gap.fill {
-                .End => nodes[node].a += base.to_u32(),
-                .Place => nodes[node].a = (place + from).to_u32(),
-                .Word => nodes[node].a = std.bytes.load_u32_le(bytes, from),
-                .Signed => {
-                    let v = std.bytes.load_i32_le(bytes, from)
-                    nodes[node].a = v.to_u32()
-                    nodes[node].b = (v >> 31).to_u32()
-                }
-                .Long => {
-                    nodes[node].a = std.bytes.load_u32_le(bytes, from)
-                    nodes[node].b = std.bytes.load_u32_le(bytes, from + 4)
-                }
-                .Byte => nodes[node].a = bytes[from].to_u32(),
+    let place = at.to_u64()
+    let left = count.to_u64()
+    while left > 0 {
+        let some = std.num.min(left, TOGETHER)
+        let from = d.nodes.len()
+        for _ in 0..some { d.nodes.append_copy(s.nodes) }
+        let nodes = d.nodes.slice_mut(from, from + some * each)
+        let bytes = input[place..place + some * size]
+        for gap in s.gaps { gap.fill_in(mut nodes, bytes, each, size, from, place) }
+        place += some * size
+        left -= some
+    }
+}
+
+/// Fills in one node of each value. The nodes start at `first` in the document, and the bytes at `place` in
+/// the input.
+@inline(always)
+priv fn Gap.fill_in(gap: Gap, mut nodes: [Node], bytes: [u8], each: u64, size: u64, first: u64, place: u64) {
+    let node = gap.node.to_u64()
+    let from = gap.from.to_u64()
+    match gap.fill {
+        .End => {
+            let base = first
+            while node < nodes.len {
+                nodes[node].a += base.to_u32()
+                node += each
+                base += each
+            }
+        }
+        .Place => {
+            while node < nodes.len {
+                nodes[node].a = (place + from).to_u32()
+                node += each
+                from += size
+            }
+        }
+        .Word => {
+            while node < nodes.len {
+                nodes[node].a = std.bytes.load_u32_le(bytes, from)
+                node += each
+                from += size
+            }
+        }
+        .Signed => {
+            while node < nodes.len {
+                let v = std.bytes.load_i32_le(bytes, from)
+                nodes[node].a = v.to_u32()
+                nodes[node].b = (v >> 31).to_u32()
+                node += each
+                from += size
+            }
+        }
+        .Long => {
+            while node < nodes.len {
+                nodes[node].a = std.bytes.load_u32_le(bytes, from)
+                nodes[node].b = std.bytes.load_u32_le(bytes, from + 4)
+                node += each
+                from += size
+            }
+        }
+        .Byte => {
+            while node < nodes.len {
+                nodes[node].a = bytes[from].to_u32()
+                node += each
+                from += size
             }
         }
     }

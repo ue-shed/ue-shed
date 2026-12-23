@@ -10,6 +10,8 @@ struct Graphs {
     priv key: std.crypto.SipKey
     /// By export. Empty until somebody asks.
     priv members: Vec<Membership>
+    /// Whether any export is a Blueprint, once somebody asked. Most packages have none, and no graphs then.
+    priv has_blueprint: Option<bool>
     /// Scratch for the references in one graph, and for their paths sorted by hash.
     priv found: Vec<i32>
     priv listed: Vec<ListedNode>
@@ -33,10 +35,13 @@ priv struct Membership {
 priv struct ListedNode { hash: u64, index: PackageIndex }
 
 fn Graphs.new(key: std.crypto.SipKey) -> Graphs {
-    Graphs { key, members: [], found: [], listed: [], path: std.bytes.Bytes.new(), other: std.bytes.Bytes.new() }
+    Graphs { key, members: [], has_blueprint: .None, found: [], listed: [], path: std.bytes.Bytes.new(), other: std.bytes.Bytes.new() }
 }
 
-fn Graphs.clear(mut g: Graphs) { g.members.clear() }
+fn Graphs.clear(mut g: Graphs) {
+    g.members.clear()
+    g.has_blueprint = .None
+}
 
 /// Finds out what is in each export.
 priv fn Graphs.relate(mut g: Graphs, exports: Exports) {
@@ -57,7 +62,7 @@ pub fn Decoder.is_graph_node(mut w: Decoder, input: [u8], i: u32) -> bool {
 /// Whether the graph around export `i` lists it. Only asked when its class doesn't tell.
 fn Decoder.is_listed_node(mut w: Decoder, input: [u8], i: u32) -> bool {
     let .Export(graph) = w.pack.exports.links[i].outer.target() else { return false }
-    if graph >= w.pack.exports.len() { return false }
+    if graph >= w.pack.exports.len() || !w.has_blueprint(input) { return false }
     if w.graphs.members.is_empty() { w.graphs.relate(w.pack.exports) }
     if !w.graphs.members[graph].is_read {
         // Set first: reading the graph may ask about its nodes.
@@ -90,6 +95,20 @@ priv fn Graphs.hash_path(mut g: Graphs, p: Package, input: [u8], index: PackageI
     g.path.clear()
     if !p.push_path(input, index, mut g.path) { return .None }
     .Some(g.key.hash13(g.path.view_of()))
+}
+
+@inline
+priv fn Decoder.has_blueprint(mut w: Decoder, input: [u8]) -> bool {
+    if w.graphs.has_blueprint is .Some(known) { return known }
+    let found = false
+    for i in 0..w.pack.exports.len() {
+        if w.class_facts(input, w.pack.exports.links[i].class).is_blueprint_asset {
+            found = true
+            break
+        }
+    }
+    w.graphs.has_blueprint = .Some(found)
+    found
 }
 
 /// Whether export `i` or something around it is a Blueprint. This spares other exports from having

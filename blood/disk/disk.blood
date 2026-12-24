@@ -43,19 +43,23 @@ priv const UNBUFFERED: u32 = 0x2000_0000
 priv const NO_HANDLE: u64 = 0xFFFF_FFFF_FFFF_FFFF
 priv const PENDING: u32 = 997
 
-pub linear struct Disk { priv handle: u64 }
+pub linear struct Disk {
+    priv handle: u64
+    /// The byte of what was opened that counts as the first.
+    priv start: u64
+}
 
-/// `path` is `\\.\C:` for a volume, or a file.
-pub fn Disk.open(path: view str) -> Disk needs { Kernel } fails { Refused } {
+/// `path` is `\\.\C:` for a volume, or a file. On a whole drive, `\\.\PhysicalDrive0`, a volume starts at byte `start`, a multiple of [[STEP]].
+pub fn Disk.open(path: view str, start: u64) -> Disk needs { Kernel } fails { Refused } {
     let wide = std.utf16.utf8_to_utf16(path)
     wide.push(0)
     let handle = Kernel.create_file(wide.view_of(), READ, SHARE_ALL, .None, EXISTING, OVERLAPPED | UNBUFFERED, 0)
     if handle == NO_HANDLE { fail Refused { code: Kernel.last_error() } }
-    Disk { handle }
+    Disk { handle, start }
 }
 
 pub fn Disk.close(move d: Disk) needs { Kernel } {
-    let Disk { handle } = move d
+    let Disk { handle, .. } = move d
     let _ = Kernel.close_handle(handle)
 }
 
@@ -101,7 +105,7 @@ pub fn Lane.begin(mut l: Lane, d: Disk, at: u64, len: u64) -> bool needs { Kerne
     l.len = 0
     l.call[0] = 0
     l.call[1] = 0
-    l.call[2] = at
+    l.call[2] = d.start + at
     l.call[3] = l.event
     let none: Option<Count> = .None
     let has_ended = Kernel.read_file(address(d.handle), mut l.room[l.start..l.start + len], len.to_u32(), mut none, mut l.call.view_of_mut()) != 0

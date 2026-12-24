@@ -10,6 +10,7 @@
 ///
 ///     --raw              reads the volume itself instead of opening files (`raw.blood`). Needs an administrator.
 ///     --image=<file>     the same with an image of a volume, whose root has what is in <folder>
+///     --start=<byte>     where the volume starts in the image, when that is a whole drive
 ///     --entry=<n>        the entry of the image's file table that is <folder>, when not its root
 ///     --lanes=<n>        reads that each thread has going at once
 ///     --gap=<KB>         reads that are this near become one
@@ -64,23 +65,24 @@ priv fn work(root: view str, all: Work, parent: Option<std.log.SpanContext>) -> 
 }
 
 /// How to scan.
-priv struct Options { raw: bool, image: Option<str>, entry: u64, reads: Reads, trace: Option<std.log.Level> }
+priv struct Options { raw: bool, image: Option<str>, start: u64, entry: u64, reads: Reads, trace: Option<std.log.Level> }
 
 priv fn Options.read(args: [str]) -> Options fails { Refused } {
-    let o = Options { raw: false, image: .None, entry: ROOT, reads: Reads { lanes: 2, gap: 16 * 1024, most: 1024 * 1024 }, trace: .None }
+    let o = Options { raw: false, image: .None, start: 0, entry: ROOT, reads: Reads { lanes: 2, gap: 16 * 1024, most: 1024 * 1024 }, trace: .None }
     for arg in args {
         if arg == "--raw" { o.raw = true }
         else if arg == "--trace" { o.trace = .Some(.Info) }
         else if arg == "--trace=threads" { o.trace = .Some(.Debug) }
         else if after(arg, "--image=") is .Some(file) { o.image = .Some(file.to_owned()) }
-        else if after(arg, "--entry=") is .Some(n) { o.entry = number(n)? }
-        else if after(arg, "--lanes=") is .Some(n) { o.reads.lanes = number(n)? }
-        else if after(arg, "--gap=") is .Some(n) { o.reads.gap = number(n)? * 1024 }
-        else if after(arg, "--most=") is .Some(n) { o.reads.most = number(n)? * 1024 }
+        else if after(arg, "--start=") is .Some(n) { o.start = number(n, 1 << 60)? }
+        else if after(arg, "--entry=") is .Some(n) { o.entry = number(n, 1 << 40)? }
+        else if after(arg, "--lanes=") is .Some(n) { o.reads.lanes = number(n, 1024)? }
+        else if after(arg, "--gap=") is .Some(n) { o.reads.gap = number(n, MOST_KB)? * 1024 }
+        else if after(arg, "--most=") is .Some(n) { o.reads.most = number(n, MOST_KB)? * 1024 }
         else { fail Refused { reason: "unknown option $arg" } }
     }
-    if o.reads.lanes == 0 || o.reads.most < PROBE || o.reads.most % disk.STEP != 0 {
-        fail Refused { reason: "needs a lane, and reads of at least ${PROBE / 1024} KB in steps of ${disk.STEP / 1024}" }
+    if o.reads.lanes == 0 || o.reads.most < PROBE || o.reads.most % disk.STEP != 0 || o.start % disk.STEP != 0 {
+        fail Refused { reason: "needs a lane, and reads of at least ${PROBE / 1024} KB in steps of ${disk.STEP / 1024}, and a start at such a step" }
     }
     o
 }
@@ -89,9 +91,11 @@ priv fn after(arg: view str, start: view str) -> Option<view str> {
     if arg.starts_with(start) { .Some(arg[start.len..]) } else { .None }
 }
 
-priv fn number(text: view str) -> u64 fails { Refused } {
+priv const MOST_KB: u64 = 1024 * 1024
+
+priv fn number(text: view str, most: u64) -> u64 fails { Refused } {
     let n = std.text.parse_u64(text) catch { _ => fail Refused { reason: "$text is no number" } }
-    if n > 1024 * 1024 { fail Refused { reason: "$text is too large" } }
+    if n > most { fail Refused { reason: "$text is too large" } }
     n
 }
 
@@ -120,7 +124,7 @@ struct Made {
 
 priv fn run(root: view str, target: view str, options: Options) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { std.sys.IoError, Refused } {
     let started = std.perf.now_ns()
-    let made = if options.raw || options.image is .Some(_) { scan_raw(root, options.image, options.entry, options.reads)? } else { scan(root)? }
+    let made = if options.raw || options.image is .Some(_) { scan_raw(root, options.image, options.start, options.entry, options.reads)? } else { scan(root)? }
     let done = std.perf.now_ns() - started
     let sums = made.sums
     if made.damaged > 0 { std.sys.Stdio.eprintln("${made.damaged} entries of the file table are damaged, so files may be missing") }

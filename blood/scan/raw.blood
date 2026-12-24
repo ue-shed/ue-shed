@@ -49,10 +49,10 @@ priv struct Raw {
     reads: Reads
 }
 
-fn scan_raw(root: view str, image: Option<str>, entry: u64, how: Reads) -> Made needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { Refused } {
+fn scan_raw(root: view str, image: Option<str>, start: u64, entry: u64, how: Reads) -> Made needs { std.sys.Fs, std.tasks.Tasks, std.os.Libc, disk.Kernel, std.Log } fails { Refused } {
     let started = std.perf.now_ns()
     let (path, folder, serial) = place_of(root, image, entry)?
-    let d = disk.Disk.open(path) catch { disk.Refused { code } => fail Refused { reason: why(path, code) } }
+    let d = disk.Disk.open(path, start) catch { disk.Refused { code } => fail Refused { reason: why(path, code) } }
     let made = try scan_disk(d, root, folder, serial, how, started)
     disk.Disk.close(move d)
     made?

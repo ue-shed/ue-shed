@@ -19,7 +19,7 @@ test "lanes read side by side, and any bytes can be fetched" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, disk.Kernel } {
         let t = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move t)
-        let d = disk.Disk.open(made(t)?)?
+        let d = disk.Disk.open(made(t)?, 0)?
         defer disk.Disk.close(move d)
         let one = disk.Lane.open(disk.STEP * 2)?
         defer disk.Lane.close(move one, d)
@@ -39,6 +39,9 @@ test "lanes read side by side, and any bytes can be fetched" {
         }
         let past: Vec<u8> = Vec.filled(6, 0)
         assert !two.fetch(d, disk.STEP * 3, mut past[0..6])
+        let inner = disk.Disk.open(t.join("volume")?, disk.STEP)?
+        defer disk.Disk.close(move inner)
+        assert two.fetch(inner, 7, mut past[0..6]) && is_from(past.view_of(), disk.STEP + 7)
         // Closed while it still runs.
         assert one.begin(d, 0, disk.STEP)
     }
@@ -46,7 +49,7 @@ test "lanes read side by side, and any bytes can be fetched" {
 
 test "what cannot be opened says why" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, disk.Kernel } {
-        match (try disk.Disk.open("Z:\\no such folder\\volume")) {
+        match (try disk.Disk.open("Z:\\no such folder\\volume", 0)) {
             .Ok(d) => {
                 disk.Disk.close(move d)
                 assert false

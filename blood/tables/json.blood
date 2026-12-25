@@ -1,0 +1,105 @@
+/// JSON text with a limit on its length.
+///
+/// What a program knows ahead, such as keys and brackets, is pushed as it is. Only texts and numbers from a
+/// file need the functions here. Once the text is over its limit nobody will see it, so nothing more is added.
+namespace tables
+
+pub struct Json {
+    priv out: std.bytes.Bytes
+    priv limit: u64
+}
+
+pub fn Json.new(limit: u64) -> Json { Json { out: std.bytes.Bytes.new(), limit } }
+
+@inline
+pub fn Json.is_over(j: Json) -> bool { j.out.len() > j.limit }
+
+pub fn Json.text(j: Json) -> [u8] from { j } { j.out.view_of() }
+
+pub fn Json.finish(move j: Json) -> std.bytes.Bytes { j.out }
+
+/// Text that is JSON already.
+@inline
+pub fn Json.raw(mut j: Json, text: view str) { j.out.push_str(text) }
+
+/// The text of another, which is a part of this one.
+pub fn Json.append(mut j: Json, part: Json) { j.out.push_bytes(part.out.view_of()) }
+
+/// Adds the comma before every element but the first.
+@inline
+pub fn Json.next(mut j: Json, mut is_first: bool) {
+    if !is_first { j.out.push_byte(',') }
+    is_first = false
+}
+
+/// Valid UTF-8 as a string.
+@inline
+pub fn Json.string(mut j: Json, text: [u8]) { if !j.is_over() { std.json.push_str_bytes(mut j.out, text) } }
+
+/// A finite number with the fewest digits that read back as the same value. Always has a point or an
+/// exponent, as `serde_json` writes it.
+pub fn Json.f64(mut j: Json, v: f64) { j.decimal(uasset.Decimal.of_f64(v)) }
+
+/// The digits of an `f32` rather than those of the `f64` it converts to: `0.1`, not `0.10000000149011612`.
+pub fn Json.f32(mut j: Json, v: f32) { j.decimal(uasset.Decimal.of_f32(v)) }
+
+priv fn Json.decimal(mut j: Json, d: uasset.Decimal) {
+    if d.is_negative { j.out.push_byte('-') }
+    if d.len == 0 {
+        j.out.push_str("0.0")
+        return
+    }
+    let digits: [u8] = d.digits[..d.len]
+    if d.point > 16 || d.point <= -5 {
+        j.out.push_byte(digits[0])
+        if d.len > 1 {
+            j.out.push_byte('.')
+            j.out.push_bytes(digits[1..])
+        }
+        j.out.push_byte('e')
+        if d.point > 0 { j.out.push_byte('+') }
+        j.out.push_i64(d.point - 1)
+        return
+    }
+    if d.point <= 0 {
+        j.out.push_str("0.")
+        for _ in d.point..0 { j.out.push_byte('0') }
+        j.out.push_bytes(digits)
+        return
+    }
+    let whole = d.point.to_u64()
+    if whole >= d.len {
+        j.out.push_bytes(digits)
+        for _ in d.len..whole { j.out.push_byte('0') }
+        j.out.push_str(".0")
+        return
+    }
+    j.out.push_bytes(digits[..whole])
+    j.out.push_byte('.')
+    j.out.push_bytes(digits[whole..])
+}
+
+/// A whole number in quotes. Beyond 2^53 it has the digits of the nearest `f64`, as the Rust reader writes it.
+pub fn Json.quoted_i64(mut j: Json, v: i64) {
+    j.out.push_byte('"')
+    if v >= -EXACT.to_i64() && v <= EXACT.to_i64() { j.out.push_i64(v) } else { uasset.push_f64_plain(mut j.out, v.to_f64()) }
+    j.out.push_byte('"')
+}
+
+pub fn Json.quoted_u64(mut j: Json, v: u64) {
+    j.out.push_byte('"')
+    if v <= EXACT { j.out.push_u64(v) } else { uasset.push_f64_plain(mut j.out, v.to_f64()) }
+    j.out.push_byte('"')
+}
+
+priv const EXACT: u64 = 1 << 53
+
+pub fn Json.quoted_guid(mut j: Json, g: uasset.Guid) {
+    j.out.push_byte('"')
+    let parts = [g.a, g.b, g.c, g.d]
+    for i in 0u64..4 {
+        if i > 0 { j.out.push_byte('-') }
+        j.out.push_hex(parts[i].to_u64(), 8, .Lower)
+    }
+    j.out.push_byte('"')
+}

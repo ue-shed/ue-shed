@@ -1,0 +1,7 @@
+/// Reads the rows of a saved DataTable as the JSON that UE Shed's data editor takes.
+Package {
+    name: "tables"
+    deps: [Dep { name: "uasset", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["tables_*"] }
+}

@@ -89,6 +89,12 @@ and fingerprints remain explicitly unavailable. External parent/reference packag
 Non-table packages return `unsupported_capability`; other failures use the existing projection
 kind vocabulary. Input/output, export and projection-item caps apply.
 
+Experimental: a runtime created with `authoringTables`, the compiled `blood/tables` library, reads
+DataTables with the Blood parser instead and returns the same JSON. The library is not in this
+package. Build it in `blood` with `blood build tables --release --emit cdylib --target
+wasm32-unknown-unknown -o tables.wasm`. The website uses it when built with `VITE_BLOOD_TABLES_URL`
+set to where the library is served. `tools/benchmarks/uasset-decode/compare-tables.mjs` compares both.
+
 The envelope contract is published as `contracts/authoring-table.v1.schema.json`; its snapshot
 definitions are copied from the authoritative protocol authoring v2 schema without alteration.
 `scripts/test-uasset-wasm.ts` validates the envelope and compares snapshots structurally with the

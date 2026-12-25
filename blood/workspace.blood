@@ -1,1 +1,1 @@
-Workspace { members: ["uasset", "dump", "index", "indexlib", "scan", "ntfs", "disk"] }
+Workspace { members: ["uasset", "dump", "index", "indexlib", "scan", "ntfs", "disk", "tables"] }

@@ -1,0 +1,48 @@
+namespace tables
+
+fn written(write: |mut Json| -> ()) -> str {
+    let j = Json.new(1000)
+    write(mut j)
+    std.text.from_utf8_lossy(j.text())
+}
+
+test "numbers have a point or an exponent" {
+    for (v, said) in [
+        (0.0f64, "0.0"), (-0.0, "-0.0"), (1.0, "1.0"), (-84.5, "-84.5"), (0.00001, "0.00001"), (0.000001, "1e-6"),
+        (1234567890123456.0, "1234567890123456.0"), (1e15, "1000000000000000.0"), (1e16, "1e+16"), (1.5e300, "1.5e+300"),
+        (1.25e-7, "1.25e-7"), (5e-324, "5e-324"), (1.7976931348623157e308, "1.7976931348623157e+308"),
+    ] {
+        assert written({ mut j => j.f64(v) }) == said
+    }
+}
+
+test "singles keep their own digits, of any size" {
+    for (bits, said) in [
+        (0x3DCC_CCCDu32, "0.1"), (0xFF00_0000, "-1.7014118e+38"), (0x7F7F_FFFF, "3.4028235e+38"), (1, "1e-45"),
+        (0x4B80_0000, "16777216.0"), (0x8000_0000, "-0.0"),
+    ] {
+        assert written({ mut j => j.f32(std.f32.from_bits(bits)) }) == said
+    }
+}
+
+test "whole numbers are exact to 2^53 and rounded after that, as in Rust" {
+    for (v, said) in [
+        (0i64, "\"0\""), (-9007199254740992, "\"-9007199254740992\""), (9007199254740993, "\"9007199254740992\""),
+        (std.i64.MAX, "\"9223372036854776000\""), (std.i64.MIN, "\"-9223372036854776000\""),
+    ] {
+        assert written({ mut j => j.quoted_i64(v) }) == said
+    }
+}
+
+test "strings are escaped as serde_json does" {
+    assert written({ mut j => j.string("a\"\\\n\t\u{8}\u{c}\u{1}\u{7f}é") }) == "\"a\\\"\\\\\\n\\t\\b\\f\\u0001\u{7f}é\""
+}
+
+test "nothing is added over the limit" {
+    let j = Json.new(4)
+    j.string("abcdef")
+    assert j.is_over()
+    let len = j.text().len
+    j.string("abcdef")
+    assert j.text().len == len
+}

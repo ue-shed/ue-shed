@@ -24,7 +24,7 @@ pub fn Output.header_line(mut o: Output, index: u64, section: view str, failed: 
 /// Ends the open line with its result, and the value's length, hash and, if wanted, text.
 pub fn Output.finish_line(mut o: Output, result: view str, failed: Option<uasset.Kind>) {
     o.lines.word(result)
-    if failed is .Some(kind) { o.lines.word(kind_name(kind)) } else { o.lines.null() }
+    if failed is .Some(kind) { o.lines.word(kind.code()) } else { o.lines.null() }
     let (len, hash) = o.value.finish()
     o.lines.u64(len)
     o.lines.digest(hash)

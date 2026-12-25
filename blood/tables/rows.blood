@@ -1,0 +1,342 @@
+/// The rows of a table and their values.
+namespace tables
+
+/// Writes the values of one export while they are still in the decoder's document.
+pub struct Rows {
+    pub json: Json
+    /// How many rows and values there are, which hosts limit.
+    pub items: u64
+    /// Whether some value could not be told.
+    pub is_partial: bool
+    /// For names and paths, which are built when they are written.
+    priv word: std.bytes.Bytes
+}
+
+pub fn Rows.new(limit: u64) -> Rows {
+    Rows { json: Json.new(limit), items: 1, is_partial: false, word: std.bytes.Bytes.new() }
+}
+
+/// What the values refer to.
+@derive(Copy)
+priv struct Source {
+    read: uasset.Read
+    package: view uasset.Package
+    object: view str
+}
+
+/// Writes all rows of `t`, an export of the decoder that was not cleared since. `object` is its path.
+pub fn Rows.write(mut w: Rows, d: uasset.Decoder, input: [u8], t: uasset.DataTable, object: view str) {
+    let s = Source { read: d.doc.read(input, d.pack.names, d.types), package: d.pack, object }
+    let first = true
+    for row in d.details.table_rows[t.rows.from.to_u64()..t.rows.to.to_u64()] {
+        w.items += 1
+        w.json.next(mut first)
+        w.build_name(s, row.name)
+        // An id is the name with a prefix.
+        w.json.raw("{\"id\":")
+        let id = std.bytes.Bytes.with_capacity(w.word.len() + 4)
+        id.push_str("row:")
+        id.push_bytes(w.word.view_of())
+        w.json.string(id.view_of())
+        w.json.raw(",\"name\":")
+        w.json.string(w.word.view_of())
+        w.json.raw(",\"fields\":")
+        if s.read.value(row.properties) is .Stream(fields) { w.fields(s, fields) } else { w.json.raw("[]") }
+        w.json.raw("}")
+    }
+}
+
+priv fn Rows.fields(mut w: Rows, s: Source, fields: uasset.Stream) {
+    w.json.raw("[")
+    let first = true
+    let records = fields
+    while records.next(s.read) is .Some(record) {
+        w.json.next(mut first)
+        w.json.raw("{\"name\":")
+        w.name(s, record.tag.name)
+        w.json.raw(",\"typeName\":")
+        w.name(s, s.read.types.name(record.tag.type_id))
+        w.json.raw(",\"value\":")
+        w.value(s, record.value, record.tag.len)
+        w.json.raw("}")
+    }
+    w.json.raw("]")
+}
+
+/// `size` is what an unsupported value says of itself: that of its record, or 0 inside a container.
+priv fn Rows.value(mut w: Rows, s: Source, at: u32, size: u32) {
+    let v = s.read.value(at)
+    match v {
+        .Array(items) => w.items(s, items, "{\"kind\":\"array\",\"values\":["),
+        .Set(items) => w.items(s, items, "{\"kind\":\"set\",\"values\":["),
+        .Packed(packed) => {
+            w.open("{\"kind\":\"array\",\"values\":[")
+            let first = true
+            for i in 0..packed.count {
+                w.json.next(mut first)
+                if packed.get(s.read, i) is .Some(item) { w.single(s, item, 0) }
+            }
+            w.json.raw("]}")
+        }
+        .Fixed(fixed) => w.fixed(s, fixed),
+        .FixedItems(items) => {
+            w.open("{\"kind\":\"array\",\"values\":[")
+            let first = true
+            for i in 0..items.count {
+                w.json.next(mut first)
+                w.fixed(s, items.get(i))
+            }
+            w.json.raw("]}")
+        }
+        .Map(entries) => {
+            w.open("{\"kind\":\"map\",\"entries\":[")
+            let first = true
+            let rest = entries
+            while rest.next(s.read) is .Some(entry) {
+                w.json.next(mut first)
+                w.json.raw("{\"key\":")
+                w.value(s, entry.key, 0)
+                w.json.raw(",\"value\":")
+                w.value(s, entry.value, 0)
+                w.json.raw("}")
+            }
+            w.json.raw("]}")
+        }
+        .Stream(fields) => {
+            w.open("{\"kind\":\"struct\",\"fields\":")
+            w.fields(s, fields)
+            w.json.raw("}")
+        }
+        _ => w.single(s, v, size),
+    }
+}
+
+priv fn Rows.items(mut w: Rows, s: Source, items: uasset.Items, open: view str) {
+    w.open(open)
+    let first = true
+    let rest = items
+    while rest.next(s.read) is .Some(at) {
+        w.json.next(mut first)
+        w.value(s, at, 0)
+    }
+    w.json.raw("]}")
+}
+
+priv fn Rows.fixed(mut w: Rows, s: Source, value: uasset.Fixed) {
+    match value.value(s.read) {
+        .One(v) => w.single(s, v, 0),
+        .Fields(_) => w.unsupported(NATIVE, 0),
+    }
+}
+
+priv const NATIVE: str = "saved native value is available in inspection; authoring projection is not defined"
+
+/// Starts a value.
+@inline
+priv fn Rows.open(mut w: Rows, text: view str) {
+    w.items += 1
+    w.json.raw(text)
+}
+
+/// A value without others inside, or a struct of a few numbers.
+priv fn Rows.single(mut w: Rows, s: Source, v: uasset.Value, size: u32) {
+    match v {
+        .Bool(is_true) => {
+            w.open(if is_true { "{\"kind\":\"bool\",\"value\":true}" } else { "{\"kind\":\"bool\",\"value\":false}" })
+            return
+        }
+        .Int(number) => {
+            w.int(number)
+            return
+        }
+        .UInt(number) => {
+            w.open("{\"kind\":\"uint\",\"value\":")
+            w.json.quoted_u64(number)
+        }
+        .Float(bits) => {
+            w.float(bits)
+            return
+        }
+        .Double(bits) => {
+            w.double(bits)
+            return
+        }
+        .Name(name) => {
+            w.open("{\"kind\":\"name\",\"value\":")
+            w.name(s, name)
+        }
+        .Enum(name) => {
+            w.open("{\"kind\":\"enum\",\"value\":")
+            w.name(s, name)
+        }
+        .Str(text) => {
+            w.open("{\"kind\":\"string\",\"value\":")
+            w.json.string(s.read.text(text))
+        }
+        .FText(text) => {
+            w.open("{\"kind\":\"text\",\"value\":")
+            w.json.string(s.read.text(text.source))
+        }
+        .Guid(guid) => {
+            w.open("{\"kind\":\"guid\",\"value\":")
+            w.json.quoted_guid(guid)
+        }
+        .SoftPath(text) => {
+            w.open("{\"kind\":\"soft_object_path\",\"value\":")
+            w.json.string(s.read.text(text))
+        }
+        .ListedPath(index) => {
+            w.open("{\"kind\":\"soft_object_path\",\"value\":")
+            w.word.clear()
+            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
+            w.json.string(w.word.view_of())
+        }
+        .Object(index) => {
+            w.open("{\"kind\":\"object_ref\",\"value\":")
+            w.object(s, index)
+        }
+        .RowHandle { table, row } => {
+            w.open("{\"kind\":\"row_reference\",\"tableObjectPath\":")
+            w.object(s, table)
+            w.json.raw(",\"rowName\":")
+            w.name(s, row)
+        }
+        .Vector(v) => {
+            w.open("{\"kind\":\"vector\",\"x\":")
+            w.axis(v.x)
+            w.json.raw(",\"y\":")
+            w.axis(v.y)
+            w.json.raw(",\"z\":")
+            w.axis(v.z)
+        }
+        .IntPoint { x, y } => {
+            w.open("{\"kind\":\"struct\",\"fields\":[{\"name\":\"X\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(x.to_i64())
+            w.json.raw("},{\"name\":\"Y\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(y.to_i64())
+            w.json.raw("}]")
+        }
+        .Rotator(v) => {
+            w.open("{\"kind\":\"struct\",\"fields\":[{\"name\":\"Pitch\",\"typeName\":\"DoubleProperty\",\"value\":")
+            w.double(v.x)
+            w.json.raw("},{\"name\":\"Yaw\",\"typeName\":\"DoubleProperty\",\"value\":")
+            w.double(v.y)
+            w.json.raw("},{\"name\":\"Roll\",\"typeName\":\"DoubleProperty\",\"value\":")
+            w.double(v.z)
+            w.json.raw("}]")
+        }
+        .Color(c) => {
+            w.open("{\"kind\":\"struct\",\"fields\":[{\"name\":\"R\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(c.r.to_i64())
+            w.json.raw("},{\"name\":\"G\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(c.g.to_i64())
+            w.json.raw("},{\"name\":\"B\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(c.b.to_i64())
+            w.json.raw("},{\"name\":\"A\",\"typeName\":\"IntProperty\",\"value\":")
+            w.int(c.a.to_i64())
+            w.json.raw("}]")
+        }
+        .LinearColor(c) => {
+            w.open("{\"kind\":\"struct\",\"fields\":[{\"name\":\"R\",\"typeName\":\"FloatProperty\",\"value\":")
+            w.float(c.r)
+            w.json.raw("},{\"name\":\"G\",\"typeName\":\"FloatProperty\",\"value\":")
+            w.float(c.g)
+            w.json.raw("},{\"name\":\"B\",\"typeName\":\"FloatProperty\",\"value\":")
+            w.float(c.b)
+            w.json.raw("},{\"name\":\"A\",\"typeName\":\"FloatProperty\",\"value\":")
+            w.float(c.a)
+            w.json.raw("}]")
+        }
+        .DateTime(_) => {
+            w.unsupported("decoded native date time; omitted from generic schema v8", size)
+            return
+        }
+        .FrameRange { .. } => {
+            w.unsupported("decoded native frame range; omitted from generic schema v8", size)
+            return
+        }
+        .Raw(raw) => {
+            let scene = uasset.Scene { input: s.read.input, names: s.read.names, pool: s.read.doc.pool, object: s.object }
+            let reason = scene.raw_detail(raw, s.read.doc, s.package)
+            w.unsupported(reason, size)
+            return
+        }
+        .Fields(_) | .Instance(_) => {
+            w.unsupported(NATIVE, 0)
+            return
+        }
+        .Array(_) | .Set(_) | .Map(_) | .Packed(_) | .Fixed(_) | .FixedItems(_) | .Stream(_) => {
+            // Those have values inside, which only [[Rows.value]] writes.
+            assert false
+        }
+    }
+    w.json.raw("}")
+}
+
+priv fn Rows.int(mut w: Rows, v: i64) {
+    w.open("{\"kind\":\"int\",\"value\":")
+    w.json.quoted_i64(v)
+    w.json.raw("}")
+}
+
+priv fn Rows.float(mut w: Rows, bits: u32) {
+    let v = std.f32.from_bits(bits)
+    if !v.is_finite() {
+        w.unsupported(NOT_FINITE, 0)
+        return
+    }
+    w.open("{\"kind\":\"float\",\"value\":")
+    w.json.f32(v)
+    w.json.raw("}")
+}
+
+priv fn Rows.double(mut w: Rows, bits: u64) {
+    let v = std.f64.from_bits(bits)
+    if !v.is_finite() {
+        w.unsupported(NOT_FINITE, 0)
+        return
+    }
+    w.open("{\"kind\":\"double\",\"value\":")
+    w.json.f64(v)
+    w.json.raw("}")
+}
+
+priv const NOT_FINITE: str = "non-finite floating-point value"
+
+/// One number of a vector, which has no way to say that it is not finite.
+priv fn Rows.axis(mut w: Rows, bits: u64) {
+    let v = std.f64.from_bits(bits)
+    if v.is_finite() { w.json.f64(v) } else {
+        w.is_partial = true
+        w.json.f64(0.0)
+    }
+}
+
+@inline(never)
+priv fn Rows.unsupported(mut w: Rows, reason: view str, size: u32) {
+    w.is_partial = true
+    w.open("{\"kind\":\"unsupported\",\"reason\":")
+    w.json.string(reason)
+    w.json.raw(",\"byteSize\":${size}}")
+}
+
+/// The path of a reference, or null when there is none or it points nowhere.
+priv fn Rows.object(mut w: Rows, s: Source, index: i32) {
+    w.word.clear()
+    if index != 0 && s.package.push_path(s.read.input, uasset.PackageIndex { raw: index }, mut w.word) {
+        w.json.string(w.word.view_of())
+    } else { w.json.raw("null") }
+}
+
+priv fn Rows.name(mut w: Rows, s: Source, name: uasset.NameRef) {
+    w.build_name(s, name)
+    w.json.string(w.word.view_of())
+}
+
+priv fn Rows.build_name(mut w: Rows, s: Source, name: uasset.NameRef) {
+    w.word.clear()
+    if !s.read.names.push_to(s.read.input, name, mut w.word) {
+        w.word.clear()
+        w.word.push_str("<unresolved>")
+    }
+}

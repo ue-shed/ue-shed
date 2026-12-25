@@ -1,5 +1,7 @@
 // @ts-check
 
+import { createBloodTableReader } from "./blood-tables.js";
+
 /** @typedef {import("./types.d.ts").RuntimeLimits} RuntimeLimits */
 /** @typedef {import("./types.d.ts").RuntimeOptions} RuntimeOptions */
 /** @typedef {import("./types.d.ts").WasmRuntime} WasmRuntime */
@@ -201,14 +203,27 @@ function decodeResult(operation, raw, schemaVersion, maxOutputBytes) {
 	return value;
 }
 
+/** Who reads DataTables: the module a host supplied, or else the binding itself. */
+/** @type {(binding: WasmBinding, limits: RuntimeLimits, module?: WebAssembly.Module) => BytesCall} */
+const tableReader = (binding, limits, module) => {
+	if (module === undefined) {
+		return (path, input) =>
+			withLimits(binding, limits, () => binding.extract_authoring_table(path, input));
+	}
+	const blood = createBloodTableReader(module);
+	return (path, input) => blood.read(path, input, limits);
+};
+
 /**
  * @param {WasmBinding} binding
  * @param {RuntimeLimits} limits
+ * @param {BytesCall | undefined} readTable
  * @returns {PackageHandle}
  */
 function createPackageHandle(
 	binding,
 	limits,
+	readTable,
 	/** @type {string} */ path,
 	/** @type {Uint8Array} */ bytes
 ) {
@@ -220,11 +235,14 @@ function createPackageHandle(
 		);
 	}
 	const raw = withLimits(binding, limits, () => new binding.ParsedPackage(path, input));
+	// The binding has its own copy, so the caller may change the bytes after opening.
+	let kept = readTable === undefined ? undefined : input.slice();
 	let freed = false;
 	/** @returns {void} */
 	function free() {
 		if (freed) return;
 		freed = true;
+		kept = undefined;
 		raw.free();
 	}
 	/**
@@ -261,7 +279,14 @@ function createPackageHandle(
 			return invoke("extractTextures", () => raw.extractTextures(), 1);
 		},
 		extractAuthoringTable() {
-			return invoke("extractAuthoringTable", () => raw.extractAuthoringTable(), 1);
+			return invoke(
+				"extractAuthoringTable",
+				() =>
+					readTable !== undefined && kept !== undefined
+						? readTable(path, kept)
+						: raw.extractAuthoringTable(),
+				1
+			);
 		},
 		extractLevelSequences() {
 			return invoke("extractLevelSequences", () => raw.extractLevelSequences(), 1);
@@ -295,10 +320,12 @@ export function createRuntime(binding, options = undefined) {
 	) {
 		throw new WasmProtocolError("initialization", "the generated binding is missing an export");
 	}
+	const readTable = tableReader(binding, limits, options?.authoringTables);
+	const handleTable = options?.authoringTables === undefined ? undefined : readTable;
 	return Object.freeze({
 		limits,
 		openPackage(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			return createPackageHandle(binding, limits, path, bytes);
+			return createPackageHandle(binding, limits, handleTable, path, bytes);
 		},
 		inspect(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
 			const input = assertInputBytes(bytes, limits.maxInputBytes);
@@ -386,9 +413,7 @@ export function createRuntime(binding, options = undefined) {
 				/** @type {unknown} */ (
 					decodeResult(
 						"extractAuthoringTable",
-						withLimits(binding, limits, () =>
-							binding.extract_authoring_table(path, input)
-						),
+						readTable(path, input),
 						1,
 						limits.maxOutputBytes
 					)

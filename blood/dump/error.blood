@@ -17,7 +17,7 @@ pub fn write_asset_error(mut k: Canon, s: Source, f: uasset.Failure) {
     let scene = uasset.Scene { input: s.read.input, names: s.read.names, pool: s.read.doc.pool, object }
     k.open_tag("error")
     k.open_tag("asset_error")
-    k.word(kind_name(f.fault.kind()))
+    k.word(f.fault.kind().code())
     if f.fault.is_sentence() {
         k.string(scene.error(f, steps))
         k.null()
@@ -25,8 +25,7 @@ pub fn write_asset_error(mut k: Canon, s: Source, f: uasset.Failure) {
         k.null()
     } else {
         let is_archive = !(f.fault.archive_kind() is .None) && !f.in_property()
-        let archive: Option<str> = if is_archive { scene.source(f, steps) } else { .None }
-        k.string(archive ?? scene.error(f, steps))
+        k.string(scene.message(f, steps))
         write_offset(mut k, f)
         k.string(scene.path(f, steps))
         if is_archive { write_archive(mut k, scene, steps, f) } else { write_layer(mut k, "property_error", scene, steps, f) }
@@ -38,7 +37,7 @@ pub fn write_asset_error(mut k: Canon, s: Source, f: uasset.Failure) {
 /// `[name,kind,offset,path,detail,source]`.
 priv fn write_layer(mut k: Canon, name: view str, scene: uasset.Scene, steps: [uasset.Step], f: uasset.Failure) {
     k.open_tag(name)
-    k.word(kind_name(f.fault.kind()))
+    k.word(f.fault.kind().code())
     write_offset(mut k, f)
     k.string(scene.path(f, steps))
     k.string(scene.detail(f, steps))
@@ -57,16 +56,6 @@ priv fn write_archive(mut k: Canon, scene: uasset.Scene, steps: [uasset.Step], f
 }
 
 priv fn write_offset(mut k: Canon, f: uasset.Failure) { if f.position() is .Some(at) { k.u64(at) } else { k.null() } }
-
-pub fn kind_name(kind: uasset.Kind) -> view str {
-    match kind {
-        .MalformedData => "malformed_data",
-        .ResourceLimit => "resource_limit",
-        .UnsupportedFormat => "unsupported_format",
-        .UnsupportedVersion => "unsupported_version",
-        .UnsupportedCapability => "unsupported_capability",
-    }
-}
 
 pub fn archive_kind_name(kind: uasset.ArchiveKind) -> view str {
     match kind {

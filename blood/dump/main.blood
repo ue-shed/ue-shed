@@ -132,7 +132,7 @@ priv fn write_package(mut o: Output, mut h: Header, mut e: Exports, index: u64, 
     e.decoder.pack.read(input) catch { f => failure = .Some(f) }
     if failure is .Some(f) {
         o.lines.word("error")
-        o.lines.word(kind_name(f.fault.kind()))
+        o.lines.word(f.fault.kind().code())
         o.lines.null()
         o.lines.close()
         o.lines.end_line()

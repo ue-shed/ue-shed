@@ -81,6 +81,7 @@ for (const [target, outputDirectory] of targets) {
 
 for (const file of [
 	"runtime.js",
+	"blood-tables.js",
 	"node.js",
 	"browser.js",
 	"types.d.ts",

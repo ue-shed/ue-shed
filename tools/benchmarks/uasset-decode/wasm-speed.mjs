@@ -1,10 +1,6 @@
-// Times the WebAssembly libraries of both parsers on the same packages, taking turns.
-//
-//   node wasm-speed.mjs --list <file> [--rounds 7] [--batch-ms 200] [--out <file>] rust=<wasm> blood=<wasm>
-//
-// Each package is read, decoded and visited as in `decode-speed --operation visit`, with its header
-// sections before that. The libraries must agree on every package. `memory` is what an instance's
-// memory grew to, which holds the largest input and everything the parser needed for any package.
+// Times the parsers' WebAssembly libraries, which must agree on every package. They take turns.
+//   node wasm-speed.mjs --list <file> [--rounds 7] [--batch-ms 200] [--out <file>] name=<wasm> ...
+// `memory` is what an instance grew to: the largest input and all the parser needed for any package.
 import { readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 

@@ -309,6 +309,12 @@ pub fn Scene.error(s: Scene, f: Failure, steps: [Step]) -> str {
     s.line(f.fault.kind().text(), f, steps)
 }
 
+/// The text for a person whose export failed, which leaves out a layer that only repeats the one below.
+pub fn Scene.message(s: Scene, f: Failure, steps: [Step]) -> str {
+    if f.fault.is_sentence() || f.in_property() { return s.error(f, steps) }
+    s.source(f, steps) ?? s.error(f, steps)
+}
+
 /// The text of the byte-level error underneath, when there is one.
 pub fn Scene.source(s: Scene, f: Failure, steps: [Step]) -> Option<str> {
     let Some(kind) = f.fault.archive_kind() else { return .None }
@@ -373,6 +379,17 @@ pub fn Kind.text(k: Kind) -> view str {
         .UnsupportedFormat => "UnsupportedFormat",
         .UnsupportedVersion => "UnsupportedVersion",
         .UnsupportedCapability => "UnsupportedCapability",
+    }
+}
+
+/// The kind as programs know it.
+pub fn Kind.code(k: Kind) -> view str {
+    match k {
+        .MalformedData => "malformed_data",
+        .ResourceLimit => "resource_limit",
+        .UnsupportedFormat => "unsupported_format",
+        .UnsupportedVersion => "unsupported_version",
+        .UnsupportedCapability => "unsupported_capability",
     }
 }
 

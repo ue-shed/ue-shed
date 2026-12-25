@@ -3,27 +3,87 @@
 /// where the standard library takes the even one.
 namespace uasset
 
-fn push_f32_plain(mut out: std.bytes.Bytes, v: f32) {
-    let shortest: str = ""
-    shortest.push_f32_shortest(v)
-    let bits = v.to_bits()
-    let power = ((bits >> 23) & 0xFF).to_i64()
-    let whole = (bits & 0x7F_FFFF).to_u64()
-    push_plain(mut out, shortest, if power == 0 { Binary { whole, power: -149 } } else { Binary { whole: whole | 0x80_0000, power: power - 150 } })
+/// A finite number as `0.digits * 10^point`, without a zero at either end. Zero has no digits.
+pub struct Decimal {
+    pub is_negative: bool
+    pub digits: [u8; 32]
+    pub len: u64
+    /// How many digits stand before the point; negative for zeros after it.
+    pub point: i64
 }
 
-fn push_f64_plain(mut out: std.bytes.Bytes, v: f64) {
-    let shortest: str = ""
-    shortest.push_f64_shortest(v)
-    let bits = v.to_bits()
-    let power = ((bits >> 52) & 0x7FF).to_i64()
-    let whole = bits & 0xF_FFFF_FFFF_FFFF
-    push_plain(mut out, shortest, if power == 0 { Binary { whole, power: -1074 } } else { Binary { whole: whole | 0x10_0000_0000_0000, power: power - 1075 } })
+/// The fewest digits that read back as `v`, which is finite. Of two equally near choices it is the even one.
+pub fn Decimal.of_f64(v: f64) -> Decimal {
+    let text: str = ""
+    text.push_f64_shortest(v)
+    Decimal.read(text)
+}
+
+/// The same for an `f32`, but of two equally near choices it is the larger one.
+pub fn Decimal.of_f32(v: f32) -> Decimal {
+    let text: str = ""
+    text.push_f32_shortest(v)
+    let d = Decimal.read(text)
+    d.round_up(Binary.of_f32(v))
+    d
+}
+
+/// Takes apart what the standard library writes: at most 17 digits, with a point or an exponent or both.
+priv fn Decimal.read(text: [u8]) -> Decimal {
+    let d = Decimal { is_negative: text[0] == '-', digits: [0; 32], len: 0, point: 0 }
+    let fraction = false
+    let at: u64 = if d.is_negative { 1 } else { 0 }
+    while at < text.len && text[at] != 'e' {
+        if text[at] == '.' {
+            fraction = true
+        } else if d.len == 0 && text[at] == '0' {
+            if fraction { d.point -= 1 }
+        } else {
+            d.digits[d.len] = text[at]
+            d.len += 1
+            if !fraction { d.point += 1 }
+        }
+        at += 1
+    }
+    if at < text.len { d.point += exponent(text[at + 1..]) }
+    while d.len > 0 && d.digits[d.len - 1] == '0' { d.len -= 1 }
+    d
+}
+
+/// Takes the larger of two equally near choices. An even digit is raised, so this never carries.
+priv fn Decimal.round_up(mut d: Decimal, v: Binary) {
+    if d.len > 0 && v.is_half_past(d.digits[..d.len], d.point - d.len.to_i64()) { d.digits[d.len - 1] += 1 }
+}
+
+fn push_f32_plain(mut out: std.bytes.Bytes, v: f32) {
+    let text: str = ""
+    text.push_f32_shortest(v)
+    push_plain(mut out, text, Binary.of_f32(v))
+}
+
+pub fn push_f64_plain(mut out: std.bytes.Bytes, v: f64) {
+    let text: str = ""
+    text.push_f64_shortest(v)
+    push_plain(mut out, text, Binary.of_f64(v))
 }
 
 /// The number `whole * 2^power`, whose sign does not matter here.
 @derive(Copy)
 priv struct Binary { whole: u64, power: i64 }
+
+priv fn Binary.of_f32(v: f32) -> Binary {
+    let bits = v.to_bits()
+    let power = ((bits >> 23) & 0xFF).to_i64()
+    let whole = (bits & 0x7F_FFFF).to_u64()
+    if power == 0 { Binary { whole, power: -149 } } else { Binary { whole: whole | 0x80_0000, power: power - 150 } }
+}
+
+priv fn Binary.of_f64(v: f64) -> Binary {
+    let bits = v.to_bits()
+    let power = ((bits >> 52) & 0x7FF).to_i64()
+    let whole = bits & 0xF_FFFF_FFFF_FFFF
+    if power == 0 { Binary { whole, power: -1074 } } else { Binary { whole: whole | 0x10_0000_0000_0000, power: power - 1075 } }
+}
 
 /// Whether the number is exactly `digits` and a half, in units of `10^scale`.
 priv fn Binary.is_half_past(v: Binary, digits: [u8], scale: i64) -> bool {
@@ -53,36 +113,14 @@ priv fn push_plain(mut out: std.bytes.Bytes, text: [u8], v: Binary) {
         out.push_bytes(text)
         return
     }
-    let digits: [u8; 32] = [0; 32]
-    let n: u64 = 0
-    // How many digits stand before the point; negative for zeros after it.
-    let point: i64 = 0
-    let fraction = false
-    let at: u64 = 0
-    if text[0] == '-' {
-        out.push_byte('-')
-        at = 1
-    }
-    while at < text.len && text[at] != 'e' {
-        if text[at] == '.' {
-            fraction = true
-        } else if n == 0 && text[at] == '0' {
-            if fraction { point -= 1 }
-        } else {
-            digits[n] = text[at]
-            n += 1
-            if !fraction { point += 1 }
-        }
-        at += 1
-    }
-    if at < text.len { point += exponent(text[at + 1..]) }
-    while n > 0 && digits[n - 1] == '0' { n -= 1 }
+    let d = Decimal.read(text)
+    d.round_up(v)
+    if d.is_negative { out.push_byte('-') }
+    let (digits, n, point) = (d.digits, d.len, d.point)
     if n == 0 {
         out.push_byte('0')
         return
     }
-    // An even digit, so this never carries.
-    if v.is_half_past(digits[..n], point - n.to_i64()) { digits[n - 1] += 1 }
     if point <= 0 {
         out.push_str("0.")
         for _ in point..0 { out.push_byte('0') }

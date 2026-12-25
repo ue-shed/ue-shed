@@ -544,6 +544,11 @@ export interface RuntimeOptions {
 	 * `WasmOutputLimitError` or return a `resource_limit` error.
 	 */
 	readonly maxOutputBytes?: number;
+	/**
+	 * Experimental: the compiled `blood/tables` library, which then reads DataTables in place of the
+	 * Rust reader. The answers are the same. Without it nothing changes.
+	 */
+	readonly authoringTables?: WebAssembly.Module;
 }
 
 export type BrowserWasmModule = WebAssembly.Module | ArrayBuffer | ArrayBufferView | URL;

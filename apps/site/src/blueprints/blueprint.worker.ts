@@ -6,6 +6,17 @@ import {
 	type BlueprintWorkerResponse
 } from "./worker-contract.js";
 
+/**
+ * Experimental: a site built with `VITE_BLOOD_TABLES_URL` reads DataTables with the Blood parser
+ * served there. Without it the Rust reader does.
+ */
+const createRuntime = async () => {
+	const url: string | undefined = import.meta.env.VITE_BLOOD_TABLES_URL;
+	if (url === undefined || url === "") return createBrowserRuntime();
+	const authoringTables = await WebAssembly.compileStreaming(fetch(url));
+	return createBrowserRuntime({ authoringTables });
+};
+
 const decodeWorkerRequest = Schema.decodeUnknownEffect(BlueprintWorkerRequest);
 
 const decode = Effect.fn("Website.Blueprints.workerDecode")(function* (
@@ -27,7 +38,7 @@ const decode = Effect.fn("Website.Blueprints.workerDecode")(function* (
 		)
 	);
 	const runtime = yield* Effect.tryPromise({
-		try: () => createBrowserRuntime(),
+		try: createRuntime,
 		catch: (cause) =>
 			new BlueprintBrowserError({
 				cause,

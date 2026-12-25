@@ -1,0 +1,22 @@
+/// The reader for C and WebAssembly.
+///
+/// An answer's length is not known ahead and an exported function cannot return text. So reading returns a
+/// ticket, which tells the length and is then traded for the text.
+namespace tables
+
+/// Reads a package and returns the ticket for the answer, which must be given to `tables_take` once.
+@export("tables_read")
+pub fn tables_read(input: [u8], path: [u8], max_input: u32, max_output: u32) -> u64 {
+    std.hot.box_new(snapshot(input, path, Limits { input: max_input.to_u64(), output: max_output.to_u64() }))
+}
+
+/// How many bytes the answer has.
+@export("tables_len")
+pub fn tables_len(ticket: u64) -> u32 { std.hot.with_box(ticket, { text: std.bytes.Bytes => text.len().to_u32() }) }
+
+/// Copies the answer, in UTF-8, to `out`, which has exactly its length, and forgets it.
+@export("tables_take")
+pub fn tables_take(ticket: u64, mut out: [u8]) {
+    let text: std.bytes.Bytes = std.hot.box_into_inner(ticket)
+    let _ = out.copy_from(text.view_of())
+}

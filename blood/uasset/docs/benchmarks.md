@@ -189,6 +189,25 @@ file on the volume, so it gains little here, and it is not worth asking for an a
 Check the disk priority before timing a scan. Windows' Task Scheduler starts programs at low disk priority unless told
 otherwise, and all they start inherits it. Here that cut reads from about 26,000 a second to 2,600.
 
+## With Blood 0.0.23
+
+The tables above are of 0.0.19, built from source. On 25 December 2026 the same code was built with both, 0.0.23 being the
+official Windows download. Both read 179 fixtures and a new random sample of 1,012 engine packages (165.1 MB); every
+value matched Rust's with 0.0.23. This sample differs from the one above, so compare only within this section.
+
+| KiB                       | Rust, gzip | Blood 0.0.19, gzip | Blood 0.0.23, gzip |
+| ------------------------- | ---------: | -----------------: | -----------------: |
+| Benchmark program         |      645.3 |              534.7 |              538.5 |
+| WebAssembly               |      317.5 |              350.0 |              319.8 |
+| WebAssembly made for size |      264.9 |              323.0 |              252.2 |
+
+| Engine sample, ms                   |  Rust | Blood 0.0.19 | Blood 0.0.23 |
+| ----------------------------------- | ----: | -----------: | -----------: |
+| Decode exports                      | 100.8 |         39.5 |         39.2 |
+| Decode and visit every value        | 165.0 |        103.1 |        102.1 |
+| The same in WebAssembly             | 225.1 |        177.7 |        180.2 |
+| The same in WebAssembly, small ones | 261.5 |              |        226.4 |
+
 ## Measuring again
 
 In `tools/benchmarks/uasset-decode`: `make-speed-cases.py` writes the made cases, `build-speed.py` builds every variant and lists

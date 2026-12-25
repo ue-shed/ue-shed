@@ -531,7 +531,8 @@ test "a record keeps what few tags carry" {
     let r = s.w.doc.read(input.view_of(), s.w.pack.names, s.w.types)
     let indices: Vec<i32> = []
     // The node before the stream is the test's own.
-    if r.value(1) is .Stream(records) {
+    if r.value(1) is .Stream(fields) {
+        let records = fields
         while records.next(r) is .Some(record) { indices.push(r.extra(record).array_index) }
     }
     assert indices.len() == 2 && indices[0] == 0 && indices[1] == 7

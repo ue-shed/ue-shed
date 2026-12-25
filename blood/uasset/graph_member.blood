@@ -174,7 +174,8 @@ priv fn Decoder.graph_properties(mut w: Decoder, input: [u8], graph: u32) -> u32
 /// array can repeat one object at four bytes a time.
 fn Read.listed_nodes(r: Read, stream: u32, mut out: Vec<i32>) {
     out.clear()
-    if r.value(stream) is .Stream(records) {
+    if r.value(stream) is .Stream(fields) {
+        let records = fields
         while records.next(r) is .Some(record) {
             if r.names.sym(record.tag.name) != .Nodes { continue }
             match r.value(record.value) {

@@ -170,6 +170,25 @@ A clean build of the dump tool with 16 jobs, the faster of two. Rust's includes 
 | Release | 64.9 s | 13.9 s |
 | Debug   | 24.7 s |  3.7 s |
 
+## Scanning without opening files
+
+`scan --raw` reads the volume's file table and then the packages' own places on the drive, instead of opening each file. It
+needs an administrator. On a project of 970,370 packages on a 4 TB NVMe drive, with an 80% full volume whose file table is
+10.8 GB, both ways wrote the same index, byte for byte:
+
+| Scan                                   | File table s |  Packages s |     Total s |
+| -------------------------------------- | -----------: | ----------: | ----------: |
+| Opens every file, packages not cached  |              |             |        48.9 |
+| Opens every file, some packages cached |              |             |        28.8 |
+| `--raw`, two runs                      |  11.5 / 12.6 |  8.5 / 20.0 | 29.1 / 35.5 |
+| Whole drive (`--image`, `--start`)     |   9.5 / 10.2 | 17.6 / 20.1 | 27.5 / 31.0 |
+
+The totals of `--raw` include 9 and 3 s spent before the table read starts. The raw scan reads the whole table, for every
+file on the volume, so it gains little here, and it is not worth asking for an administrator.
+
+Check the disk priority before timing a scan. Windows' Task Scheduler starts programs at low disk priority unless told
+otherwise, and all they start inherits it. Here that cut reads from about 26,000 a second to 2,600.
+
 ## Measuring again
 
 In `tools/benchmarks/uasset-decode`: `make-speed-cases.py` writes the made cases, `build-speed.py` builds every variant and lists

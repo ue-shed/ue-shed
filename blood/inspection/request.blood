@@ -23,6 +23,56 @@ struct Place { field: str, offset: Option<u64> }
 
 fn Refusal.new(kind: Option<uasset.Kind>, move message: str) -> Refusal { Refusal { kind, message, place: .None } }
 
+/// The kinds of answers, which say differently that there is none.
+@derive(Copy)
+enum Contract { Table, Package }
+
+/// The answer would be over the caller's limit.
+fn Contract.too_long(c: Contract) -> Refusal {
+    Refusal.new(.Some(.ResourceLimit), match c {
+        .Table => "serialized projection exceeds the WASM limit",
+        .Package => "serialized inspection exceeds the WASM limit",
+    })
+}
+
+/// The refusal in JSON. One over the limit itself says only that, and then leaves out the path too.
+fn refuse(c: Contract, path: [u8], refusal: Refusal, limits: Limits) -> std.bytes.Bytes {
+    let whole = refusal_text(c, path, refusal, limits.output)
+    if !whole.is_over() { return whole.finish() }
+    // What a caller's limits refused goes without its path at once, as in Rust.
+    let is_limit = refusal.place is .None && refusal.kind == .Some(.ResourceLimit)
+    if !is_limit {
+        let shorter = refusal_text(c, path, c.too_long(), limits.output)
+        if !shorter.is_over() { return shorter.finish() }
+    }
+    refusal_text(c, [], c.too_long(), 1000).finish()
+}
+
+priv fn refusal_text(c: Contract, path: [u8], refusal: Refusal, limit: u64) -> Json {
+    let j = Json.new(limit)
+    j.raw(match c {
+        .Table => "{\"schema_version\":1,\"status\":\"error\",\"path\":",
+        .Package => "{\"schema_version\":8,\"status\":\"error\",\"path\":",
+    })
+    j.string(path)
+    j.raw(",\"kind\":\"")
+    match refusal.kind {
+        .Some(kind) => j.raw(kind.code()),
+        .None => j.raw("internal"),
+    }
+    j.raw("\",\"message\":")
+    j.string(refusal.message)
+    // Only this kind tells where reading the package failed.
+    if c is .Package {
+        j.raw(",\"field\":")
+        if refusal.place is .Some(place) { j.string(place.field) } else { j.raw("null") }
+        j.raw(",\"offset\":")
+        if refusal.place is .Some(place) && place.offset is .Some(at) { j.u64(at) } else { j.raw("null") }
+    }
+    j.raw("}")
+    j
+}
+
 /// A decoder that has read the names, imports and exports of `input`.
 fn open(input: [u8], limits: Limits) -> uasset.Decoder fails { Refusal } {
     if input.len > limits.input {

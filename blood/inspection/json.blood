@@ -8,12 +8,14 @@ namespace inspection
 pub struct Json {
     priv out: std.bytes.Bytes
     priv limit: u64
+    /// Whether something was left out because it had no room.
+    priv is_cut: bool
 }
 
-pub fn Json.new(limit: u64) -> Json { Json { out: std.bytes.Bytes.new(), limit } }
+pub fn Json.new(limit: u64) -> Json { Json { out: std.bytes.Bytes.new(), limit, is_cut: false } }
 
 @inline
-pub fn Json.is_over(j: Json) -> bool { j.out.len() > j.limit }
+pub fn Json.is_over(j: Json) -> bool { j.is_cut || j.out.len() > j.limit }
 
 pub fn Json.text(j: Json) -> [u8] from { j } { j.out.view_of() }
 
@@ -25,7 +27,17 @@ pub fn Json.finish(move j: Json) -> std.bytes.Bytes { j.out }
 pub fn Json.raw(mut j: Json, text: view str) { if !j.is_over() { j.out.push_str(text) } }
 
 /// The text of another, which is a part of this one.
-pub fn Json.append(mut j: Json, part: Json) { if !j.is_over() { j.out.push_bytes(part.out.view_of()) } }
+pub fn Json.append(mut j: Json, part: Json) {
+    if part.is_over() { j.is_cut = true }
+    if j.has_room(part.out.len()) { j.out.push_bytes(part.out.view_of()) }
+}
+
+/// Whether `len` more bytes fit. If not, the text is over its limit from now on.
+priv fn Json.has_room(mut j: Json, len: u64) -> bool {
+    if j.is_over() { return false }
+    if len > j.limit - j.out.len() { j.is_cut = true }
+    !j.is_cut
+}
 
 /// Adds the comma before every element but the first.
 @inline
@@ -36,7 +48,24 @@ pub fn Json.next(mut j: Json, mut is_first: bool) {
 
 /// Valid UTF-8 as a string.
 @inline
-pub fn Json.string(mut j: Json, text: [u8]) { if !j.is_over() { std.json.push_str_bytes(mut j.out, text) } }
+pub fn Json.string(mut j: Json, text: [u8]) {
+    if j.is_over() { return }
+    // An escape is at most six bytes. Only near the limit is it worth counting what a text takes.
+    if text.len * 6 + 2 > j.limit - j.out.len() && !j.has_room(escaped_len(text)) { return }
+    std.json.push_str_bytes(mut j.out, text)
+}
+
+/// The length of `text` as a string, with its quotes.
+@inline(never)
+priv fn escaped_len(text: [u8]) -> u64 {
+    let len = text.len + 2
+    for byte in text {
+        if byte == '"' || byte == '\\' { len += 1 } else if byte < 0x20 {
+            len += if byte == 8 || byte == 9 || byte == 10 || byte == 12 || byte == 13 { 1 } else { 5 }
+        }
+    }
+    len
+}
 
 /// A package name as a string. False when the package has no such name, and nothing is added.
 pub fn Json.name(mut j: Json, names: uasset.Names, input: [u8], name: uasset.NameRef) -> bool {
@@ -47,6 +76,7 @@ pub fn Json.name(mut j: Json, names: uasset.Names, input: [u8], name: uasset.Nam
     }
     if j.is_over() { return true }
     if std.json.find_escape(base, 0) == base.len {
+        if base.len > j.limit && !j.has_room(base.len) { return true }
         j.out.push_byte('"')
         j.out.push_bytes(base)
         j.out.push_byte('_')

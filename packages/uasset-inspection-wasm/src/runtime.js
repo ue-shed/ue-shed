@@ -235,16 +235,21 @@ function createPackageHandle(
 			"the generated binding is missing the ParsedPackage export"
 		);
 	}
-	const raw = withLimits(binding, limits, () => new binding.ParsedPackage(path, input));
-	// The binding has its own copy, so the caller may change the bytes after opening.
+	const { ParsedPackage } = binding;
+	const parse = (/** @type {Uint8Array} */ source) =>
+		withLimits(binding, limits, () => new ParsedPackage(path, source));
+	// Either reader has its own copy, so the caller may change the bytes after opening. With Blood
+	// the binding parses the package only when an operation needs it.
 	let kept = blood === undefined ? undefined : input.slice();
+	let parsed = kept === undefined ? parse(input) : undefined;
+	const raw = () => (parsed ??= parse(kept ?? input));
 	let freed = false;
 	/** @returns {void} */
 	function free() {
 		if (freed) return;
 		freed = true;
 		kept = undefined;
-		raw.free();
+		parsed?.free();
 	}
 	/**
 	 * @template T
@@ -276,15 +281,15 @@ function createPackageHandle(
 				() =>
 					blood !== undefined && kept !== undefined
 						? blood.inspect(path, kept)
-						: raw.inspect(),
+						: raw().inspect(),
 				8
 			);
 		},
 		extractText() {
-			return invoke("extractText", () => raw.extractText(), 1);
+			return invoke("extractText", () => raw().extractText(), 1);
 		},
 		extractTextures() {
-			return invoke("extractTextures", () => raw.extractTextures(), 1);
+			return invoke("extractTextures", () => raw().extractTextures(), 1);
 		},
 		extractAuthoringTable() {
 			return invoke(
@@ -292,18 +297,18 @@ function createPackageHandle(
 				() =>
 					blood !== undefined && kept !== undefined
 						? blood.readTable(path, kept)
-						: raw.extractAuthoringTable(),
+						: raw().extractAuthoringTable(),
 				1
 			);
 		},
 		extractLevelSequences() {
-			return invoke("extractLevelSequences", () => raw.extractLevelSequences(), 1);
+			return invoke("extractLevelSequences", () => raw().extractLevelSequences(), 1);
 		},
 		extractBlueprints() {
-			return invoke("extractBlueprints", () => raw.extractBlueprints(), 1);
+			return invoke("extractBlueprints", () => raw().extractBlueprints(), 1);
 		},
 		extractAnimations() {
-			return invoke("extractAnimations", () => raw.extractAnimations(), 1);
+			return invoke("extractAnimations", () => raw().extractAnimations(), 1);
 		},
 		free
 	});

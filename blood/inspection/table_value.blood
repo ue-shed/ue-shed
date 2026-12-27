@@ -307,7 +307,9 @@ priv fn Rows.unsupported(mut w: Rows, reason: view str, size: u32) {
     w.is_partial = true
     w.open("{\"kind\":\"unsupported\",\"reason\":")
     w.json.string(reason)
-    w.json.raw(",\"byteSize\":${size}}")
+    w.json.raw(",\"byteSize\":")
+    w.json.u64(size.to_u64())
+    w.json.raw("}")
 }
 
 /// The path of a reference, or null when there is none or it points nowhere.

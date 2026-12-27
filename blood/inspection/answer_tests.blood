@@ -12,6 +12,8 @@ test "a file that is no package is refused with its path" {
 test "limits are reported, without the path when that has no room" {
     let too_large = answer([1, 2, 3, 4, 5], Limits { input: 4, output: 1000 })
     assert std.text.contains(too_large, "input size 5 exceeds the WASM limit of 4 bytes")
+    let shorter = answer([1, 2, 3, 4, 5], Limits { input: 100, output: 136 })
+    assert std.text.contains(shorter, "\"path\":\"T.uasset\",\"kind\":\"resource_limit\"")
     let no_room = answer([1, 2, 3, 4, 5], Limits { input: 4, output: 10 })
     assert std.text.contains(no_room, "\"path\":\"\",\"kind\":\"resource_limit\"")
 }

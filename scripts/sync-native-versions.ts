@@ -125,6 +125,15 @@ await replace("packages/cameras/src/version.ts", (source) => {
 	return source.replace(pattern, `$1${version}`);
 });
 
+// The Blood reader names the same producer as the Rust one.
+await replace("blood/inspection/table_answer.blood", (source) => {
+	const pattern = /(\bVERSION: str = ")[^"]+/u;
+	if (!pattern.test(source)) {
+		throw new Error("blood/inspection/table_answer.blood has no VERSION to synchronize.");
+	}
+	return source.replace(pattern, `$1${version}`);
+});
+
 // The engine reports its crate version as its build; the host's generated contract names the same.
 await replace("packages/protocol/src/game-text-contract.generated.ts", (source) => {
 	const pattern = /(\bbuildId: ")[^"]+/u;

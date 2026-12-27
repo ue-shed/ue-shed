@@ -103,6 +103,11 @@ function compareRuntime(path, bytes) {
 	for (const maxOutputBytes of [1, 60, 400, 1000, 5000]) {
 		compare(path, bytes, { ...DEFAULT_LIMITS, maxOutputBytes });
 	}
+	// Around the lengths of the errors, which have shorter forms for when they do not fit.
+	for (let maxOutputBytes = 100; maxOutputBytes < 300; maxOutputBytes += 5) {
+		compare("T.uasset", bytes, { ...DEFAULT_LIMITS, maxOutputBytes });
+		compare("T.uasset", bytes.slice(0, 40), { ...DEFAULT_LIMITS, maxOutputBytes });
+	}
 	compare(path, bytes, { ...DEFAULT_LIMITS, maxInputBytes: bytes.length - 1 });
 	compare(path, bytes.slice(0, 0));
 	compare("", bytes);
@@ -117,6 +122,8 @@ function compareRuntime(path, bytes) {
 	const [handle, usualHandle] = [switched, usual].map((it) => it.openPackage(path, bytes));
 	assert.deepEqual(handle.extractAuthoringTable(), usualHandle.extractAuthoringTable());
 	assert.deepEqual(handle.inspect(), usualHandle.inspect());
+	// Blood does not answer this one, so the handle has to open the package in Rust now.
+	assert.deepEqual(handle.extractText(), usualHandle.extractText());
 	handle.free();
 	usualHandle.free();
 	assert.throws(() => handle.extractAuthoringTable(), /has been freed/);

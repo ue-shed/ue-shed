@@ -222,13 +222,14 @@ bytes to the JSON as a string, median of 7 rounds:
 | DataTables of 12 authoring fixtures      |  26.2 ms |      11.5 ms |              16.2 ms |
 | DataTables of 64 in the engines' content | 187.1 ms |      97.4 ms |             121.7 ms |
 | DataTables of 749 of a project           | 341.9 ms |     133.0 ms |             181.0 ms |
-| Library, gzip. Rust's answers all seven  | 516.8 KB |     353.6 KB |             285.1 KB |
+| Library, gzip. Rust's answers all seven  | 516.8 KB |     354.3 KB |             284.7 KB |
 
 KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other five.
 
 Inspecting the fixtures first took a tenth longer than Rust. Copying is a call in WebAssembly, so a short constant such as
 a key is now inlined as a few stores, and a name goes straight into the JSON. That made it 18% faster. Keeping every path
-that was written once gained at most 2% and was dropped.
+that was written once gained at most 2% and was dropped. Checking how long a text gets before it is written,
+which keeps the memory bounded near the output limit, came after these times and costs about 2%.
 
 `compare-answers.mjs` found every answer the same, byte for byte: those packages, 90 more of 8 to 64 MB, and about 90,000
 damaged copies, with errors and limits. Both keep every digit of 64-bit whole numbers.

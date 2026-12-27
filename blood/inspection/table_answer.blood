@@ -8,7 +8,7 @@ priv const VERSION: str = "0.36.0"
 
 /// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
 pub fn table(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
-    read(input, path, limits) catch { refusal => refuse(path, refusal, limits) }
+    read(input, path, limits) catch { refusal => refuse(.Table, path, refusal, limits) }
 }
 
 priv fn read(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
@@ -25,7 +25,7 @@ priv fn read(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails {
         fail Refusal.new(.Some(.ResourceLimit), "authoring projection item count exceeds the WASM limit")
     }
     let answer = found.answer(d.pack, input, path, limits)
-    if found.rows.json.is_over() || answer.is_over() { fail Refusal.new(.Some(.ResourceLimit), "serialized projection exceeds the WASM limit") }
+    if answer.is_over() { fail Contract.too_long(.Table) }
     answer.finish()
 }
 
@@ -137,23 +137,4 @@ priv fn Found.answer(f: Found, p: uasset.Package, input: [u8], path: [u8], limit
     j.string(name)
     j.raw(",\"schema\":{\"status\":\"unavailable\",\"reason\":\"not_available\"}}}}")
     j
-}
-
-priv fn refuse(path: [u8], refusal: Refusal, limits: Limits) -> std.bytes.Bytes {
-    let j = Json.new(limits.output)
-    j.raw("{\"schema_version\":1,\"status\":\"error\",\"path\":")
-    j.string(path)
-    j.raw(",\"kind\":\"")
-    match refusal.kind {
-        .Some(kind) => j.raw(kind.code()),
-        .None => j.raw("internal"),
-    }
-    j.raw("\",\"message\":")
-    j.string(refusal.message)
-    j.raw("}")
-    if !j.is_over() { return j.finish() }
-    // Without the path, which may be what is too long.
-    let short = std.bytes.Bytes.new()
-    short.push_str("{\"schema_version\":1,\"status\":\"error\",\"path\":\"\",\"kind\":\"resource_limit\",\"message\":\"serialized projection exceeds the WASM limit\"}")
-    short
 }

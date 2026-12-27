@@ -62,3 +62,22 @@ test "a number that JSON cannot say is null" {
         assert written({ mut j => j.maybe_f64(v) }) == said
     }
 }
+
+test "a text without room is left out whole, and one that fits exactly is not" {
+    for (text, len) in [("abc", 5u64), ("a\"\\", 7), ("\n\t", 6), ("\u{1}\u{1f}", 14), ("é", 4)] {
+        let exact = Json.new(len)
+        exact.string(text)
+        assert !exact.is_over() && exact.text().len == len
+        let short = Json.new(len - 1)
+        short.string(text)
+        assert short.is_over() && short.text().is_empty()
+    }
+}
+
+test "a part that lost something makes the whole lose it too" {
+    let part = Json.new(3)
+    part.string("abcdef")
+    let whole = Json.new(1000)
+    whole.append(part)
+    assert whole.is_over()
+}

@@ -1,5 +1,5 @@
 /// The rows of a table and their values.
-namespace tables
+namespace inspection
 
 /// Writes the values of one export while they are still in the decoder's document.
 pub struct Rows {
@@ -16,19 +16,11 @@ pub fn Rows.new(limit: u64) -> Rows {
     Rows { json: Json.new(limit), items: 1, is_partial: false, word: std.bytes.Bytes.new() }
 }
 
-/// What the values refer to.
-@derive(Copy)
-priv struct Source {
-    read: uasset.Read
-    package: view uasset.Package
-    object: view str
-}
-
-/// Writes all rows of `t`, an export of the decoder that was not cleared since. `object` is its path.
-pub fn Rows.write(mut w: Rows, d: uasset.Decoder, input: [u8], t: uasset.DataTable, object: view str) {
-    let s = Source { read: d.doc.read(input, d.pack.names, d.types), package: d.pack, object }
+/// Writes all rows of `t`, an export of the decoder that was not cleared since.
+pub fn Rows.write(mut w: Rows, d: uasset.Decoder, input: [u8], export: u32, t: uasset.DataTable) {
+    let s = Source.of(d, input, export)
     let first = true
-    for row in d.details.table_rows[t.rows.from.to_u64()..t.rows.to.to_u64()] {
+    for row in s.details.table_rows[t.rows.from.to_u64()..t.rows.to.to_u64()] {
         w.items += 1
         w.json.next(mut first)
         w.build_name(s, row.name)
@@ -256,9 +248,7 @@ priv fn Rows.single(mut w: Rows, s: Source, v: uasset.Value, size: u32) {
             return
         }
         .Raw(raw) => {
-            let scene = uasset.Scene { input: s.read.input, names: s.read.names, pool: s.read.doc.pool, object: s.object }
-            let reason = scene.raw_detail(raw, s.read.doc, s.package)
-            w.unsupported(reason, size)
+            w.unsupported(s.why_raw(raw), size)
             return
         }
         .Fields(_) | .Instance(_) => {
@@ -329,8 +319,7 @@ priv fn Rows.object(mut w: Rows, s: Source, index: i32) {
 }
 
 priv fn Rows.name(mut w: Rows, s: Source, name: uasset.NameRef) {
-    w.build_name(s, name)
-    w.json.string(w.word.view_of())
+    if !w.json.name(s.read.names, s.read.input, name) { w.json.raw("\"<unresolved>\"") }
 }
 
 priv fn Rows.build_name(mut w: Rows, s: Source, name: uasset.NameRef) {

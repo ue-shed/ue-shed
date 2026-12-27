@@ -61,7 +61,7 @@ fn push_f32_plain(mut out: std.bytes.Bytes, v: f32) {
     push_plain(mut out, text, Binary.of_f32(v))
 }
 
-pub fn push_f64_plain(mut out: std.bytes.Bytes, v: f64) {
+fn push_f64_plain(mut out: std.bytes.Bytes, v: f64) {
     let text: str = ""
     text.push_f64_shortest(v)
     push_plain(mut out, text, Binary.of_f64(v))

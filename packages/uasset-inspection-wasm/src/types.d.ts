@@ -545,10 +545,11 @@ export interface RuntimeOptions {
 	 */
 	readonly maxOutputBytes?: number;
 	/**
-	 * Experimental: the compiled `blood/tables` library, which then reads DataTables in place of the
-	 * Rust reader. The answers are the same. Without it nothing changes.
+	 * Experimental: the compiled `blood/inspection` library, which then answers `inspect` and
+	 * `extractAuthoringTable` in place of the Rust reader. The answers are the same. Without it
+	 * nothing changes.
 	 */
-	readonly authoringTables?: WebAssembly.Module;
+	readonly blood?: WebAssembly.Module;
 }
 
 export type BrowserWasmModule = WebAssembly.Module | ArrayBuffer | ArrayBufferView | URL;

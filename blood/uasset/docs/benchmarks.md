@@ -208,27 +208,34 @@ value matched Rust's with 0.0.23. This sample differs from the one above, so com
 | The same in WebAssembly             | 225.1 |        177.7 |        180.2 |
 | The same in WebAssembly, small ones | 261.5 |              |        226.4 |
 
-## DataTables for UE Shed
+## Answers for UE Shed
 
-`blood/tables` turns a package into the DataTable JSON of `extractAuthoringTable`. With the same JavaScript around both
-readers, in Node 26, from a package's bytes to the JSON as a string, median of 7 rounds:
+`blood/inspection` answers two of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:
+`inspect`, everything in a package, and `extractAuthoringTable`, its DataTable. Both readers in Node 26, from a package's
+bytes to the JSON as a string, median of 7 rounds:
 
-| Tables                                  |     Rust | Blood 0.0.23 | Blood, made for size |
-| --------------------------------------- | -------: | -----------: | -------------------: |
-| 12 of the authoring fixtures            |  25.5 ms |      14.7 ms |              19.3 ms |
-| 64 in the engines' content, 4.27 to 5.8 | 188.1 ms |     115.3 ms |             141.9 ms |
-| 749 of a project                        | 350.0 ms |     165.6 ms |             213.7 ms |
-| Library with only this function, gzip   | 361.4 KB |     317.7 KB |             252.7 KB |
+| Packages                                 |     Rust | Blood 0.0.23 | Blood, made for size |
+| ---------------------------------------- | -------: | -----------: | -------------------: |
+| Inspect 179 fixtures                     |  58.6 ms |      54.1 ms |              72.7 ms |
+| Inspect 1,012 of the engines' content    | 273.4 ms |     212.3 ms |             287.6 ms |
+| Inspect 799 of a project                 | 222.8 ms |     117.0 ms |             168.2 ms |
+| DataTables of 12 authoring fixtures      |  26.2 ms |      11.5 ms |              16.2 ms |
+| DataTables of 64 in the engines' content | 187.1 ms |      97.4 ms |             121.7 ms |
+| DataTables of 749 of a project           | 341.9 ms |     133.0 ms |             181.0 ms |
+| Library, gzip. Rust's answers all seven  | 516.8 KB |     353.6 KB |             285.1 KB |
 
-KB are 1,000 bytes. Rust's published library has six more functions and takes 527.9 KB. A site that switches loads both.
+KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other five.
 
-`compare-tables.mjs` found every answer the same, byte for byte: those tables, 179 fixtures, 1,012 random engine packages
-and about 60,000 damaged copies, with errors and limits. Both write whole numbers beyond 2^53 rounded to the nearest
-`f64`: `9223372036854775807` as `"9223372036854776000"`. That is the Rust reader's behavior and was kept.
+Inspecting the fixtures first took a tenth longer than Rust. Copying is a call in WebAssembly, so a short constant such as
+a key is now inlined as a few stores, and a name goes straight into the JSON. That made it 18% faster. Keeping every path
+that was written once gained at most 2% and was dropped.
+
+`compare-answers.mjs` found every answer the same, byte for byte: those packages, 90 more of 8 to 64 MB, and about 90,000
+damaged copies, with errors and limits. Both keep every digit of 64-bit whole numbers.
 
 ## Measuring again
 
 In `tools/benchmarks/uasset-decode`: `make-speed-cases.py` writes the made cases, `build-speed.py` builds every variant and lists
 the sizes, `run-speed.py --fastest` measures speed and memory, and `wasm-speed.mjs` measures the WebAssembly libraries.
-`compare-tables.mjs` and `tables-speed.mjs` do the same for DataTables. For
+`compare-answers.mjs` and `answers-speed.mjs` compare and time the answers for UE Shed. For
 `build-speed.py --blood`, put the folders `uasset`, `dump`, `speed` and `probe` side by side.

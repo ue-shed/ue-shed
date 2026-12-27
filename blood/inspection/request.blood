@@ -1,0 +1,61 @@
+/// What every question about a package starts with.
+namespace inspection
+
+/// What a caller allows. It cannot raise the number of exports.
+@derive(Copy)
+pub struct Limits { pub input: u64, pub output: u64 }
+
+const MAX_EXPORTS: u32 = 100_000
+
+/// The key only has to be secret where somebody else chooses the files and waits for the result.
+const HOST_KEY: std.crypto.SipKey = std.crypto.SipKey.from_bytes([7; 16])
+
+/// Why there is no answer.
+struct Refusal {
+    /// `.None` is a package that a contract has no words for.
+    kind: Option<uasset.Kind>
+    message: str
+    /// Where reading the package itself failed.
+    place: Option<Place>
+}
+
+struct Place { field: str, offset: Option<u64> }
+
+fn Refusal.new(kind: Option<uasset.Kind>, move message: str) -> Refusal { Refusal { kind, message, place: .None } }
+
+/// A decoder that has read the names, imports and exports of `input`.
+fn open(input: [u8], limits: Limits) -> uasset.Decoder fails { Refusal } {
+    if input.len > limits.input {
+        fail Refusal.new(.Some(.ResourceLimit), "input size ${input.len} exceeds the WASM limit of ${limits.input} bytes")
+    }
+    let d = uasset.Decoder.new(HOST_KEY)
+    let opened = try read_tables(mut d.pack, input)
+    if opened is .Err(f) {
+        let scene = uasset.Scene { input, names: d.pack.names, pool: d.pack.names.pool, object: "" }
+        fail Refusal {
+            kind: .Some(f.fault.kind()), message: scene.detail(f, []),
+            place: .Some(Place { field: scene.path(f, []), offset: f.position() })
+        }
+    }
+    if opened is .Ok(false) {
+        let count = d.pack.summary.exports.count
+        fail Refusal.new(.Some(.ResourceLimit), "export count $count exceeds the WASM limit of $MAX_EXPORTS")
+    }
+    d
+}
+
+/// `false` when the package has more exports than allowed, which are not read then.
+priv fn read_tables(mut p: uasset.Package, input: [u8]) -> bool fails { uasset.Failure } {
+    p.read_summary(input, input.len)?
+    if p.summary.exports.count > MAX_EXPORTS { return false }
+    p.read_tables(input, input.len)?
+    true
+}
+
+fn package_name(p: uasset.Package, input: [u8]) -> [u8] from { p, input } { p.summary.package_name.bytes(input, p.names.pool) }
+
+fn export_path(p: uasset.Package, input: [u8], export: u32) -> str {
+    let path = std.bytes.Bytes.new()
+    let _ = p.push_path(input, uasset.PackageIndex.of_export(export), mut path)
+    std.text.from_utf8_lossy(path.view_of())
+}

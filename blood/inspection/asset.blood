@@ -1,0 +1,295 @@
+/// One export in the answer to `inspect`.
+///
+/// Fields that are empty or absent are left out, except `properties`, `row_count` and `rows`, which end every asset.
+namespace inspection
+
+fn Writer.asset(mut w: Writer, s: Source, asset: uasset.Asset) {
+    match asset {
+        .DataTable(t) => {
+            w.start(s, if t.composite { "CompositeDataTable" } else { "DataTable" })
+            w.guid_field(t.guid)
+            w.path_field(s, ",\"row_struct\":", t.row_struct)
+            w.parents(s, s.details.parents[t.parents.from.to_u64()..t.parents.to.to_u64()])
+            w.json.raw(",\"properties\":[]")
+            let rows = s.details.table_rows[t.rows.from.to_u64()..t.rows.to.to_u64()]
+            w.row_count(rows.len)
+            w.json.raw(",\"rows\":[")
+            let first = true
+            for row in rows {
+                w.json.next(mut first)
+                w.json.raw("{\"name\":")
+                w.name(s, row.name)
+                w.json.raw(",\"properties\":")
+                w.stream_at(s, row.properties)
+                w.json.raw("}")
+            }
+            w.json.raw("]}")
+        }
+        .CurveTable(t) => {
+            w.start(s, "CurveTable")
+            w.class_field(s)
+            w.properties(s, t.properties)
+            let rows = s.details.curves[t.rows.from.to_u64()..t.rows.to.to_u64()]
+            w.row_count(rows.len)
+            if !rows.is_empty() {
+                w.json.raw(",\"curve_rows\":[")
+                let first = true
+                for row in rows {
+                    w.json.next(mut first)
+                    w.json.raw("{\"name\":")
+                    w.name(s, row.name)
+                    w.json.raw(",\"keys\":[")
+                    w.curve_keys(s.details.keys[row.keys.from.to_u64()..row.keys.to.to_u64()])
+                    w.json.raw("]}")
+                }
+                w.json.raw("]")
+            }
+            w.end_without_rows()
+        }
+        .StringTable(t) => {
+            w.start(s, "StringTable")
+            w.class_field(s)
+            w.string_table(s, t)
+            w.json.raw(",\"properties\":[]")
+            w.row_count(0)
+            w.end_without_rows()
+        }
+        .DataAsset(a) => {
+            w.build_class(s)
+            let is_primary = w.word.view_of() == b"/Script/Engine.PrimaryDataAsset"
+            w.start(s, if is_primary { "PrimaryDataAsset" } else { "DataAsset" })
+            w.class_field(s)
+            w.guid_field(a.guid)
+            w.properties(s, a.properties)
+            w.row_count(0)
+            w.end_without_rows()
+        }
+        .Object(o) => w.object_asset(s, o.guid, o.properties, o.native, o.tail.len),
+        .Function(f) => w.object_asset(s, f.object.guid, f.object.properties, f.object.native, f.object.tail.len),
+        .GraphNode(n) => w.object_asset(s, n.guid, n.properties, .None, n.tail.len),
+        .AnimSequence(a) => w.object_asset(s, a.guid, a.properties, .None, 0),
+        .Skeleton(t) => {
+            w.start(s, "Skeleton")
+            w.class_field(s)
+            w.guid_field(t.guid)
+            w.properties(s, t.properties)
+            w.tail(t.tail.len)
+            let bones = s.details.bones[t.bones.from.to_u64()..t.bones.to.to_u64()]
+            if !bones.is_empty() {
+                w.json.raw(",\"bones\":[")
+                let first = true
+                for bone in bones {
+                    w.json.next(mut first)
+                    w.json.raw("{\"name\":")
+                    w.name(s, bone.name)
+                    w.json.raw(",\"parent_index\":")
+                    w.json.i64(bone.parent.to_i64())
+                    w.json.raw("}")
+                }
+                w.json.raw("]")
+            }
+            if t.reference_pose is .Some(pose) {
+                w.json.raw(",\"reference_pose\":")
+                w.value(s, pose, 0)
+            }
+            w.row_count(0)
+            w.end_without_rows()
+        }
+        .Enum(e) => {
+            w.start(s, "Enum")
+            w.class_field(s)
+            w.json.raw(match e.form {
+                .Regular => ",\"enum_cpp_form\":\"Regular\"",
+                .Namespaced => ",\"enum_cpp_form\":\"Namespaced\"",
+                .EnumClass => ",\"enum_cpp_form\":\"EnumClass\"",
+            })
+            let entries = s.details.enumerators[e.entries.from.to_u64()..e.entries.to.to_u64()]
+            if !entries.is_empty() {
+                w.json.raw(",\"enum_entries\":[")
+                let first = true
+                for entry in entries {
+                    w.json.next(mut first)
+                    w.json.raw("{\"name\":")
+                    w.name(s, entry.name)
+                    w.json.raw(",\"value\":")
+                    w.json.i64(entry.value)
+                    w.text_field(s, ",\"display_name\":", entry.display_name)
+                    w.json.raw("}")
+                }
+                w.json.raw("]")
+            }
+            w.json.raw(",\"properties\":[]")
+            w.row_count(entries.len)
+            w.end_without_rows()
+        }
+        .Struct(t) => {
+            w.start(s, "Struct")
+            w.class_field(s)
+            w.json.raw(",\"struct_flags\":")
+            w.json.u64(t.flags.to_u64())
+            let fields = s.details.fields[t.fields.from.to_u64()..t.fields.to.to_u64()]
+            if !fields.is_empty() {
+                w.json.raw(",\"struct_fields\":[")
+                let first = true
+                for field in fields {
+                    w.json.next(mut first)
+                    w.json.raw("{\"name\":")
+                    w.name(s, field.name)
+                    w.json.raw(",\"type\":")
+                    w.name(s, field.type_name)
+                    w.path_field(s, ",\"referenced_path\":", field.refers_to)
+                    w.text_field(s, ",\"display_name\":", field.display_name)
+                    w.json.raw("}")
+                }
+                w.json.raw("]")
+            }
+            w.properties(s, t.defaults)
+            w.row_count(fields.len)
+            w.end_without_rows()
+        }
+    }
+}
+
+priv fn Writer.object_asset(mut w: Writer, s: Source, guid: Option<uasset.Guid>, properties: u32, native: Option<u32>, tail: u32) {
+    w.start(s, "UObject")
+    w.class_field(s)
+    w.guid_field(guid)
+    w.properties(s, properties)
+    if native is .Some(at) {
+        w.json.raw(",\"native_data\":")
+        w.value(s, at, 0)
+    }
+    w.tail(tail)
+    w.row_count(0)
+    w.end_without_rows()
+}
+
+priv fn Writer.start(mut w: Writer, s: Source, kind: view str) {
+    w.json.raw("{\"kind\":\"")
+    w.json.raw(kind)
+    w.json.raw("\",\"object_path\":")
+    w.word.clear()
+    let _ = s.package.push_path(s.read.input, uasset.PackageIndex.of_export(s.export), mut w.word)
+    w.json.string(w.word.view_of())
+}
+
+priv fn Writer.end_without_rows(mut w: Writer) { w.json.raw(",\"rows\":[]}") }
+
+priv fn Writer.row_count(mut w: Writer, count: u64) {
+    w.json.raw(",\"row_count\":")
+    w.json.u64(count)
+}
+
+priv fn Writer.properties(mut w: Writer, s: Source, at: u32) {
+    w.json.raw(",\"properties\":")
+    w.stream_at(s, at)
+}
+
+/// Bytes at the end of an export that only its class can read.
+priv fn Writer.tail(mut w: Writer, len: u32) {
+    if len == 0 { return }
+    w.json.raw(",\"tail_bytes\":")
+    w.json.u64(len.to_u64())
+}
+
+priv fn Writer.build_class(mut w: Writer, s: Source) {
+    w.word.clear()
+    let _ = s.package.push_path(s.read.input, s.package.exports.links[s.export].class, mut w.word)
+}
+
+priv fn Writer.class_field(mut w: Writer, s: Source) {
+    w.build_class(s)
+    w.json.raw(",\"class_path\":")
+    w.json.string(w.word.view_of())
+}
+
+priv fn Writer.guid_field(mut w: Writer, guid: Option<uasset.Guid>) {
+    if guid is .Some(g) {
+        w.json.raw(",\"object_guid\":")
+        w.json.quoted_guid(g)
+    }
+}
+
+/// `key` and the path of a reference, or nothing when it points nowhere.
+priv fn Writer.path_field(mut w: Writer, s: Source, key: view str, index: Option<uasset.PackageIndex>) {
+    w.word.clear()
+    if index is .Some(at) && !at.is_null() && s.package.push_path(s.read.input, at, mut w.word) {
+        w.json.raw(key)
+        w.json.string(w.word.view_of())
+    }
+}
+
+priv fn Writer.text_field(mut w: Writer, s: Source, key: view str, text: Option<uasset.Text>) {
+    if text is .Some(t) {
+        w.json.raw(key)
+        w.json.string(s.read.text(t))
+    }
+}
+
+priv fn Writer.parents(mut w: Writer, s: Source, parents: [uasset.PackageIndex]) {
+    if parents.is_empty() { return }
+    w.json.raw(",\"parent_tables\":[")
+    let first = true
+    for parent in parents {
+        w.json.next(mut first)
+        w.word.clear()
+        let _ = s.package.push_path(s.read.input, parent, mut w.word)
+        w.json.string(w.word.view_of())
+    }
+    w.json.raw("]")
+}
+
+priv fn Writer.curve_keys(mut w: Writer, keys: [uasset.CurveKey]) {
+    let first = true
+    for key in keys {
+        let (time, value) = match key {
+            .Simple { time, value } => (time, value),
+            .Rich(rich) => (rich.time, rich.value),
+        }
+        w.json.next(mut first)
+        w.json.raw("{\"time\":")
+        w.single(time)
+        w.json.raw(",\"value\":")
+        w.single(value)
+        w.json.raw("}")
+    }
+}
+
+priv fn Writer.string_table(mut w: Writer, s: Source, t: uasset.StringTable) {
+    w.json.raw(",\"string_table_namespace\":")
+    w.json.string(s.read.text(t.namespace_name))
+    let entries = s.details.strings[t.entries.from.to_u64()..t.entries.to.to_u64()]
+    if !entries.is_empty() {
+        w.json.raw(",\"string_table_entries\":[")
+        let first = true
+        for entry in entries {
+            w.json.next(mut first)
+            w.json.raw("{\"key\":")
+            w.json.string(s.read.text(entry.key))
+            w.json.raw(",\"source\":")
+            w.json.string(s.read.text(entry.source))
+            w.json.raw(",\"dev_notes\":")
+            w.json.string(s.read.text(entry.dev_notes))
+            w.json.raw("}")
+        }
+        w.json.raw("]")
+    }
+    let noted = s.details.noted[t.notes.from.to_u64()..t.notes.to.to_u64()]
+    if noted.is_empty() { return }
+    w.json.raw(",\"string_table_metadata\":{")
+    let first = true
+    for entry in noted {
+        w.json.next(mut first)
+        w.json.string(s.read.text(entry.key))
+        w.json.raw(":{")
+        let first_note = true
+        for note in s.details.notes[entry.notes.from.to_u64()..entry.notes.to.to_u64()] {
+            w.json.next(mut first_note)
+            w.name(s, note.name)
+            w.json.raw(":")
+            w.json.string(s.read.text(note.value))
+        }
+        w.json.raw("}")
+    }
+    w.json.raw("}")
+}

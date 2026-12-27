@@ -7,14 +7,14 @@ import {
 } from "./worker-contract.js";
 
 /**
- * Experimental: a site built with `VITE_BLOOD_TABLES_URL` reads DataTables with the Blood parser
- * served there. Without it the Rust reader does.
+ * Experimental: a site built with `VITE_BLOOD_URL` inspects packages and reads DataTables with the
+ * Blood parser served there. Without it the Rust reader does.
  */
 const createRuntime = async () => {
-	const url: string | undefined = import.meta.env.VITE_BLOOD_TABLES_URL;
+	const url: string | undefined = import.meta.env.VITE_BLOOD_URL;
 	if (url === undefined || url === "") return createBrowserRuntime();
-	const authoringTables = await WebAssembly.compileStreaming(fetch(url));
-	return createBrowserRuntime({ authoringTables });
+	const blood = await WebAssembly.compileStreaming(fetch(url));
+	return createBrowserRuntime({ blood });
 };
 
 const decodeWorkerRequest = Schema.decodeUnknownEffect(BlueprintWorkerRequest);

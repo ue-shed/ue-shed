@@ -1,4 +1,4 @@
-namespace tables
+namespace inspection
 
 fn written(write: |mut Json| -> ()) -> str {
     let j = Json.new(1000)
@@ -25,13 +25,14 @@ test "singles keep their own digits, of any size" {
     }
 }
 
-test "whole numbers are exact to 2^53 and rounded after that, as in Rust" {
+test "whole numbers keep every digit" {
     for (v, said) in [
-        (0i64, "\"0\""), (-9007199254740992, "\"-9007199254740992\""), (9007199254740993, "\"9007199254740992\""),
-        (std.i64.MAX, "\"9223372036854776000\""), (std.i64.MIN, "\"-9223372036854776000\""),
+        (0i64, "\"0\""), (-9007199254740992, "\"-9007199254740992\""), (9007199254740993, "\"9007199254740993\""),
+        (std.i64.MAX, "\"9223372036854775807\""), (std.i64.MIN, "\"-9223372036854775808\""),
     ] {
         assert written({ mut j => j.quoted_i64(v) }) == said
     }
+    assert written({ mut j => j.quoted_u64(std.u64.MAX) }) == "\"18446744073709551615\""
 }
 
 test "strings are escaped as serde_json does" {
@@ -43,6 +44,21 @@ test "nothing is added over the limit" {
     j.string("abcdef")
     assert j.is_over()
     let len = j.text().len
+    let first = false
     j.string("abcdef")
+    j.raw("abcdef")
+    j.next(mut first)
+    j.i64(-1)
+    j.u64(1)
+    j.f64(1.5)
+    j.quoted_i64(-1)
+    j.quoted_u64(1)
+    j.quoted_guid(uasset.Guid { a: 1, b: 2, c: 3, d: 4 })
     assert j.text().len == len
+}
+
+test "a number that JSON cannot say is null" {
+    for (v, said) in [(std.f64.from_bits(0x7FF0_0000_0000_0000), "null"), (std.f64.from_bits(0x7FF8_0000_0000_0000), "null"), (0.5, "0.5")] {
+        assert written({ mut j => j.maybe_f64(v) }) == said
+    }
 }

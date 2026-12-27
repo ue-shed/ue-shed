@@ -1,11 +1,11 @@
-// Times both WebAssembly readers from a package's bytes to the DataTable JSON as a string. Packages
-// without a readable table are left out.
-//   node tables-speed.mjs --rust <wasm-pack nodejs folder> --list <file> name=<tables.wasm> ...
+// Times both WebAssembly readers from a package's bytes to JSON as a string. Packages that Rust
+// refuses are left out. `--operation` is `inspect` or `table`.
+//   node answers-speed.mjs --rust <wasm-pack nodejs folder> --list <file> name=<inspection.wasm> ...
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createBloodTableReader } from "../../../packages/uasset-inspection-wasm/src/blood-tables.js";
+import { createBloodReader } from "../../../packages/uasset-inspection-wasm/src/blood-reader.js";
 import { DEFAULT_LIMITS } from "../../../packages/uasset-inspection-wasm/src/runtime.js";
 
 const { values: options, positionals } = parseArgs({
@@ -13,21 +13,28 @@ const { values: options, positionals } = parseArgs({
 	options: {
 		rust: { type: "string" },
 		list: { type: "string" },
+		operation: { type: "string", default: "inspect" },
 		rounds: { type: "string", default: "9" },
 		"batch-ms": { type: "string", default: "300" }
 	}
 });
 const rust = createRequire(import.meta.url)(resolve(options.rust, "uasset_inspection_wasm.js"));
 const readers = [
-	{ name: "rust", read: (path, bytes) => rust.extract_authoring_table(path, bytes) },
+	{
+		name: "rust",
+		read: options.operation === "table" ? rust.extract_authoring_table : rust.inspect
+	},
 	...positionals.map((word) => {
 		const split = word.indexOf("=");
-		const reader = createBloodTableReader(
+		const reader = createBloodReader(
 			new WebAssembly.Module(readFileSync(word.slice(split + 1)))
 		);
 		return {
 			name: word.slice(0, split),
-			read: (path, bytes) => reader.read(path, bytes, DEFAULT_LIMITS)
+			read: (path, bytes) =>
+				options.operation === "table"
+					? reader.readTable(path, bytes, DEFAULT_LIMITS)
+					: reader.inspect(path, bytes, DEFAULT_LIMITS)
 		};
 	})
 ].map((reader) => ({ ...reader, samples: [], times: 1 }));
@@ -62,7 +69,7 @@ for (let round = 0; round < Number(options.rounds); round += 1) {
 		reader.samples.push(pass(reader));
 	}
 }
-console.log(`${packages.length} tables, ${input} bytes in, ${output} characters out`);
+console.log(`${packages.length} packages, ${input} bytes in, ${output} characters out`);
 console.table(
 	readers.map(({ name, samples }) => {
 		const sorted = samples.toSorted((a, b) => a - b);

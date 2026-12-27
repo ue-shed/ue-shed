@@ -1,0 +1,29 @@
+/// The reader for C and WebAssembly.
+///
+/// An answer's length is not known ahead and an exported function cannot return text. So reading returns a
+/// ticket, which tells the length and is then traded for the text.
+namespace inspection
+
+/// Reads the DataTable of a package. Like [[inspection_package]], returns the ticket for the answer, which
+/// must be given to `inspection_take` once.
+@export("inspection_table")
+pub fn inspection_table(input: [u8], path: [u8], max_input: u32, max_output: u32) -> u64 {
+    std.hot.box_new(table(input, path, Limits { input: max_input.to_u64(), output: max_output.to_u64() }))
+}
+
+/// Reads everything in a package.
+@export("inspection_package")
+pub fn inspection_package(input: [u8], path: [u8], max_input: u32, max_output: u32) -> u64 {
+    std.hot.box_new(inspect(input, path, Limits { input: max_input.to_u64(), output: max_output.to_u64() }))
+}
+
+/// How many bytes the answer has.
+@export("inspection_len")
+pub fn inspection_len(ticket: u64) -> u32 { std.hot.with_box(ticket, { text: std.bytes.Bytes => text.len().to_u32() }) }
+
+/// Copies the answer, in UTF-8, to `out`, which has exactly its length, and forgets it.
+@export("inspection_take")
+pub fn inspection_take(ticket: u64, mut out: [u8]) {
+    let text: std.bytes.Bytes = std.hot.box_into_inner(ticket)
+    let _ = out.copy_from(text.view_of())
+}

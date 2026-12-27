@@ -1,0 +1,7 @@
+/// Reads saved packages as the JSON that UE Shed's hosts take from `crates/uasset-inspection`.
+Package {
+    name: "inspection"
+    deps: [Dep { name: "uasset", caps: [] }]
+    caps: []
+    ffi: Ffi { symbols: ["inspection_*"] }
+}

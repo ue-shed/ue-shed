@@ -1,4 +1,4 @@
-// Compares the DataTable answers of the Rust (wasm-pack nodejs folder) and Blood (tables.wasm)
+// Compares the answers of the Rust (wasm-pack nodejs folder) and Blood (inspection.wasm)
 // readers, byte for byte. `--damage` reads that many damaged copies of every package too, and
 // `--keep` saves those that the readers disagree on.
 import assert from "node:assert/strict";
@@ -6,7 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { createBloodTableReader } from "../../../packages/uasset-inspection-wasm/src/blood-tables.js";
+import { createBloodReader } from "../../../packages/uasset-inspection-wasm/src/blood-reader.js";
 import {
 	createRuntime,
 	DEFAULT_LIMITS
@@ -25,7 +25,7 @@ const { values: options } = parseArgs({
 });
 const rust = createRequire(import.meta.url)(resolve(options.rust, "uasset_inspection_wasm.js"));
 const library = new WebAssembly.Module(readFileSync(options.blood));
-const blood = createBloodTableReader(library);
+const blood = createBloodReader(library);
 
 let state = Number(options.seed) >>> 0;
 function random(below) {
@@ -35,6 +35,11 @@ function random(below) {
 function damaged(bytes) {
 	if (random(4) === 0) return bytes.slice(0, random(bytes.length));
 	const copy = bytes.slice();
+	if (random(8) === 0) {
+		// Names and texts full of quotes, which JSON has to escape.
+		const letter = "aeinorst".charCodeAt(random(8));
+		return copy.map((byte) => (byte === letter ? 0x22 : byte));
+	}
 	if (random(2) === 0) {
 		for (let left = 1 + random(40); left > 0; left -= 1) {
 			const at = random(Math.max(1, copy.length - 8));
@@ -48,8 +53,10 @@ function damaged(bytes) {
 	return copy;
 }
 
-const counts = { ok: 0, partial: 0, error: 0 };
-const kinds = {};
+const operations = [
+	{ name: "inspect", rust: rust.inspect, blood: blood.inspect },
+	{ name: "table", rust: rust.extract_authoring_table, blood: blood.readTable }
+].map((it) => ({ ...it, counts: { ok: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
 let differ = 0;
 let crashed = 0;
 function answer(read) {
@@ -60,13 +67,18 @@ function answer(read) {
 	}
 }
 function compare(name, bytes, limits = DEFAULT_LIMITS) {
+	for (const operation of operations) compareOne(operation, name, bytes, limits);
+}
+function compareOne(operation, name, bytes, limits) {
+	const { counts, kinds } = operation;
 	rust.set_limits(limits.maxInputBytes, limits.maxOutputBytes);
-	const expected = answer(() => rust.extract_authoring_table(name, bytes));
-	const actual = answer(() => blood.read(name, bytes, limits));
+	const expected = answer(() => operation.rust(name, bytes));
+	const actual = answer(() => operation.blood(name, bytes, limits));
 	if (actual.startsWith("threw")) crashed += 1;
 	if (expected.startsWith("threw")) throw new Error(`Rust ${expected} on ${name}`);
 	const { status, kind } = JSON.parse(expected);
 	counts[status] += 1;
+	operation.characters += expected.length;
 	if (kind !== undefined) kinds[kind] = (kinds[kind] ?? 0) + 1;
 	if (expected === actual) return;
 	differ += 1;
@@ -76,7 +88,9 @@ function compare(name, bytes, limits = DEFAULT_LIMITS) {
 	let at = 0;
 	while (expected[at] === actual[at]) at += 1;
 	const from = Math.max(0, at - 90);
-	console.log(`${name} differs at ${at}\n  rust  ${expected.slice(from, at + 90)}`);
+	console.log(
+		`${operation.name} of ${name} differs at ${at}\n  rust  ${expected.slice(from, at + 90)}`
+	);
 	console.log(`  blood ${actual.slice(from, at + 90)}`);
 }
 
@@ -94,7 +108,7 @@ function compareRuntime(path, bytes) {
 	compare("", bytes);
 	compare('quote " and \u{1f600}\u0001\u007f.uasset', bytes);
 	const usual = createRuntime(rust);
-	const switched = createRuntime(rust, { authoringTables: library });
+	const switched = createRuntime(rust, { blood: library });
 	assert.deepEqual(
 		switched.extractAuthoringTable(path, bytes),
 		usual.extractAuthoringTable(path, bytes)
@@ -102,6 +116,7 @@ function compareRuntime(path, bytes) {
 	assert.deepEqual(switched.inspect(path, bytes), usual.inspect(path, bytes));
 	const [handle, usualHandle] = [switched, usual].map((it) => it.openPackage(path, bytes));
 	assert.deepEqual(handle.extractAuthoringTable(), usualHandle.extractAuthoringTable());
+	assert.deepEqual(handle.inspect(), usualHandle.inspect());
 	handle.free();
 	usualHandle.free();
 	assert.throws(() => handle.extractAuthoringTable(), /has been freed/);
@@ -114,5 +129,8 @@ for (const path of paths) {
 	for (let i = 0; i < Number(options.damage); i += 1) compare(`${path}#${i}`, damaged(bytes));
 	read += 1;
 }
-console.log(JSON.stringify({ packages: paths.length, read, ...counts, kinds, differ, crashed }));
+for (const { name, counts, kinds, characters } of operations) {
+	console.log(JSON.stringify({ name, ...counts, kinds, characters }));
+}
+console.log(JSON.stringify({ packages: paths.length, read, differ, crashed }));
 process.exitCode = differ === 0 && read === paths.length ? 0 : 1;

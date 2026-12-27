@@ -1,67 +1,32 @@
-/// The whole answer for a package: the table in it, or why there is none.
-namespace tables
+/// The answer to `extractAuthoringTable`: the table in a package, or why there is none.
+namespace inspection
 
-/// What a caller allows. It cannot raise the numbers of exports and items.
-@derive(Copy)
-pub struct Limits { pub input: u64, pub output: u64 }
-
-priv const MAX_EXPORTS: u32 = 100_000
 priv const MAX_ITEMS: u64 = 1_000_000
 
 /// The release of the reader whose answers these are, `crates/uasset-inspection`.
 priv const VERSION: str = "0.36.0"
 
-/// The key only has to be secret where somebody else chooses the files and waits for the result.
-priv const HOST_KEY: std.crypto.SipKey = std.crypto.SipKey.from_bytes([7; 16])
-
-/// Why there is no table.
-priv struct Refusal {
-    /// `.None` is a package that the snapshot has no words for.
-    kind: Option<uasset.Kind>
-    message: str
-}
-
 /// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
-pub fn snapshot(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
+pub fn table(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
     read(input, path, limits) catch { refusal => refuse(path, refusal, limits) }
 }
 
 priv fn read(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
-    if input.len > limits.input {
-        fail Refusal { kind: .Some(.ResourceLimit), message: "input size ${input.len} exceeds the WASM limit of ${limits.input} bytes" }
-    }
-    let d = uasset.Decoder.new(HOST_KEY)
-    let opened = try open(mut d.pack, input)
-    if opened is .Err(f) {
-        let scene = uasset.Scene { input, names: d.pack.names, pool: d.pack.names.pool, object: "" }
-        fail Refusal { kind: .Some(f.fault.kind()), message: scene.detail(f, []) }
-    }
-    if opened is .Ok(false) {
-        let count = d.pack.summary.exports.count
-        fail Refusal { kind: .Some(.ResourceLimit), message: "export count $count exceeds the WASM limit of $MAX_EXPORTS" }
-    }
+    let d = open(input, limits)?
     if d.pack.summary.versions.legacy_ue3 is .None {
-        fail Refusal { kind: .None, message: "inspection package version is missing legacy_ue3" }
+        fail Refusal.new(.None, "inspection package version is missing legacy_ue3")
     }
     let found = Found.new(limits)
     found.read_exports(mut d, input)
     found.read_metadata(d, input)
-    if found.tables == 0 { fail Refusal { kind: .Some(.UnsupportedCapability), message: "package contains no supported DataTable export" } }
-    if found.tables > 1 { fail Refusal { kind: .Some(.UnsupportedCapability), message: "package contains more than one DataTable export" } }
+    if found.tables == 0 { fail Refusal.new(.Some(.UnsupportedCapability), "package contains no supported DataTable export") }
+    if found.tables > 1 { fail Refusal.new(.Some(.UnsupportedCapability), "package contains more than one DataTable export") }
     if found.rows.items > MAX_ITEMS {
-        fail Refusal { kind: .Some(.ResourceLimit), message: "authoring projection item count exceeds the WASM limit" }
+        fail Refusal.new(.Some(.ResourceLimit), "authoring projection item count exceeds the WASM limit")
     }
     let answer = found.answer(d.pack, input, path, limits)
-    if found.rows.json.is_over() || answer.is_over() { fail Refusal { kind: .Some(.ResourceLimit), message: "serialized projection exceeds the WASM limit" } }
+    if found.rows.json.is_over() || answer.is_over() { fail Refusal.new(.Some(.ResourceLimit), "serialized projection exceeds the WASM limit") }
     answer.finish()
-}
-
-/// Reads the package's tables. `false` when it has more exports than allowed, which are not read then.
-priv fn open(mut p: uasset.Package, input: [u8]) -> bool fails { uasset.Failure } {
-    p.read_summary(input, input.len)?
-    if p.summary.exports.count > MAX_EXPORTS { return false }
-    p.read_tables(input, input.len)?
-    true
 }
 
 /// What the exports gave so far.
@@ -95,7 +60,7 @@ priv fn Found.read_exports(mut f: Found, mut d: uasset.Decoder, input: [u8]) {
             }
             .Ok(_) => {}
             .Err(failure) => {
-                let object = f.export_path(d.pack, input, i)
+                let object = export_path(d.pack, input, i)
                 let scene = uasset.Scene { input, names: d.pack.names, pool: d.doc.pool, object }
                 f.problem(failure.fault.kind(), scene.message(failure, d.doc.trail.active()), object)
             }
@@ -127,7 +92,7 @@ priv fn Found.problem(mut f: Found, kind: uasset.Kind, message: [u8], path: [u8]
 }
 
 priv fn Found.table(mut f: Found, d: uasset.Decoder, input: [u8], export: u32, t: uasset.DataTable) {
-    let object = f.export_path(d.pack, input, export)
+    let object = export_path(d.pack, input, export)
     f.head.raw(if t.composite { "\"kind\":\"composite_data_table\",\"objectPath\":" } else { "\"kind\":\"data_table\",\"objectPath\":" })
     f.head.string(object)
     f.head.raw(",\"rowStruct\":")
@@ -139,7 +104,7 @@ priv fn Found.table(mut f: Found, d: uasset.Decoder, input: [u8], export: u32, t
         f.reference(d.pack, input, parent)
     }
     f.head.raw("],\"rows\":[")
-    f.rows.write(d, input, t, object)
+    f.rows.write(d, input, export, t)
 }
 
 /// The path of a reference in the table's fields, empty when it has none.
@@ -148,14 +113,6 @@ priv fn Found.reference(mut f: Found, p: uasset.Package, input: [u8], index: uas
     if index.is_null() || !p.push_path(input, index, mut f.path) { f.path.clear() }
     f.head.string(f.path.view_of())
 }
-
-priv fn Found.export_path(mut f: Found, p: uasset.Package, input: [u8], export: u32) -> str {
-    f.path.clear()
-    let _ = p.push_path(input, uasset.PackageIndex.of_export(export), mut f.path)
-    std.text.from_utf8_lossy(f.path.view_of())
-}
-
-priv fn package_name(p: uasset.Package, input: [u8]) -> [u8] from { p, input } { p.summary.package_name.bytes(input, p.names.pool) }
 
 priv fn Found.answer(f: Found, p: uasset.Package, input: [u8], path: [u8], limits: Limits) -> Json {
     let is_partial = f.rows.is_partial || !f.no_problems

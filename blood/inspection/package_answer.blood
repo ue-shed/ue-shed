@@ -1,0 +1,190 @@
+/// The answer to `inspect`: everything in a package, as version 8 of the inspection contract.
+namespace inspection
+
+/// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
+pub fn inspect(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
+    read_package(input, path, limits) catch { refusal => refuse_package(path, refusal, limits) }
+}
+
+priv fn read_package(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
+    let d = open(input, limits)?
+    let w = Writer.new(limits.output)
+    let problems = Problems { json: Json.new(limits.output), none: true }
+    w.json.raw("{\"schema_version\":8")
+    w.metadata(d.pack, input, mut problems)
+    w.json.raw(",\"path\":")
+    w.json.string(path)
+    w.json.raw(",\"package\":")
+    w.summary(d.pack, input)
+    w.json.raw(",\"assets\":[")
+    let first = true
+    d.begin(input)
+    for i in 0..d.pack.exports.len() {
+        // Nobody will see what follows.
+        if w.json.is_over() { break }
+        let read = try d.export(input, i)
+        match read {
+            .Ok(.Some(asset)) => {
+                w.json.next(mut first)
+                w.asset(Source.of(d, input, i), asset)
+            }
+            .Ok(.None) => {}
+            .Err(failure) => {
+                let object = export_path(d.pack, input, i)
+                let scene = uasset.Scene { input, names: d.pack.names, pool: d.doc.pool, object }
+                let class = d.pack.exports.links[i].class
+                w.word.clear()
+                let has_class = !class.is_null() && d.pack.push_path(input, class, mut w.word)
+                let steps = d.doc.trail.active()
+                problems.add(object, if has_class { .Some(w.word.view_of()) } else { .None }, failure, scene.message(failure, steps), scene.path(failure, steps))
+            }
+        }
+        d.clear()
+    }
+    w.json.raw("],\"status\":")
+    if problems.none { w.json.raw("\"ok\"}") } else {
+        w.json.raw("\"partial\",\"decode_errors\":[")
+        w.json.append(problems.json)
+        w.json.raw("]}")
+    }
+    if w.json.is_over() || problems.json.is_over() { fail Refusal.new(.Some(.ResourceLimit), "serialized inspection exceeds the WASM limit") }
+    w.json.finish()
+}
+
+/// The elements of the list of what could not be read.
+priv struct Problems { json: Json, none: bool }
+
+priv fn Problems.add(mut p: Problems, object: [u8], class: Option<[u8]>, f: uasset.Failure, message: [u8], field: [u8]) {
+    p.json.next(mut p.none)
+    p.json.raw("{\"object_path\":")
+    p.json.string(object)
+    if class is .Some(name) {
+        p.json.raw(",\"class_path\":")
+        p.json.string(name)
+    }
+    p.json.raw(",\"kind\":\"")
+    p.json.raw(f.fault.kind().code())
+    p.json.raw("\",\"message\":")
+    p.json.string(message)
+    if !f.fault.is_sentence() {
+        p.json.raw(",\"field\":")
+        p.json.string(field)
+        if f.position() is .Some(at) {
+            p.json.raw(",\"offset\":")
+            p.json.u64(at)
+        }
+    }
+    p.json.raw("}")
+}
+
+priv fn Writer.metadata(mut w: Writer, p: uasset.Package, input: [u8], mut problems: Problems) {
+    let m = uasset.Metadata.new(HOST_KEY)
+    let read = try m.read(p, input)
+    match read {
+        .Ok(present) => {
+            let root = m.notes[m.root.to_u64()..]
+            if !present || (root.is_empty() && m.objects.is_empty()) { return }
+            w.json.raw(",\"metadata\":{\"root\":")
+            w.notes(m, root, input)
+            w.json.raw(",\"objects\":{")
+            let first = true
+            for object in m.objects {
+                w.json.next(mut first)
+                w.json.string(object.path.bytes(input, m.pool))
+                w.json.raw(":")
+                w.notes(m, m.notes[object.from.to_u64()..object.to.to_u64()], input)
+            }
+            w.json.raw("}}")
+        }
+        .Err(failure) => {
+            let scene = uasset.Scene { input, names: p.names, pool: m.pool, object: "" }
+            problems.add(package_name(p, input), .None, failure, scene.error(failure, []), scene.path(failure, []))
+        }
+    }
+}
+
+priv fn Writer.notes(mut w: Writer, m: uasset.Metadata, notes: [uasset.Note], input: [u8]) {
+    w.json.raw("{")
+    let first = true
+    for note in notes {
+        w.json.next(mut first)
+        w.json.string(note.key.bytes(input, m.pool))
+        w.json.raw(":")
+        w.json.string(note.value.bytes(input, m.pool))
+    }
+    w.json.raw("}")
+}
+
+priv fn Writer.summary(mut w: Writer, p: uasset.Package, input: [u8]) {
+    let s: view uasset.Summary = p.summary
+    w.json.raw("{\"name\":")
+    w.json.string(package_name(p, input))
+    w.json.raw(",\"version\":{\"legacy_file\":")
+    w.json.i64(s.versions.legacy_file.to_i64())
+    w.json.raw(",\"legacy_ue3\":")
+    if s.versions.legacy_ue3 is .Some(version) { w.json.i64(version.to_i64()) } else { w.json.raw("null") }
+    w.json.raw(",\"ue4\":")
+    w.json.i64(s.versions.ue4.to_i64())
+    w.json.raw(",\"ue5\":")
+    w.json.i64(s.versions.ue5.to_i64())
+    w.json.raw(",\"licensee\":")
+    w.json.i64(s.versions.licensee.to_i64())
+    w.json.raw("},\"package_flags\":")
+    w.json.u64(s.versions.flags.to_u64())
+    w.json.raw(",\"summary_size\":")
+    w.json.u64(s.len.to_u64())
+    w.json.raw(",\"total_header_size\":")
+    w.json.u64(s.header_size.to_u64())
+    w.json.raw(",\"names\":{\"count\":")
+    w.table_at(s.names)
+    if s.soft_object_paths is .Some(table) {
+        w.json.raw("},\"soft_object_paths\":{\"count\":")
+        w.table_at(table)
+        w.json.raw(",\"parsed_count\":")
+        w.json.u64(p.soft_paths.len())
+    }
+    w.json.raw("},\"imports\":{\"count\":")
+    w.table_at(s.imports)
+    w.json.raw("},\"exports\":{\"count\":")
+    w.table_at(s.exports)
+    w.json.raw("}}")
+}
+
+priv fn Writer.table_at(mut w: Writer, t: uasset.TableAt) {
+    w.json.u64(t.count.to_u64())
+    w.json.raw(",\"offset\":")
+    w.json.u64(t.offset.to_u64())
+}
+
+priv fn refuse_package(path: [u8], refusal: Refusal, limits: Limits) -> std.bytes.Bytes {
+    let whole = refusal_text(path, refusal, limits)
+    if !whole.is_over() { return whole.finish() }
+    // Without what the package or the caller may have made too long.
+    let over = Refusal.new(.Some(.ResourceLimit), "serialized inspection exceeds the WASM limit")
+    if !(refusal.place is .None) {
+        let shorter = refusal_text(path, over, limits)
+        if !shorter.is_over() { return shorter.finish() }
+    }
+    refusal_text([], over, Limits { input: 0, output: 1000 }).finish()
+}
+
+priv fn refusal_text(path: [u8], refusal: Refusal, limits: Limits) -> Json {
+    let j = Json.new(limits.output)
+    j.raw("{\"schema_version\":8,\"status\":\"error\",\"path\":")
+    j.string(path)
+    j.raw(",\"kind\":\"")
+    match refusal.kind {
+        .Some(kind) => j.raw(kind.code()),
+        .None => j.raw("internal"),
+    }
+    j.raw("\",\"message\":")
+    j.string(refusal.message)
+    j.raw(",\"field\":")
+    if refusal.place is .Some(place) {
+        j.string(place.field)
+        j.raw(",\"offset\":")
+        if place.offset is .Some(at) { j.u64(at) } else { j.raw("null") }
+    } else { j.raw("null,\"offset\":null") }
+    j.raw("}")
+    j
+}

@@ -1,6 +1,6 @@
 // @ts-check
 
-import { createBloodTableReader } from "./blood-tables.js";
+import { createBloodReader } from "./blood-reader.js";
 
 /** @typedef {import("./types.d.ts").RuntimeLimits} RuntimeLimits */
 /** @typedef {import("./types.d.ts").RuntimeOptions} RuntimeOptions */
@@ -203,27 +203,28 @@ function decodeResult(operation, raw, schemaVersion, maxOutputBytes) {
 	return value;
 }
 
-/** Who reads DataTables: the module a host supplied, or else the binding itself. */
-/** @type {(binding: WasmBinding, limits: RuntimeLimits, module?: WebAssembly.Module) => BytesCall} */
-const tableReader = (binding, limits, module) => {
-	if (module === undefined) {
-		return (path, input) =>
-			withLimits(binding, limits, () => binding.extract_authoring_table(path, input));
-	}
-	const blood = createBloodTableReader(module);
-	return (path, input) => blood.read(path, input, limits);
+/** @typedef {{ inspect: BytesCall, readTable: BytesCall }} Reader */
+
+/** @type {(limits: RuntimeLimits, module?: WebAssembly.Module) => Reader | undefined} */
+const bloodReader = (limits, module) => {
+	if (module === undefined) return undefined;
+	const blood = createBloodReader(module);
+	return {
+		inspect: (path, input) => blood.inspect(path, input, limits),
+		readTable: (path, input) => blood.readTable(path, input, limits)
+	};
 };
 
 /**
  * @param {WasmBinding} binding
  * @param {RuntimeLimits} limits
- * @param {BytesCall | undefined} readTable
+ * @param {Reader | undefined} blood
  * @returns {PackageHandle}
  */
 function createPackageHandle(
 	binding,
 	limits,
-	readTable,
+	blood,
 	/** @type {string} */ path,
 	/** @type {Uint8Array} */ bytes
 ) {
@@ -236,7 +237,7 @@ function createPackageHandle(
 	}
 	const raw = withLimits(binding, limits, () => new binding.ParsedPackage(path, input));
 	// The binding has its own copy, so the caller may change the bytes after opening.
-	let kept = readTable === undefined ? undefined : input.slice();
+	let kept = blood === undefined ? undefined : input.slice();
 	let freed = false;
 	/** @returns {void} */
 	function free() {
@@ -270,7 +271,14 @@ function createPackageHandle(
 	}
 	return Object.freeze({
 		inspect() {
-			return invoke("inspect", () => raw.inspect(), 8);
+			return invoke(
+				"inspect",
+				() =>
+					blood !== undefined && kept !== undefined
+						? blood.inspect(path, kept)
+						: raw.inspect(),
+				8
+			);
 		},
 		extractText() {
 			return invoke("extractText", () => raw.extractText(), 1);
@@ -282,8 +290,8 @@ function createPackageHandle(
 			return invoke(
 				"extractAuthoringTable",
 				() =>
-					readTable !== undefined && kept !== undefined
-						? readTable(path, kept)
+					blood !== undefined && kept !== undefined
+						? blood.readTable(path, kept)
 						: raw.extractAuthoringTable(),
 				1
 			);
@@ -320,23 +328,23 @@ export function createRuntime(binding, options = undefined) {
 	) {
 		throw new WasmProtocolError("initialization", "the generated binding is missing an export");
 	}
-	const readTable = tableReader(binding, limits, options?.authoringTables);
-	const handleTable = options?.authoringTables === undefined ? undefined : readTable;
+	const blood = bloodReader(limits, options?.blood);
+	/** @type {Reader} */
+	const reader = blood ?? {
+		inspect: (path, input) => withLimits(binding, limits, () => binding.inspect(path, input)),
+		readTable: (path, input) =>
+			withLimits(binding, limits, () => binding.extract_authoring_table(path, input))
+	};
 	return Object.freeze({
 		limits,
 		openPackage(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			return createPackageHandle(binding, limits, handleTable, path, bytes);
+			return createPackageHandle(binding, limits, blood, path, bytes);
 		},
 		inspect(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
 			const input = assertInputBytes(bytes, limits.maxInputBytes);
 			return /** @type {InspectionResult} */ (
 				/** @type {unknown} */ (
-					decodeResult(
-						"inspect",
-						withLimits(binding, limits, () => binding.inspect(path, input)),
-						8,
-						limits.maxOutputBytes
-					)
+					decodeResult("inspect", reader.inspect(path, input), 8, limits.maxOutputBytes)
 				)
 			);
 		},
@@ -413,7 +421,7 @@ export function createRuntime(binding, options = undefined) {
 				/** @type {unknown} */ (
 					decodeResult(
 						"extractAuthoringTable",
-						readTable(path, input),
+						reader.readTable(path, input),
 						1,
 						limits.maxOutputBytes
 					)

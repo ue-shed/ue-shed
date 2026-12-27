@@ -1,0 +1,331 @@
+/// Property values in the answer to `inspect`.
+namespace inspection
+
+/// Writes what the decoder's document holds.
+struct Writer {
+    json: Json
+    /// For paths that are built when they are written.
+    word: std.bytes.Bytes
+}
+
+fn Writer.new(limit: u64) -> Writer { Writer { json: Json.new(limit), word: std.bytes.Bytes.new() } }
+
+/// What the values of one export refer to.
+@derive(Copy)
+struct Source {
+    read: uasset.Read
+    package: view uasset.Package
+    details: view uasset.Details
+    export: u32
+}
+
+fn Source.of(d: view uasset.Decoder, input: [u8], export: u32) -> Source from { d, input } {
+    Source { read: d.doc.read(input, d.pack.names, d.types), package: d.pack, details: d.details, export }
+}
+
+/// Why a value was not decoded.
+fn Source.why_raw(s: Source, raw: uasset.Raw) -> str {
+    let object = export_path(s.package, s.read.input, s.export)
+    let scene = uasset.Scene { input: s.read.input, names: s.read.names, pool: s.read.doc.pool, object }
+    scene.raw_detail(raw, s.read.doc, s.package)
+}
+
+/// The records of the property stream at node `at`.
+fn Writer.stream_at(mut w: Writer, s: Source, at: u32) {
+    if s.read.value(at) is .Stream(stream) { w.stream(s, stream) } else { w.json.raw("[]") }
+}
+
+priv fn Writer.stream(mut w: Writer, s: Source, stream: uasset.Stream) {
+    w.json.raw("[")
+    let first = true
+    let records = stream
+    while records.next(s.read) is .Some(record) {
+        w.json.next(mut first)
+        w.json.raw("{\"name\":")
+        w.name(s, record.tag.name)
+        w.json.raw(",\"type\":")
+        w.name(s, s.read.types.name(record.tag.type_id))
+        w.json.raw(",")
+        w.value_fields(s, record.value, record.tag.len)
+        w.json.raw("}")
+    }
+    w.json.raw("]")
+}
+
+/// `size` is what a value that was not decoded says of itself: that of its record, or 0 inside another value.
+fn Writer.value(mut w: Writer, s: Source, at: u32, size: u32) {
+    w.json.raw("{")
+    w.value_fields(s, at, size)
+    w.json.raw("}")
+}
+
+/// The fields of a value, in an object that the caller opened: a record's sit beside its name and type.
+priv fn Writer.value_fields(mut w: Writer, s: Source, at: u32, size: u32) {
+    let v = s.read.value(at)
+    match v {
+        .Array(items) => w.items(s, items, "\"value_kind\":\"array\",\"values\":["),
+        .Set(items) => w.items(s, items, "\"value_kind\":\"set\",\"values\":["),
+        .Packed(packed) => {
+            w.json.raw("\"value_kind\":\"array\",\"values\":[")
+            let first = true
+            for i in 0..packed.count {
+                w.json.next(mut first)
+                w.json.raw("{")
+                if packed.get(s.read, i) is .Some(item) { w.single_fields(s, item, 0) }
+                w.json.raw("}")
+            }
+            w.json.raw("]")
+        }
+        .Fixed(fixed) => w.fixed_fields(s, fixed),
+        .FixedItems(items) => {
+            w.json.raw("\"value_kind\":\"array\",\"values\":[")
+            let first = true
+            for i in 0..items.count {
+                w.json.next(mut first)
+                w.json.raw("{")
+                w.fixed_fields(s, items.get(i))
+                w.json.raw("}")
+            }
+            w.json.raw("]")
+        }
+        .Map(entries) => {
+            w.json.raw("\"value_kind\":\"map\",\"entries\":[")
+            let first = true
+            let rest = entries
+            while rest.next(s.read) is .Some(entry) {
+                w.json.next(mut first)
+                w.json.raw("{\"key\":")
+                w.value(s, entry.key, 0)
+                w.json.raw(",\"value\":")
+                w.value(s, entry.value, 0)
+                w.json.raw("}")
+            }
+            w.json.raw("]")
+        }
+        .Stream(stream) => {
+            w.json.raw("\"value_kind\":\"struct\",\"properties\":")
+            w.stream(s, stream)
+        }
+        .Fields(fields) => {
+            w.json.raw("\"value_kind\":\"native_struct\",\"fields\":[")
+            let first = true
+            let rest = fields
+            while rest.next(s.read) is .Some(field) {
+                w.json.next(mut first)
+                w.json.raw("{\"name\":")
+                w.json.string(s.read.text(field.name))
+                w.json.raw(",\"value\":")
+                w.value(s, field.value, 0)
+                w.json.raw("}")
+            }
+            w.json.raw("]")
+        }
+        .Instance(instance) => {
+            w.json.raw("\"value_kind\":\"instanced_struct\",\"struct_type\":")
+            w.object(s, instance.object)
+            w.json.raw(",\"size\":")
+            w.json.u64(instance.len.to_u64())
+            w.json.raw(",\"value\":")
+            if instance.value is .Some(value) { w.value(s, value, instance.len) } else { w.json.raw("null") }
+        }
+        _ => w.single_fields(s, v, size),
+    }
+}
+
+priv fn Writer.items(mut w: Writer, s: Source, items: uasset.Items, open: view str) {
+    w.json.raw(open)
+    let first = true
+    let rest = items
+    while rest.next(s.read) is .Some(at) {
+        w.json.next(mut first)
+        w.value(s, at, 0)
+    }
+    w.json.raw("]")
+}
+
+priv fn Writer.fixed_fields(mut w: Writer, s: Source, value: uasset.Fixed) {
+    match value.value(s.read) {
+        .One(v) => w.single_fields(s, v, 0),
+        .Fields(fields) => {
+            w.json.raw("\"value_kind\":\"native_struct\",\"fields\":[")
+            let first = true
+            let rest = fields
+            while rest.next() is .Some(field) {
+                w.json.next(mut first)
+                w.json.raw("{\"name\":")
+                w.json.string(s.read.text(field.name))
+                w.json.raw(",\"value\":{")
+                w.fixed_fields(s, field.value)
+                w.json.raw("}}")
+            }
+            w.json.raw("]")
+        }
+    }
+}
+
+/// A value without others inside, or a struct of a few numbers.
+priv fn Writer.single_fields(mut w: Writer, s: Source, v: uasset.Value, size: u32) {
+    match v {
+        .Bool(is_true) => w.json.raw(if is_true { "\"value_kind\":\"bool\",\"value\":true" } else { "\"value_kind\":\"bool\",\"value\":false" }),
+        .Int(number) => {
+            w.json.raw("\"value_kind\":\"int\",\"value\":")
+            w.json.i64(number)
+        }
+        .UInt(number) => {
+            w.json.raw("\"value_kind\":\"uint\",\"value\":")
+            w.json.u64(number)
+        }
+        .Float(bits) => {
+            w.json.raw("\"value_kind\":\"float\",\"value\":")
+            w.single(bits)
+        }
+        .Double(bits) => {
+            w.json.raw("\"value_kind\":\"double\",\"value\":")
+            w.double(bits)
+        }
+        .Name(name) => {
+            w.json.raw("\"value_kind\":\"name\",\"value\":")
+            w.name(s, name)
+        }
+        .Enum(name) => {
+            w.json.raw("\"value_kind\":\"enum\",\"value\":")
+            w.name(s, name)
+        }
+        .Str(text) => {
+            w.json.raw("\"value_kind\":\"string\",\"value\":")
+            w.json.string(s.read.text(text))
+        }
+        .FText(text) => {
+            w.json.raw("\"value_kind\":\"text\",\"value\":")
+            w.json.string(s.read.text(text.source))
+            w.history(s, text)
+        }
+        .Vector(v) => {
+            w.json.raw("\"value_kind\":\"vector\",\"x\":")
+            w.double(v.x)
+            w.json.raw(",\"y\":")
+            w.double(v.y)
+            w.json.raw(",\"z\":")
+            w.double(v.z)
+        }
+        .IntPoint { x, y } => {
+            w.json.raw("\"value_kind\":\"int_point\",\"x\":")
+            w.json.i64(x.to_i64())
+            w.json.raw(",\"y\":")
+            w.json.i64(y.to_i64())
+        }
+        .Rotator(v) => {
+            w.json.raw("\"value_kind\":\"rotator\",\"pitch\":")
+            w.double(v.x)
+            w.json.raw(",\"yaw\":")
+            w.double(v.y)
+            w.json.raw(",\"roll\":")
+            w.double(v.z)
+        }
+        .Color(c) => {
+            w.json.raw("\"value_kind\":\"color\",\"r\":")
+            w.json.u64(c.r.to_u64())
+            w.json.raw(",\"g\":")
+            w.json.u64(c.g.to_u64())
+            w.json.raw(",\"b\":")
+            w.json.u64(c.b.to_u64())
+            w.json.raw(",\"a\":")
+            w.json.u64(c.a.to_u64())
+        }
+        .LinearColor(c) => {
+            w.json.raw("\"value_kind\":\"linear_color\",\"r\":")
+            w.single(c.r)
+            w.json.raw(",\"g\":")
+            w.single(c.g)
+            w.json.raw(",\"b\":")
+            w.single(c.b)
+            w.json.raw(",\"a\":")
+            w.single(c.a)
+        }
+        .RowHandle { table, row } => {
+            w.json.raw("\"value_kind\":\"data_table_row_handle\",\"table_object_path\":")
+            w.object(s, table)
+            w.json.raw(",\"row_name\":")
+            w.name(s, row)
+        }
+        .Object(index) => {
+            w.json.raw("\"value_kind\":\"object_ref\",\"value\":")
+            w.object(s, index)
+        }
+        .Guid(guid) => {
+            w.json.raw("\"value_kind\":\"guid\",\"value\":")
+            w.json.quoted_guid(guid)
+        }
+        .SoftPath(text) => {
+            w.json.raw("\"value_kind\":\"soft_object_path\",\"value\":")
+            w.json.string(s.read.text(text))
+        }
+        .ListedPath(index) => {
+            w.json.raw("\"value_kind\":\"soft_object_path\",\"value\":")
+            w.word.clear()
+            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
+            w.json.string(w.word.view_of())
+        }
+        .DateTime(_) => w.not_decoded("decoded native date time; omitted from generic schema v8", size),
+        .FrameRange { .. } => w.not_decoded("decoded native frame range; omitted from generic schema v8", size),
+        .Raw(raw) => w.not_decoded(s.why_raw(raw), size),
+        .Array(_) | .Set(_) | .Map(_) | .Packed(_) | .Fixed(_) | .FixedItems(_) | .Stream(_) | .Fields(_) | .Instance(_) => {
+            // Those have values inside, which only [[Writer.value_fields]] writes.
+            assert false
+        }
+    }
+}
+
+@inline(never)
+priv fn Writer.not_decoded(mut w: Writer, reason: view str, size: u32) {
+    w.json.raw("\"value_kind\":\"raw\",\"reason\":")
+    w.json.string(reason)
+    w.json.raw(",\"size\":")
+    w.json.u64(size.to_u64())
+}
+
+/// Where a text comes from. A formatted one tells that of its format.
+priv fn Writer.history(mut w: Writer, s: Source, text: uasset.FText) {
+    let t = text
+    while t.history == .NamedFormat || t.history == .OrderedFormat {
+        if t.part(s.read, 0) is .Some(at) && s.read.value(at) is .FText(format) { t = format } else { break }
+    }
+    match t.history {
+        .Base => {
+            w.json.raw(",\"history\":\"base\"")
+            w.part(s, t, 0, ",\"namespace\":")
+            w.part(s, t, 1, ",\"key\":")
+            w.part(s, t, 2, ",\"dev_notes\":")
+        }
+        .StringTableEntry => {
+            w.json.raw(",\"history\":\"string_table\"")
+            w.part(s, t, 0, ",\"table_id\":")
+            w.part(s, t, 1, ",\"key\":")
+        }
+        .None | .NamedFormat | .OrderedFormat => w.json.raw(",\"history\":\"none\""),
+    }
+}
+
+priv fn Writer.part(mut w: Writer, s: Source, text: uasset.FText, i: u32, key: view str) {
+    if text.part(s.read, i) is .Some(at) && s.read.value(at) is .Str(part) {
+        w.json.raw(key)
+        w.json.string(s.read.text(part))
+    }
+}
+
+/// The bits of an `f32`, with the digits of the `f64` it converts to.
+fn Writer.single(mut w: Writer, bits: u32) { w.json.maybe_f64(std.f32.from_bits(bits).to_f64()) }
+
+priv fn Writer.double(mut w: Writer, bits: u64) { w.json.maybe_f64(std.f64.from_bits(bits)) }
+
+/// The path of a reference, or null when there is none or it points nowhere.
+priv fn Writer.object(mut w: Writer, s: Source, index: i32) {
+    w.word.clear()
+    if index != 0 && s.package.push_path(s.read.input, uasset.PackageIndex { raw: index }, mut w.word) {
+        w.json.string(w.word.view_of())
+    } else { w.json.raw("null") }
+}
+
+fn Writer.name(mut w: Writer, s: Source, name: uasset.NameRef) {
+    if !w.json.name(s.read.names, s.read.input, name) { w.json.raw("\"<unresolved>\"") }
+}

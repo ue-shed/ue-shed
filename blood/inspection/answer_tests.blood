@@ -1,0 +1,33 @@
+namespace inspection
+
+fn inspected(input: [u8], limits: Limits) -> str { std.text.from_utf8_lossy(inspect(input, "T.uasset", limits).view_of()) }
+
+fn answer(input: [u8], limits: Limits) -> str { std.text.from_utf8_lossy(table(input, "T.uasset", limits).view_of()) }
+
+test "a file that is no package is refused with its path" {
+    assert answer([1, 2, 3, 4, 5], Limits { input: 100, output: 1000 }) ==
+        "{\"schema_version\":1,\"status\":\"error\",\"path\":\"T.uasset\",\"kind\":\"unsupported_format\",\"message\":\"expected package tag 0x9E2A83C1, got 0x04030201\"}"
+}
+
+test "limits are reported, without the path when that has no room" {
+    let too_large = answer([1, 2, 3, 4, 5], Limits { input: 4, output: 1000 })
+    assert std.text.contains(too_large, "input size 5 exceeds the WASM limit of 4 bytes")
+    let no_room = answer([1, 2, 3, 4, 5], Limits { input: 4, output: 10 })
+    assert std.text.contains(no_room, "\"path\":\"\",\"kind\":\"resource_limit\"")
+}
+
+test "inspection says where a file that is no package fails" {
+    assert inspected([1, 2, 3, 4, 5], Limits { input: 100, output: 1000 }) ==
+        "{\"schema_version\":8,\"status\":\"error\",\"path\":\"T.uasset\",\"kind\":\"unsupported_format\",\"message\":\"expected package tag 0x9E2A83C1, got 0x04030201\",\"field\":\"Summary.Tag\",\"offset\":0}"
+}
+
+test "inspection reports limits, without the path when that has no room" {
+    let too_large = inspected([1, 2, 3, 4, 5], Limits { input: 4, output: 1000 })
+    assert std.text.contains(too_large, "input size 5 exceeds the WASM limit of 4 bytes")
+    assert std.text.contains(too_large, "\"field\":null,\"offset\":null}")
+    // The failure's own text has no room, but its path has.
+    let shorter = inspected([1, 2, 3, 4, 5], Limits { input: 100, output: 170 })
+    assert std.text.contains(shorter, "\"path\":\"T.uasset\",\"kind\":\"resource_limit\"")
+    let no_room = inspected([1, 2, 3, 4, 5], Limits { input: 100, output: 10 })
+    assert std.text.contains(no_room, "\"path\":\"\",\"kind\":\"resource_limit\"")
+}

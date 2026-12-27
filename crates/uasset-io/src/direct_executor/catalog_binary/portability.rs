@@ -236,8 +236,9 @@ impl BinaryCatalog {
             &installed,
             catalog.manifest.as_ref(),
         );
-        publish_manifest(&catalog.directory, &manifest)?;
+        // Once publication starts the manifest may name the file even if publishing then fails.
         installed.file.published = true;
+        publish_manifest(&catalog.directory, &manifest)?;
         cleanup_retired_snapshots(&catalog.directory, &manifest);
         catalog.manifest = Some(manifest);
         *catalog.committed.borrow_mut() = None;
@@ -913,6 +914,38 @@ mod tests {
         assert_eq!(scanner.header_reads.get(), 2);
         drop(local);
         fs::remove_dir_all(cache).unwrap();
+    }
+
+    /// A seed whose manifest became visible before publishing failed keeps the base it names.
+    #[test]
+    fn a_seed_whose_publication_is_uncertain_keeps_the_snapshot_its_manifest_names() {
+        let dir = temp_dir("uncertain_seed");
+        let mut scanner = FakeScanner::default();
+        add_pkg(&mut scanner, "Content/A.uasset", 10, 1, "/Game/A", &[], &[]);
+        let id = project_id_for("C:/Source", IndexScope::Content);
+        let mut source = BinaryCatalog::open(&dir.join("source"), &id).unwrap();
+        refresh(
+            &mut source,
+            &scanner,
+            "C:/Source",
+            &crate::cancellation::CancellationToken::new(),
+            |_| {},
+        )
+        .unwrap();
+        let exported = dir.join("export.catalog");
+        source.export_snapshot(&exported, None).unwrap();
+        let cache = dir.join("cache");
+        FAILURE_POINT.with(|point| point.set(Some("manifest_committed")));
+        let result =
+            BinaryCatalog::seed_snapshot(&cache, &id, &[MountPoint::game()], &exported, false);
+        FAILURE_POINT.with(|point| point.set(None));
+        assert!(result.is_err());
+        let recovered = BinaryCatalog::open(&cache, &id).unwrap();
+        assert_eq!(recovered.committed_generation(), Some(Generation::new(1)));
+        assert!(recovered.quarantined_from().is_none());
+        assert_eq!(recovered.all_package_paths().unwrap(), ["Content/A.uasset"]);
+        drop((source, recovered));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -274,7 +274,7 @@ pub(crate) fn an_import_carries_files_whose_times_alone_differ<C: CatalogSnapsho
     assert_matches_a_local_index(&catalog, &make, &local);
     assert_next_refresh_changes_nothing(&mut catalog, &local);
 
-    // Times that match too need no vouching; a listed file is read even then.
+    // Times that match leave nothing to restamp; a listed file is read even then.
     let mut catalog = exported(&make, &seed, &exporter);
     let same = copy(&exporter);
     let summary = completed_summary(&import(&mut catalog, &same, &[], false).expect("import"));
@@ -401,6 +401,39 @@ pub(crate) fn an_import_reads_what_it_cannot_carry<C: CatalogSnapshot>(
             .contains(&"Content/Writable.uasset".to_owned())
     );
     assert_matches_a_local_index(&catalog, &make, &local);
+}
+
+/// A file whose time matches the exporter's gets no pass: a writable one is read when only read-only
+/// files may be carried, and a package is read when its sidecar is listed or writable.
+pub(crate) fn matching_times_do_not_stand_in_for_the_hosts_word<C: CatalogSnapshot>(
+    make: impl Fn() -> C,
+    seed: impl Fn(&C, &[MountPoint]) -> C,
+) {
+    let exporter = import_fixture();
+    let mut local = synced(&exporter);
+    for entry in &mut local.entries {
+        entry.modified_nanos -= SYNC_SHIFT;
+    }
+    local.read_only.remove("Content/Writable.uasset");
+    local.read_only.remove("Content/KeptBundle.ubulk");
+    let read_again = [
+        "Content/KeptBundle.uasset",
+        "Content/SidecarListed.uasset",
+        "Content/Writable.uasset",
+    ];
+    for path in read_again {
+        local.headers.get_mut(path).unwrap().classes = vec![TABLE.to_owned()];
+    }
+    let mut catalog = exported(&make, &seed, &exporter);
+    let changed = ["Content/SidecarListed.uexp"];
+    let events = import(&mut catalog, &local, &changed, true).expect("import");
+    assert_eq!(completed_summary(&events).changed_packages, 3);
+    assert_eq!(local.header_reads.get(), 3);
+    for path in read_again {
+        assert_eq!(classes_of(&catalog, path), vec![TABLE], "{path}");
+    }
+    assert_matches_a_local_index(&catalog, &make, &local);
+    assert_next_refresh_changes_nothing(&mut catalog, &local);
 }
 
 /// An import believes the host: a file it does not list keeps the exporter's entry even when its
@@ -605,6 +638,11 @@ macro_rules! import_conformance_tests {
             #[test]
             fn an_import_reads_what_it_cannot_carry() {
                 conformance::an_import_reads_what_it_cannot_carry($make, $seed);
+            }
+
+            #[test]
+            fn matching_times_do_not_stand_in_for_the_hosts_word() {
+                conformance::matching_times_do_not_stand_in_for_the_hosts_word($make, $seed);
             }
 
             #[test]

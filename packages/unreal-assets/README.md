@@ -144,11 +144,13 @@ snapshot.
 whose size did not change, keeps the exporter's entry until the file next changes and a refresh
 reads it.
 
-Nothing is published until the import commits: a failed or interrupted import leaves the cache as
-it was. A project that already has an index fails with `ProjectIndexAlreadyExists`; refresh it
-instead, or pass `force: true` to replace it with the snapshot. The CLI equivalent is
-`ue-shed project-index import <project> <snapshot> --cache <dir> --changed <file> [--read-only-only]
-[--force] --format json`. Needs a uasset-io v1.29 worker.
+Nothing is published until the import commits: an import that fails or is interrupted before then
+leaves the cache as it was. The result is sent after the commit, so if it is lost (a dropped worker,
+or an output limit too small for it) the import may still have committed: check
+`getProjectIndexStatus` before retrying. A project that already has an index fails with
+`ProjectIndexAlreadyExists`; refresh it instead, or pass `force: true` to replace it with the
+snapshot. The CLI equivalent is `ue-shed project-index import <project> <snapshot> --cache <dir>
+--changed <file> [--read-only-only] [--force] --format json`. Needs a uasset-io v1.29 worker.
 
 ## Query the Project Index
 

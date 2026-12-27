@@ -342,17 +342,19 @@ per line (`\n` or `\r\n`, blank lines skipped), in any case, order and separator
 allowed; an empty file says none do, and paths that name no file are ignored. A path that is
 absolute, names a parent (`..`) or holds a NUL fails the request with `invalid_request` before
 anything is installed. A file of the snapshot's path, kind and size that the list does not name
-keeps its snapshot entry with the local modified time instead of being read; with
-`onlyReadOnly: true`, a writable file is read as well. A package with a sidecar is kept only if
-every file of its bundle is. Every other file is read as a refresh reads it, and plugin headers are
-always read again, since a snapshot carries no mount table to trust them with. `changedPackages`
-counts the packages read, and the change report (with `changes: true`) lists the files not kept
-from the snapshot and the snapshot's files that are gone, relative to the snapshot's generation.
-Nothing is published until the refresh commits: a request that fails or is cancelled leaves the
-cache as it was. An existing index fails the request with `project_index_exists` unless `force` is
-true, and is replaced only when the import commits. If the host wrongly leaves a changed file off
-the list, its entry stays wrong until the file next changes. The worker rejects the operation
-below minor 29, and with `changedPaths`, before `accepted`; `protocol-session` runs it too.
+keeps its snapshot entry with the local modified time instead of being read; with `onlyReadOnly:
+true`, a writable file is read as well. A package with a sidecar is kept only if every file of its
+bundle is. Every other file is read as a refresh reads it, and plugin headers are always read again,
+since a snapshot carries no mount table to trust them with. `changedPackages` counts the packages
+read, and the change report (with `changes: true`) lists the files not kept from the snapshot and
+the snapshot's files that are gone, relative to the snapshot's generation. Nothing is published
+until the refresh commits: a request that fails or is cancelled before then leaves the cache as it
+was. The metrics and result follow the commit, so a request whose response is lost, or exceeds
+`maximumOutputBytes`, may have committed: check `project_index_status` before retrying. An existing
+index fails the request with `project_index_exists` unless `force` is true, and is replaced only
+when the import commits. If the host wrongly leaves a changed file off the list, its entry stays
+wrong until the file next changes. The worker rejects the operation below minor 29, and with
+`changedPaths`, before `accepted`; `protocol-session` runs it too.
 
 ### Active package input budget
 

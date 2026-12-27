@@ -65,6 +65,10 @@ impl ChangedPathSet {
                 break;
             }
             number += 1;
+            // Editors and shells on Windows may start a UTF-8 file with a byte order mark.
+            if number == 1 && line.starts_with(b"\xef\xbb\xbf") {
+                line.drain(..3);
+            }
             if line.last() != Some(&b'\n') && line.len() > MAX_IMPORT_CHANGED_PATH_BYTES {
                 return Err(invalid(number, "is longer than 32,767 bytes"));
             }
@@ -257,6 +261,12 @@ mod tests {
         assert!(ChangedPathSet::from_lines(long.as_bytes()).is_err());
         assert!(ChangedPathSet::from_lines(&b"Content/\xff.uasset\n"[..]).is_err());
         assert_eq!(ChangedPathSet::from_lines(&b""[..]).unwrap().len(), 0);
+        let marked =
+            ChangedPathSet::from_lines("\u{feff}Content/A.uasset\nContent/B.uexp\n".as_bytes())
+                .unwrap();
+        assert_eq!(marked.len(), 2);
+        assert!(marked.contains(split("Content/A.uasset")));
+        assert!(ChangedPathSet::from_lines("\u{feff}C:/A.uasset\n".as_bytes()).is_err());
     }
 
     #[test]

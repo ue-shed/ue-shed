@@ -1250,10 +1250,11 @@ struct Comparison {
 /// Merges the enumeration with the committed entries (both in path order) as the Catalog visits
 /// them: which entries reuse their committed evidence, what changed, and what was removed.
 ///
-/// With `vouching`, an entry whose modified time differs is still carried when the host vouches
-/// for it: same kind and size, not listed as changed, read-only when that is required. A bundle (a
-/// package and its sidecars) is carried whole or not at all: once any of its files is new, gone,
-/// listed or differs otherwise, its vouched files are compared as a walk compares them.
+/// With `vouching`, an entry is carried when the host vouches for it: same kind and size, not listed
+/// as changed, read-only when that is required. Its modified time only decides whether it takes the
+/// local one; a matching time never stands in for the host's word. A bundle (a package and its
+/// sidecars) is carried whole or not at all: once any of its files is new, gone, listed or differs
+/// otherwise, all of it is read again.
 #[expect(
     clippy::too_many_arguments,
     reason = "the comparison reports progress and changes and honours cancellation"
@@ -1285,7 +1286,7 @@ fn compare<C: CatalogSnapshot>(
         changed_packages: 0,
         removed_packages: 0,
     };
-    // Bundles with a file the host cannot vouch for, by stem hash; vouched rows waiting on them.
+    // Bundles with a file the host cannot vouch for, by stem hash; carried rows waiting on them.
     let mut tainted = Vec::new();
     let mut pending = Vec::new();
     let mut completed_packages = 0_u64;
@@ -1304,19 +1305,20 @@ fn compare<C: CatalogSnapshot>(
         // Entries are paired only with the committed entry at their own path.
         let same_file =
             prior.is_some_and(|prior| prior.kind == kind && prior.size == enumerated.size(row));
-        // An import reads every file the host lists, whatever its signature.
-        let listed = vouching.is_some_and(|vouching| vouching.changed.contains(path));
+        let same_time =
+            prior.is_some_and(|prior| prior.modified_nanos == enumerated.modified_nanos(row));
+        // An import goes by the host's word, whatever the file's time; a refresh by its time.
         let unchanged = same_file
-            && !listed
-            && prior.is_some_and(|prior| prior.modified_nanos == enumerated.modified_nanos(row));
-        let vouched = !unchanged
-            && same_file
-            && !listed
-            && vouching
-                .is_some_and(|vouching| !vouching.only_read_only || enumerated.read_only(row));
+            && match vouching {
+                Some(vouching) => {
+                    !vouching.changed.contains(path)
+                        && (!vouching.only_read_only || enumerated.read_only(row))
+                }
+                None => same_time,
+            };
         // A changed file differs on disk; a reused profile or a failed read is re-read
         // without counting as a change.
-        if !unchanged && !vouched {
+        if !unchanged {
             changes.changed(&path);
             if vouching.is_some() {
                 tainted.push(bundle_stem_hash(path));
@@ -1324,7 +1326,7 @@ fn compare<C: CatalogSnapshot>(
         }
         let reuse = prior
             .filter(|prior| {
-                (unchanged || vouched)
+                unchanged
                     && (kind == EntryKind::Sidecar
                         || (prior.header_profile_version == Some(INDEX_PROFILE_VERSION)
                             && !prior.header_failure
@@ -1335,11 +1337,10 @@ fn compare<C: CatalogSnapshot>(
             comparison.changed_packages += 1;
         }
         if vouching.is_some() {
-            let carried = vouched && reuse.is_some();
-            if carried {
+            if reuse.is_some() {
                 pending.push(row as u32);
             }
-            comparison.vouched.push(carried);
+            comparison.vouched.push(reuse.is_some() && !same_time);
         }
         comparison.reuse.push(reuse);
         if kind == EntryKind::Package {

@@ -223,21 +223,24 @@ took 0.44 s and 0.76 s. All of them ended with the local refresh's inventory dig
 refresh read nothing (0.08 s). The synthetic headers are small copies of a few fixtures, so header
 reads cost far less here than in a real project, where the gap is wider.
 
-`changedPackages` counts the packages actually read. With `--changes` the change report lists,
-relative to the snapshot's generation, every file not kept from the snapshot as it was (new,
-listed, resized or kind changed, writable under `--read-only-only`, and the rest of a bundle one
-of these sent to be read) and every snapshot file that is gone. Files kept with a local time are
-not listed, and neither are files read again only because a plugin header or a failed header must
-be (as in any refresh, those are not changes on disk).
+`changedPackages` counts the packages actually read. With `changes: true` (a library and protocol
+option; the CLI has none) the change report lists, relative to the snapshot's generation, every file
+not kept from the snapshot as it was (new, listed, resized or kind changed, writable under
+`--read-only-only`, and the rest of a bundle one of these sent to be read) and every snapshot file
+that is gone. Files kept with a local time are not listed, and neither are files read again only
+because a plugin header or a failed header must be (as in any refresh, those are not changes on
+disk).
 
-Nothing is published until the refresh commits. The snapshot is installed under a new name that
-no manifest names, and the writer holds it in memory as its committed generation; queries and
-other processes keep seeing the cache as it was. A failed or cancelled import deletes the
-installed file and the writer returns to the generation it had (none, or the existing index). An
-existing index fails the import with `project_index_exists` unless `--force` is given, and
-`--force` replaces it only when the import commits; the replaced generation stays on disk as the
-manifest's previous snapshot for readers that still hold it. An import is refused on any index that
-is not a fresh, unrefreshed seed of its own, and it never takes `rebuild` or changed paths.
+Nothing is published until the refresh commits. The snapshot is installed under a new name that no
+manifest names, and the writer holds it in memory as its committed generation; queries and other
+processes keep seeing the cache as it was. A failed or cancelled import deletes the installed file
+and the writer returns to the generation it had (none, or the existing index). An existing index
+fails the import with `project_index_exists` unless `--force` is given, and `--force` replaces it
+only when the import commits; the replaced generation stays on disk as the manifest's previous
+snapshot for readers that still hold it. An import is refused on any index that is not a fresh,
+unrefreshed seed of its own, and it never takes `rebuild` or changed paths. The result is sent after
+the commit, so if it is lost (a dropped worker, or an output limit too small for it) the import may
+still have committed: check the index's status before retrying.
 
 **The host vouches for every file it leaves off the list.** If it wrongly claims a changed file is
 unchanged, and the size happens to match, that file keeps the exporter's entry until the file

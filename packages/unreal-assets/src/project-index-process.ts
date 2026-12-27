@@ -351,7 +351,9 @@ async function writeChangedPaths(paths: ReadonlyArray<string>): Promise<string> 
 		try {
 			for (let start = 0; start < paths.length; start += CHANGED_PATHS_PER_WRITE) {
 				const batch = paths.slice(start, start + CHANGED_PATHS_PER_WRITE);
-				await file.write(batch.join("\n") + "\n", null, "utf8");
+				// Unlike `write`, `writeFile` appends the whole batch or fails: a lost path would
+				// silently vouch for its file.
+				await file.writeFile(batch.join("\n") + "\n", "utf8");
 			}
 		} finally {
 			await file.close();

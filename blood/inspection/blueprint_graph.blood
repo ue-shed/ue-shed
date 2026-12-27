@@ -7,9 +7,10 @@ priv struct End { node: Option<u32>, pin: uasset.Guid }
 
 impl std.SipHash for End {
     fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
-        let node = if x.node is .Some(number) { number.to_u64() + 1 } else { 0 }
-        let first = std.SipHash.sip_hash((x.pin.a.to_u64() << 32 | x.pin.b.to_u64()) ^ node, key)
-        std.SipHash.sip_hash((x.pin.c.to_u64() << 32 | x.pin.d.to_u64()) ^ first, key)
+        // A file chooses all of these numbers. Joining two before they are hashed would let it cancel them.
+        let first = std.SipHash.sip_hash(x.pin.a.to_u64() << 32 | x.pin.b.to_u64(), key)
+        let second = std.SipHash.sip_hash((x.pin.c.to_u64() << 32 | x.pin.d.to_u64()) ^ first, key)
+        std.SipHash.sip_hash((if x.node is .Some(number) { number.to_u64() + 1 } else { 0 }) ^ second, key)
     }
 }
 
@@ -61,6 +62,7 @@ fn Joints.is_new(mut j: Joints, number: u32) -> bool {
 /// `s` is a source of the graph's own export.
 fn Projection.graph(mut p: Projection, mut x: Exports, s: Source, graph: Graph, nodes: Vec<NodeAt>, mut joints: Joints) {
     p.items += 1
+    if !p.goes_on(nodes.len()) { return }
     // Emptying a large map for each small graph would take long.
     joints.directions = std.SecureMap.with_key(HOST_KEY)
     joints.all.clear()
@@ -88,9 +90,11 @@ fn Projection.graph(mut p: Projection, mut x: Exports, s: Source, graph: Graph, 
 
 priv fn Projection.node(mut p: Projection, mut x: Exports, s: Source, node: uasset.GraphNode, mut joints: Joints) {
     p.items += 1
+    let details = (node.pins.len() + s.read.doc.next(node.properties) - node.properties).to_u64()
+    if !p.goes_on(details) { return }
     if s.read.doc.has_raw(node.properties) { p.curve_keys(s, node.properties) }
     if node.tail.len != 0 {
-        p.gap(export_path(s.package, s.read.input, s.export), "native_node_subclass_tail", "${node.tail.len} native subclass bytes remain preserved but undecoded")
+        p.gap(s, uasset.PackageIndex.of_export(s.export), "native_node_subclass_tail", "${node.tail.len} native subclass bytes remain preserved but undecoded")
     }
     p.w.json.raw("{\"object_path\":")
     p.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
@@ -117,11 +121,11 @@ priv fn Projection.node(mut p: Projection, mut x: Exports, s: Source, node: uass
     for i in node.pins.from..node.pins.to {
         if s.details.pins[i] is .Some(pin) {
             p.items += 1
-            p.join(mut x, s, pin, mut joints)
+            if p.goes_on(pin.linked_to.len().to_u64()) { p.join(mut x, s, pin, mut joints) }
             p.w.json.next(mut first)
             p.w.pin(s, pin)
         } else {
-            p.gap(export_path(s.package, s.read.input, s.export), "null_pin", "serialized pin slot ${i - node.pins.from} is null")
+            p.gap(s, uasset.PackageIndex.of_export(s.export), "null_pin", "serialized pin slot ${i - node.pins.from} is null")
         }
     }
     p.w.json.raw("],\"subclass_tail_bytes\":")
@@ -136,11 +140,9 @@ priv fn Projection.join(mut p: Projection, mut x: Exports, s: Source, pin: uasse
         let .Some(target) = link else { continue }
         let far = End { node: x.find(s.package, s.read.input, target.owner), pin: target.id }
         if far.node is .None {
-            p.gap(export_path(s.package, s.read.input, s.export), "unresolved_pin_owner", "pin ${guid_text(pin.id)} has an unresolved linked-node owner")
+            p.gap(s, uasset.PackageIndex.of_export(s.export), "unresolved_pin_owner", "pin ${guid_text(pin.id)} has an unresolved linked-node owner")
         } else if !joints.directions.contains(far) {
-            p.w.word.clear()
-            let _ = s.package.push_path(s.read.input, target.owner, mut p.w.word)
-            p.gap(std.text.from_utf8_lossy(p.w.word.view_of()), "unresolved_linked_pin", "linked pin ${guid_text(target.id)} is not present in this graph")
+            p.gap(s, target.owner, "unresolved_linked_pin", "linked pin ${guid_text(target.id)} is not present in this graph")
         }
         joints.all.push(Joint { near, far })
     }
@@ -154,7 +156,8 @@ priv fn Projection.links(mut p: Projection, x: Exports, s: Source, mut joints: J
     }
     numbers.sort_unstable()
     numbers.dedup()
-    let order = x.by_path(s.package, s.read.input, numbers)
+    // Nobody sees the order when the answer is lost, but links still count once.
+    let order = if p.is_lost() { numbers } else { x.by_path(s.package, s.read.input, numbers, p.limit) }
     grow(mut joints.ranks, x.count())
     for i in 0..order.len() { joints.ranks[order[i]] = i.to_u32() + 1 }
 
@@ -203,7 +206,7 @@ priv fn Projection.curve_keys(mut p: Projection, s: Source, properties: u32) {
         p.w.word.clear()
         if !s.read.names.push_to(s.read.input, record.tag.name, mut p.w.word) { p.w.word.push_str("<unresolved>") }
         let name = std.text.from_utf8_lossy(p.w.word.view_of())
-        p.gap(export_path(s.package, s.read.input, s.export), "undecoded_node_property", "property $name contains native FRichCurveKey fields that are preserved but not projected")
+        p.gap(s, uasset.PackageIndex.of_export(s.export), "undecoded_node_property", "property $name contains native FRichCurveKey fields that are preserved but not projected")
     }
 }
 

@@ -57,6 +57,7 @@ fn guid_text(g: uasset.Guid) -> str {
 }
 
 fn Writer.pin(mut w: Writer, s: Source, pin: uasset.Pin) {
+    if w.json.is_over() { return }
     w.json.raw("{\"id\":")
     w.json.quoted_guid(pin.id)
     w.json.raw(",\"name\":")
@@ -109,6 +110,7 @@ priv fn Writer.pin_refs(mut w: Writer, s: Source, rows: uasset.Rows) {
 }
 
 fn Writer.pin_ref(mut w: Writer, s: Source, r: uasset.PinRef) {
+    if w.json.is_over() { return }
     w.json.raw("{")
     w.word.clear()
     if !r.owner.is_null() && s.package.push_path(s.read.input, r.owner, mut w.word) {

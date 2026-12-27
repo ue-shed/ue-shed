@@ -38,3 +38,14 @@ test "a path is taken once in each graph" {
     j.begin(3)
     assert j.is_new(1) && j.is_new(2)
 }
+
+test "the ends of links hash apart when a pin's id is made from its node's number" {
+    let hashes: Vec<u64> = []
+    for i in 0u32..100 {
+        let end = End { node: .Some(i), pin: uasset.Guid { a: 0, b: i + 1, c: 0, d: 0 } }
+        hashes.push(std.SipHash.sip_hash(end, HOST_KEY))
+    }
+    hashes.sort_u64()
+    hashes.dedup()
+    assert hashes.len() == 100
+}

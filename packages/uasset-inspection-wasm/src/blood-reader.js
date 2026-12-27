@@ -10,7 +10,8 @@ const decoder = new TextDecoder();
 
 /**
  * Answers `inspect`, `extract_authoring_table` and `extract_blueprints` with the Blood parser in place of the Rust one.
- * `module` is the compiled `blood/inspection` library; the JSON is the same.
+ * `module` is the compiled `blood/inspection` library; the JSON is the same, except for a few
+ * damaged packages that the README lists.
  *
  * @param {WebAssembly.Module} module
  */

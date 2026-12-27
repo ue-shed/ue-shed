@@ -35,6 +35,7 @@ fn Source.why_raw(s: Source, raw: uasset.Raw) -> str {
 
 /// The records of the property stream at node `at`.
 fn Writer.stream_at(mut w: Writer, s: Source, at: u32) {
+    if w.json.is_over() { return }
     if s.read.value(at) is .Stream(stream) { w.stream(s, stream) } else { w.json.raw("[]") }
 }
 
@@ -57,6 +58,7 @@ priv fn Writer.stream(mut w: Writer, s: Source, stream: uasset.Stream) {
 
 /// `size` is what a value that was not decoded says of itself: that of its record, or 0 inside another value.
 fn Writer.value(mut w: Writer, s: Source, at: u32, size: u32) {
+    if w.json.is_over() { return }
     w.json.raw("{")
     w.value_fields(s, at, size)
     w.json.raw("}")
@@ -329,6 +331,7 @@ priv fn Writer.double(mut w: Writer, bits: u64) { w.json.maybe_f64(std.f64.from_
 
 /// The path of a reference, or null when there is none or it points nowhere.
 fn Writer.object(mut w: Writer, s: Source, index: i32) {
+    if w.json.is_over() { return }
     w.word.clear()
     if index != 0 && s.package.push_path(s.read.input, uasset.PackageIndex { raw: index }, mut w.word) {
         w.json.string(w.word.view_of())

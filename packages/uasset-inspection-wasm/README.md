@@ -91,9 +91,13 @@ kind vocabulary. Input/output, export and projection-item caps apply.
 
 Experimental: a runtime created with `blood`, the compiled `blood/inspection` library, answers
 `inspect`, `extractAuthoringTable` and `extractBlueprints` with the Blood parser instead and returns
-the same JSON, except that it sorts the diagnostics of unreadable Blueprint nodes. The library is not in this package. Build it in `blood` with `blood build inspection --release --emit
-cdylib --target wasm32-unknown-unknown -o inspection.wasm`. The website uses it when built with
-`VITE_BLOOD_URL` set to where the library is served. `compare-answers.mjs` in
+the same JSON, with three exceptions for damaged or hostile packages. It sorts the diagnostics of
+unreadable Blueprint nodes, which Rust lists in a changing order. Of a package with too many exports
+and broken tables it reports the exports, as Rust's package handle does. And it refuses Blueprints
+whose paths have over 1 GiB of text in all, or whose exports share so many bytes that they would
+fill the memory. The library is not in this package. Build it in `blood` with
+`blood build inspection --release --emit cdylib --target wasm32-unknown-unknown -o inspection.wasm`.
+The website uses it when built with `VITE_BLOOD_URL` set to where the library is served. `compare-answers.mjs` in
 `tools/benchmarks/uasset-decode` compares both.
 
 The envelope contract is published as `contracts/authoring-table.v1.schema.json`; its snapshot

@@ -23,7 +23,7 @@ fn Projection.definition(mut p: Projection, mut x: Exports, mut d: uasset.Decode
     p.w.json.raw("}")
 }
 
-fn Projection.incomplete(mut p: Projection, object: [u8], detail: view str) { p.gap(object, "incomplete_definition", detail) }
+fn Projection.incomplete(mut p: Projection, object: [u8], detail: view str) { p.gap_about(object, "incomplete_definition", detail) }
 
 /// What the property `field` refers to. An absent or null one refers to nothing; anything else that does is a gap.
 priv fn Projection.reference(mut p: Projection, s: Source, stream: u32, field: view str, owner: [u8]) -> Option<uasset.PackageIndex> {
@@ -141,12 +141,16 @@ priv fn Projection.saved_object(mut p: Projection, s: Source, object: uasset.Obj
 }
 
 priv fn Projection.check_object(mut p: Projection, s: Source, object: uasset.Object) {
-    let path = export_path(s.package, s.read.input, s.export)
+    if !p.goes_on((s.read.doc.next(object.properties) - object.properties).to_u64()) { return }
+    let path = p.path_text(s, uasset.PackageIndex.of_export(s.export))
     p.check(s, object.properties, path)
     if object.tail.len != 0 { p.incomplete(path, "${object.tail.len} native object bytes remain undecoded") }
 }
 
 priv fn Projection.write_object(mut p: Projection, s: Source, object: uasset.Object) {
+    let details = s.read.doc.next(object.properties) - object.properties
+    if object.native is .Some(at) { details += s.read.doc.next(at) - at }
+    if !p.goes_on(details.to_u64()) { return }
     p.items += s.record_count(object.properties)
     p.w.json.raw("{")
     if object.native is .Some(at) {
@@ -191,7 +195,7 @@ priv fn Projection.construction_script(mut p: Projection, mut x: Exports, mut d:
         p.w.json.raw("null")
         return
     }
-    let script = Script { path: path_text(d.pack, input, at), components: [], children: [], seats: [] }
+    let script = Script { path: p.path_text(Source.of(d, input, blueprint.export), at), components: [], children: [], seats: [] }
     let number = x.find(d.pack, input, at)
     let object: Option<ObjectAt> = if number is .Some(known) { x.object(mut d, input, known) } else { .None }
     let .Some(saved) = object else {
@@ -205,11 +209,11 @@ priv fn Projection.construction_script(mut p: Projection, mut x: Exports, mut d:
     let pending: Vec<u32> = []
     script.push_children(nodes, mut pending)
     script.push_children(roots, mut pending)
-    while take_last(mut pending) is .Some(next) { p.component(mut x, mut d, input, mut script, next, mut pending) }
+    while take_last(mut pending) is .Some(next) { p.component(mut x, mut d, input, blueprint.export, mut script, next, mut pending) }
 
     let numbers: Vec<u32> = []
     for component in script.components { numbers.push(component.number) }
-    let order = x.by_path(d.pack, input, numbers)
+    let order = x.by_path(d.pack, input, numbers, p.limit)
     p.find_cycles(script, order)
 
     p.w.json.raw("{\"object_path\":")
@@ -223,12 +227,6 @@ priv fn Projection.construction_script(mut p: Projection, mut x: Exports, mut d:
         p.write_component(x, Source.of(d, input, saved.export), script, script.components[script.seats[number] - 1])
     }
     p.w.json.raw("]}")
-}
-
-priv fn path_text(pack: uasset.Package, input: [u8], index: uasset.PackageIndex) -> str {
-    let path = std.bytes.Bytes.new()
-    let _ = pack.push_path(input, index, mut path)
-    std.text.from_utf8_lossy(path.view_of())
 }
 
 priv fn take_last(mut v: Vec<u32>) -> Option<u32> {
@@ -259,10 +257,10 @@ priv fn Script.push_children(script: Script, rows: Option<uasset.Rows>, mut pend
 }
 
 /// Reads one component node and puts its children in `pending`.
-priv fn Projection.component(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], mut script: Script, number: u32, mut pending: Vec<u32>) {
+priv fn Projection.component(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], blueprint: u32, mut script: Script, number: u32, mut pending: Vec<u32>) {
     grow(mut script.seats, x.count())
     if script.seats[number] != 0 { return }
-    let path = path_text(d.pack, input, x.index(number))
+    let path = p.path_text(Source.of(d, input, blueprint), x.index(number))
     let .Some(at) = x.object(mut d, input, number) else {
         script.seats[number] = NO_COMPONENT
         p.incomplete(script.path, "component node $path unavailable")
@@ -277,7 +275,7 @@ priv fn Projection.component(mut p: Projection, mut x: Exports, mut d: uasset.De
         if x.find(d.pack, input, index) is .Some(known) { template = x.object(mut d, input, known) }
         if template is .Some(found) {
             p.check_object(Source.of(d, input, found.export), found.object)
-        } else { p.incomplete(path, "component template ${path_text(d.pack, input, index)} unavailable") }
+        } else { p.incomplete(path, "component template ${p.path_text(Source.of(d, input, at.export), index)} unavailable") }
     }
     let class = p.reference(Source.of(d, input, at.export), fields, "ComponentClass", path)
     script.components.push(Component { number, at, template, class, children })
@@ -379,7 +377,7 @@ priv fn Source.parts_in(s: Source, at: u32) -> u64 {
         }
         .Packed(items) => { count += items.count.to_u64() }
         .Fixed(fixed) => { count = s.parts_of(fixed) }
-        .FixedItems(items) => { for i in 0..items.count { count += s.parts_of(items.get(i)) } }
+        .FixedItems(items) => { if items.count > 0 { count += items.count.to_u64() * s.parts_of(items.get(0)) } }
         .Map(entries) => {
             let rest = entries
             while rest.next(s.read) is .Some(entry) { count += s.parts_in(entry.key) + s.parts_in(entry.value) }

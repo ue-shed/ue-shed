@@ -223,11 +223,11 @@ bytes to the JSON as a string, median of 7 rounds:
 | DataTables of 12 authoring fixtures      |  26.2 ms |      11.5 ms |              16.2 ms |
 | DataTables of 64 in the engines' content | 187.1 ms |      97.4 ms |             121.7 ms |
 | DataTables of 749 of a project           | 341.9 ms |     133.0 ms |             181.0 ms |
-| Blueprints of 150 in a project           |   108 ms |        50 ms |                68 ms |
-| Blueprints of 106 in UE 5.8              |   359 ms |       121 ms |               162 ms |
-| Blueprints of the engines' 749 readable  |   227 ms |        78 ms |                98 ms |
-| Blueprints of 799 that are other assets  |   162 ms |        11 ms |                14 ms |
-| Library, gzip. Rust's answers all seven  | 515.3 KB |     417.1 KB |             331.1 KB |
+| Blueprints of 150 in a project           |  93.2 ms |      42.7 ms |              55.9 ms |
+| Blueprints of 106 in UE 5.8              | 285.2 ms |     102.1 ms |             127.5 ms |
+| Blueprints of the engines' 749 readable  | 207.6 ms |      67.2 ms |              84.3 ms |
+| Blueprints of 799 that are other assets  | 140.5 ms |      10.2 ms |              12.4 ms |
+| Library, gzip. Rust's answers all seven  | 515.3 KB |     422.0 KB |             333.8 KB |
 
 KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other four.
 
@@ -244,7 +244,14 @@ of UE 5.8, the WebAssembly memory is 59 MB for Blood and 86 MB for Rust.
 damaged copies, with errors and limits. For Blueprints that is 1,904 packages of a project and of UE 4.27, 5.7 and 5.8, and
 about 35,000 damaged copies, with two exceptions. Rust lists the nodes that it could not read in an order that changes from call to
 call, and Blood sorts them by path. And of a package with too many exports and broken tables Rust's plain call tells the
-second, but its package handle and Blood the first. Both keep every digit of 64-bit whole numbers.
+second, but its package handle and Blood the first.
+
+Files made to be slow or large are bounded too. One with 60,000 graphs that all list the same nodes is refused after 0.7 s,
+and one with a very long name in every path after 0.4 s; Rust was not done with either in 25 s. Blood refuses Blueprints
+whose paths have over 1 GiB of text in all, and those whose exports share their bytes so often that decoding them would
+fill the memory. No package above reaches either limit.
+
+Both keep every digit of 64-bit whole numbers.
 
 ## Measuring again
 

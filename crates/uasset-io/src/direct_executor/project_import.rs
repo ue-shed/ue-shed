@@ -56,7 +56,11 @@ impl ChangedPathSet {
         let mut number = 0_usize;
         loop {
             line.clear();
-            let read = std::io::Read::take(&mut reader, MAX_IMPORT_CHANGED_PATH_BYTES as u64 + 3)
+            // Room for a line ending and one byte more, which shows a line is too long; the first
+            // line may also hold a byte order mark.
+            let spare = if number == 0 { 6 } else { 3 };
+            let limit = MAX_IMPORT_CHANGED_PATH_BYTES as u64 + spare;
+            let read = std::io::Read::take(&mut reader, limit)
                 .read_until(b'\n', &mut line)
                 .map_err(|error| CoordinatorError::Unavailable {
                     message: format!("cannot read the changed-path list: {error}"),
@@ -267,6 +271,19 @@ mod tests {
         assert_eq!(marked.len(), 2);
         assert!(marked.contains(split("Content/A.uasset")));
         assert!(ChangedPathSet::from_lines("\u{feff}C:/A.uasset\n".as_bytes()).is_err());
+        // The length limit is the same with a mark and without.
+        for mark in ["", "\u{feff}"] {
+            for ending in ["", "\n", "\r\n"] {
+                let list = |length: usize| format!("{mark}{}{ending}", "a".repeat(length));
+                let longest = list(MAX_IMPORT_CHANGED_PATH_BYTES);
+                let set = ChangedPathSet::from_lines(longest.as_bytes()).unwrap();
+                assert_eq!(set.len(), 1);
+                for over in 1..8 {
+                    let long = list(MAX_IMPORT_CHANGED_PATH_BYTES + over);
+                    assert!(ChangedPathSet::from_lines(long.as_bytes()).is_err());
+                }
+            }
+        }
     }
 
     #[test]

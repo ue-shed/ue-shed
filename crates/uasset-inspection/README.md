@@ -60,6 +60,8 @@ for exactly one DataTable or Composite DataTable. `authoring::project_authoring_
 typed inspection evidence, preserving native field order, diagnostic codes, partial coverage,
 special float representations and unavailable schema/fingerprint evidence. The mechanical move
 retains the existing typed-inspection coupling rather than changing native snapshot semantics.
+Whole numbers beyond 2^53 are already rounded in typed inspection evidence, which stores them as
+`f64`; `inspect_authoring_bytes` keeps every digit.
 `saved_inspection` owns that typed projection and its serde models; it projects directly from
 decoded parser values. Optional checkpoint closures allow IO cancellation without a portable
 dependency on cancellation tokens, files, processes or scheduling.

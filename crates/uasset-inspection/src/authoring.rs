@@ -301,22 +301,6 @@ fn asset_error_code(kind: AssetErrorKind) -> &'static str {
     }
 }
 
-fn int_wire_string(value: i64) -> String {
-    if value.unsigned_abs() <= (1_u64 << 53) {
-        value.to_string()
-    } else {
-        (value as f64).to_string()
-    }
-}
-
-fn uint_wire_string(value: u64) -> String {
-    if value <= (1_u64 << 53) {
-        value.to_string()
-    } else {
-        (value as f64).to_string()
-    }
-}
-
 fn authoring_value_from_record_owned(
     package: &Package,
     value: PropertyValue,
@@ -326,13 +310,13 @@ fn authoring_value_from_record_owned(
         PropertyValue::Bool(value) => (AuthoringValue::Bool { value }, false),
         PropertyValue::Int(value) => (
             AuthoringValue::Int {
-                value: int_wire_string(value),
+                value: value.to_string(),
             },
             false,
         ),
         PropertyValue::UInt(value) => (
             AuthoringValue::UInt {
-                value: uint_wire_string(value),
+                value: value.to_string(),
             },
             false,
         ),
@@ -570,13 +554,13 @@ fn authoring_value_from_record_ref(
         PropertyValue::Bool(value) => (AuthoringValue::Bool { value: *value }, false),
         PropertyValue::Int(value) => (
             AuthoringValue::Int {
-                value: int_wire_string(*value),
+                value: value.to_string(),
             },
             false,
         ),
         PropertyValue::UInt(value) => (
             AuthoringValue::UInt {
-                value: uint_wire_string(*value),
+                value: value.to_string(),
             },
             false,
         ),
@@ -1701,6 +1685,31 @@ mod tests {
                 .message
                 .contains("more than one"),
         );
+    }
+
+    #[test]
+    fn whole_numbers_keep_every_digit() {
+        let package = Package::parse(SCALARS).expect("fixture package");
+        for (value, expected) in [
+            (PropertyValue::Int(i64::MAX), "9223372036854775807"),
+            (PropertyValue::Int(i64::MIN), "-9223372036854775808"),
+            (
+                PropertyValue::Int(-9_007_199_254_740_993),
+                "-9007199254740993",
+            ),
+            (PropertyValue::UInt(u64::MAX), "18446744073709551615"),
+            (
+                PropertyValue::UInt(9_007_199_254_740_993),
+                "9007199254740993",
+            ),
+        ] {
+            let (borrowed, _) = authoring_value_from_record_ref(&package, &value, 8);
+            let (owned, _) = authoring_value_from_record_owned(&package, value, 8);
+            for value in [borrowed, owned] {
+                let json = serde_json::to_value(value).expect("integer JSON");
+                assert_eq!(json["value"], expected);
+            }
+        }
     }
 
     #[test]

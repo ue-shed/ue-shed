@@ -265,15 +265,15 @@ The default level is 9 (`--compact-level 1` to `22` overrides it). On a syntheti
 100,000 packages (141 distinct headers repeated, so it compresses better than real content), the
 15.3 MB block export took 0.06 s:
 
-| Level | Size | Export | vs block |
-| ----- | ---- | ------ | -------- |
-| 1 | 3.92 MB | 0.15 s | 3.9x smaller |
-| 3 | 2.47 MB | 0.17 s | 6.2x |
-| 6 | 2.31 MB | 0.32 s | 6.6x |
-| 9 (default) | 2.19 MB | 0.44 s | 7.0x |
-| 12 | 2.17 MB | 0.72 s | 7.0x |
-| 15 | 2.19 MB | 1.71 s | 7.0x |
-| 19 | 1.41 MB | 12.68 s | 10.9x |
+| Level       | Size    | Export  | vs block     |
+| ----------- | ------- | ------- | ------------ |
+| 1           | 3.92 MB | 0.15 s  | 3.9x smaller |
+| 3           | 2.47 MB | 0.17 s  | 6.2x         |
+| 6           | 2.31 MB | 0.32 s  | 6.6x         |
+| 9 (default) | 2.19 MB | 0.44 s  | 7.0x         |
+| 12          | 2.17 MB | 0.72 s  | 7.0x         |
+| 15          | 2.19 MB | 1.71 s  | 7.0x         |
+| 19          | 1.41 MB | 12.68 s | 10.9x        |
 
 Level 9 is where size stops falling until 19, which costs about 29 times the time; export time grows
 with the index, so a level that suits a nightly export of a large index can be passed explicitly.

@@ -1,0 +1,406 @@
+/// The definition of a Blueprint: its parent class, variables, defaults and components.
+namespace inspection
+
+fn Projection.definition(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], path: view str) {
+    let found = x.find_text(d.pack, input, path)
+    let root: Option<ObjectAt> = if found is .Some(number) { x.object(mut d, input, number) } else { .None }
+    let .Some(blueprint) = root else {
+        p.incomplete(path, "Blueprint root properties were not decoded")
+        p.w.json.raw("{\"parent_class\":null,\"variables\":null,\"default_object\":null,\"construction_script\":null}")
+        return
+    }
+    let fields = blueprint.object.properties
+    let s = Source.of(d, input, blueprint.export)
+    p.w.json.raw("{\"parent_class\":")
+    p.w.maybe_object(s, p.reference(s, fields, "ParentClass", path))
+    p.w.json.raw(",\"variables\":")
+    p.variables(s, fields, path)
+    p.w.json.raw(",\"default_object\":")
+    let class = p.reference(s, fields, "GeneratedClass", path)
+    p.default_object(mut x, mut d, input, class, path)
+    p.w.json.raw(",\"construction_script\":")
+    p.construction_script(mut x, mut d, input, blueprint, path)
+    p.w.json.raw("}")
+}
+
+fn Projection.incomplete(mut p: Projection, object: [u8], detail: view str) { p.gap(object, "incomplete_definition", detail) }
+
+/// What the property `field` refers to. An absent or null one refers to nothing; anything else that does is a gap.
+priv fn Projection.reference(mut p: Projection, s: Source, stream: u32, field: view str, owner: [u8]) -> Option<uasset.PackageIndex> {
+    match s.property(stream, field) {
+        .None => .None,
+        .Some(.Object(raw)) => {
+            let index = uasset.PackageIndex { raw }
+            if index.is_null() { return .None }
+            if s.package.has_index(index) { return .Some(index) }
+            p.incomplete(owner, "$field has an unresolved reference")
+            .None
+        }
+        .Some(_) => {
+            p.incomplete(owner, "$field is not an object reference")
+            .None
+        }
+    }
+}
+
+priv fn Writer.maybe_object(mut w: Writer, s: Source, index: Option<uasset.PackageIndex>) {
+    if index is .Some(at) { w.object(s, at.raw) } else { w.json.raw("null") }
+}
+
+/// Notes when something in the stream at `properties` was not decoded.
+priv fn Projection.check(mut p: Projection, s: Source, properties: u32, owner: [u8]) {
+    if s.read.doc.has_raw(properties) { p.incomplete(owner, "saved definition properties contain undecoded values") }
+}
+
+priv fn Projection.variables(mut p: Projection, s: Source, fields: u32, path: view str) {
+    let .Some(list) = s.property(fields, "NewVariables") else {
+        p.w.json.raw("null")
+        return
+    }
+    let .Some(count) = list.count() else {
+        p.incomplete(path, "NewVariables is not an array")
+        p.w.json.raw("null")
+        return
+    }
+    p.w.json.raw("[")
+    if list is .Array(items) {
+        let first = true
+        let rest = items
+        while rest.next(s.read) is .Some(at) {
+            if s.read.value(at) is .Stream(_) {
+                p.w.json.next(mut first)
+                p.variable(s, at, path)
+            } else { p.incomplete(path, "NewVariables contains a non-record value") }
+        }
+    } else { for _ in 0..count { p.incomplete(path, "NewVariables contains a non-record value") } }
+    p.w.json.raw("]")
+}
+
+priv fn Projection.variable(mut p: Projection, s: Source, at: u32, path: view str) {
+    p.items += 1 + s.record_count(at)
+    let type_at = s.property_at(at, "VarType")
+    let kind: Option<uasset.PinType> = if type_at is .Some(node) { s.saved_pin_type(node) } else { .None }
+    p.check(s, at, path)
+    if kind is .None { p.incomplete(path, "NewVariables.VarType is absent or unsupported") }
+    p.w.json.raw("{\"name\":")
+    p.w.maybe_name(s, at, "VarName")
+    p.w.json.raw(",\"guid\":")
+    p.w.maybe_guid(s, at, "VarGuid")
+    p.w.json.raw(",\"pin_type\":")
+    if kind is .Some(t) { p.w.pin_type(s, t) } else { p.w.json.raw("null") }
+    p.w.json.raw(",\"category\":")
+    if s.property(at, "Category") is .Some(.FText(text)) { p.w.identified_text(s, text) } else { p.w.json.raw("null") }
+    p.w.json.raw(",\"property_flags\":")
+    match s.property(at, "PropertyFlags") {
+        .Some(.UInt(flags)) => p.w.json.quoted_u64(flags),
+        .Some(.Int(flags)) => p.w.json.quoted_i64(flags),
+        _ => p.w.json.raw("null"),
+    }
+    p.w.json.raw(",\"default_value\":")
+    if s.property(at, "DefaultValue") is .Some(.Str(text)) { p.w.json.string(s.read.text(text)) } else { p.w.json.raw("null") }
+    p.w.json.raw(",\"properties\":")
+    p.w.stream_at(s, at)
+    p.w.json.raw("}")
+}
+
+priv fn Writer.maybe_name(mut w: Writer, s: Source, stream: u32, field: view str) {
+    if s.property(stream, field) is .Some(.Name(name)) && w.json.name(s.read.names, s.read.input, name) { return }
+    w.json.raw("null")
+}
+
+priv fn Writer.maybe_guid(mut w: Writer, s: Source, stream: u32, field: view str) {
+    if s.property(stream, field) is .Some(.Guid(guid)) { w.json.quoted_guid(guid) } else { w.json.raw("null") }
+}
+
+/// The object that a class is created with has a flag that proves it. Its name only suggests it.
+priv const CLASS_DEFAULT_OBJECT: u32 = 0x10
+
+priv fn Projection.default_object(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], class: Option<uasset.PackageIndex>, path: view str) {
+    let object: Option<ObjectAt> = .None
+    if class is .Some(index) {
+        let wanted = x.find(d.pack, input, index)
+        let export: Option<u32> = .None
+        let count: u32 = 0
+        for i in 0..d.pack.exports.len() {
+            if (d.pack.exports.object_flags(input, i) & CLASS_DEFAULT_OBJECT) == 0 || x.find(d.pack, input, d.pack.exports.links[i].class) != wanted { continue }
+            export = .Some(i)
+            count += 1
+        }
+        if count == 1 && export is .Some(only) {
+            object = x.object(mut d, input, x.number(only))
+            if object is .None { p.incomplete(path, "saved class default object was not decoded") }
+        } else { p.incomplete(path, "saved class default object is unavailable or ambiguous") }
+    }
+    if object is .Some(found) { p.saved_object(Source.of(d, input, found.export), found.object) } else { p.w.json.raw("null") }
+}
+
+/// Writes an object with everything that was saved of it. `s` is a source of its own export.
+priv fn Projection.saved_object(mut p: Projection, s: Source, object: uasset.Object) {
+    p.check_object(s, object)
+    p.write_object(s, object)
+}
+
+priv fn Projection.check_object(mut p: Projection, s: Source, object: uasset.Object) {
+    let path = export_path(s.package, s.read.input, s.export)
+    p.check(s, object.properties, path)
+    if object.tail.len != 0 { p.incomplete(path, "${object.tail.len} native object bytes remain undecoded") }
+}
+
+priv fn Projection.write_object(mut p: Projection, s: Source, object: uasset.Object) {
+    p.items += s.record_count(object.properties)
+    p.w.json.raw("{")
+    if object.native is .Some(at) {
+        p.items += s.parts_in(at)
+        p.w.json.raw("\"native_data\":")
+        p.w.value(s, at, 0)
+        p.w.json.raw(",")
+    }
+    p.w.json.raw("\"object_path\":")
+    p.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    p.w.json.raw(",\"class_path\":")
+    p.w.object(s, s.package.exports.links[s.export].class.raw)
+    p.w.json.raw(",\"properties\":")
+    p.w.stream_at(s, object.properties)
+    p.w.json.raw("}")
+}
+
+/// A node of the construction script, which adds one component.
+priv struct Component {
+    number: u32
+    at: ObjectAt
+    template: Option<ObjectAt>
+    class: Option<uasset.PackageIndex>
+    /// Of `Script.children`, when it has a list.
+    children: Option<uasset.Rows>
+}
+
+priv struct Script {
+    path: str
+    components: Vec<Component>
+    children: Vec<u32>
+    /// By number: the component with the path, counted from 1, or [[NO_COMPONENT]].
+    seats: Vec<u32>
+}
+
+/// The seat of something that is listed as a component and could not be read.
+priv const NO_COMPONENT: u32 = 0xFFFF_FFFF
+
+priv fn Projection.construction_script(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], blueprint: ObjectAt, path: view str) {
+    let index = p.reference(Source.of(d, input, blueprint.export), blueprint.object.properties, "SimpleConstructionScript", path)
+    let .Some(at) = index else {
+        p.w.json.raw("null")
+        return
+    }
+    let script = Script { path: path_text(d.pack, input, at), components: [], children: [], seats: [] }
+    let number = x.find(d.pack, input, at)
+    let object: Option<ObjectAt> = if number is .Some(known) { x.object(mut d, input, known) } else { .None }
+    let .Some(saved) = object else {
+        p.incomplete(path, "construction script ${script.path} unavailable")
+        p.w.json.raw("null")
+        return
+    }
+    let s = Source.of(d, input, saved.export)
+    let roots = p.references(mut x, s, saved.object.properties, "RootNodes", script.path, mut script.children)
+    let nodes = p.references(mut x, s, saved.object.properties, "AllNodes", script.path, mut script.children)
+    let pending: Vec<u32> = []
+    script.push_children(nodes, mut pending)
+    script.push_children(roots, mut pending)
+    while take_last(mut pending) is .Some(next) { p.component(mut x, mut d, input, mut script, next, mut pending) }
+
+    let numbers: Vec<u32> = []
+    for component in script.components { numbers.push(component.number) }
+    let order = x.by_path(d.pack, input, numbers)
+    p.find_cycles(script, order)
+
+    p.w.json.raw("{\"object_path\":")
+    p.w.json.string(script.path)
+    p.w.json.raw(",\"root_nodes\":")
+    p.listed_paths(x, Source.of(d, input, saved.export), script, roots)
+    p.w.json.raw(",\"nodes\":[")
+    let first = true
+    for number in order {
+        p.w.json.next(mut first)
+        p.write_component(x, Source.of(d, input, saved.export), script, script.components[script.seats[number] - 1])
+    }
+    p.w.json.raw("]}")
+}
+
+priv fn path_text(pack: uasset.Package, input: [u8], index: uasset.PackageIndex) -> str {
+    let path = std.bytes.Bytes.new()
+    let _ = pack.push_path(input, index, mut path)
+    std.text.from_utf8_lossy(path.view_of())
+}
+
+priv fn take_last(mut v: Vec<u32>) -> Option<u32> {
+    if v.is_empty() { return .None }
+    let last = v[v.len() - 1]
+    v.truncate(v.len() - 1)
+    .Some(last)
+}
+
+/// Appends the paths that the property `field` lists to `out`. `.None` when there is no list.
+priv fn Projection.references(mut p: Projection, mut x: Exports, s: Source, stream: u32, field: view str, owner: [u8], mut out: Vec<u32>) -> Option<uasset.Rows> {
+    let .Some(list) = s.property(stream, field) else { return .None }
+    let found: Vec<Option<uasset.PackageIndex>> = []
+    if !s.references(list, mut found) {
+        p.incomplete(owner, "$field is not an array")
+        return .None
+    }
+    let from = out.len().to_u32()
+    for reference in found {
+        let number: Option<u32> = if reference is .Some(index) { x.find(s.package, s.read.input, index) } else { .None }
+        if number is .Some(known) { out.push(known) } else { p.incomplete(owner, "$field contains an unavailable node reference") }
+    }
+    .Some(uasset.Rows { from, to: out.len().to_u32() })
+}
+
+priv fn Script.push_children(script: Script, rows: Option<uasset.Rows>, mut pending: Vec<u32>) {
+    if rows is .Some(r) { for i in r.from..r.to { pending.push(script.children[i]) } }
+}
+
+/// Reads one component node and puts its children in `pending`.
+priv fn Projection.component(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], mut script: Script, number: u32, mut pending: Vec<u32>) {
+    grow(mut script.seats, x.count())
+    if script.seats[number] != 0 { return }
+    let path = path_text(d.pack, input, x.index(number))
+    let .Some(at) = x.object(mut d, input, number) else {
+        script.seats[number] = NO_COMPONENT
+        p.incomplete(script.path, "component node $path unavailable")
+        return
+    }
+    let fields = at.object.properties
+    let s = Source.of(d, input, at.export)
+    let children = p.references(mut x, s, fields, "ChildNodes", path, mut script.children)
+    script.push_children(children, mut pending)
+    let template: Option<ObjectAt> = .None
+    if p.reference(s, fields, "ComponentTemplate", path) is .Some(index) {
+        if x.find(d.pack, input, index) is .Some(known) { template = x.object(mut d, input, known) }
+        if template is .Some(found) {
+            p.check_object(Source.of(d, input, found.export), found.object)
+        } else { p.incomplete(path, "component template ${path_text(d.pack, input, index)} unavailable") }
+    }
+    let class = p.reference(Source.of(d, input, at.export), fields, "ComponentClass", path)
+    script.components.push(Component { number, at, template, class, children })
+    script.seats[number] = script.components.len().to_u32()
+}
+
+/// Notes each child link that leads back to a node it came from.
+priv fn Projection.find_cycles(mut p: Projection, script: Script, order: Vec<u32>) {
+    // By component: whether the walk is below it, and whether it was there before.
+    let is_open = Vec.filled(script.components.len(), false)
+    let is_done = Vec.filled(script.components.len(), false)
+    let stack: Vec<Visit> = []
+    for number in order {
+        stack.push(Visit { seat: script.seats[number], is_leaving: false })
+        while !stack.is_empty() {
+            let visit = stack[stack.len() - 1]
+            stack.truncate(stack.len() - 1)
+            let at = visit.seat - 1
+            if visit.is_leaving {
+                is_done[at] = true
+                continue
+            }
+            if is_done[at] { continue }
+            if is_open[at] {
+                p.incomplete(script.path, "component child links contain a cycle")
+                continue
+            }
+            is_open[at] = true
+            stack.push(Visit { seat: visit.seat, is_leaving: true })
+            if script.components[at].children is .Some(rows) {
+                for i in rows.from..rows.to {
+                    let seat = script.seats[script.children[i]]
+                    if seat != NO_COMPONENT { stack.push(Visit { seat, is_leaving: false }) }
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Visit { seat: u32, is_leaving: bool }
+
+priv fn Projection.listed_paths(mut p: Projection, x: Exports, s: Source, script: Script, rows: Option<uasset.Rows>) {
+    let .Some(r) = rows else {
+        p.w.json.raw("null")
+        return
+    }
+    p.items += r.len().to_u64()
+    p.w.json.raw("[")
+    let first = true
+    for i in r.from..r.to {
+        p.w.json.next(mut first)
+        p.w.object(s, x.index(script.children[i]).raw)
+    }
+    p.w.json.raw("]")
+}
+
+priv fn Projection.write_component(mut p: Projection, x: Exports, any: Source, script: Script, c: Component) {
+    p.items += 1
+    let s = any.at(c.at.export)
+    let fields = c.at.object.properties
+    p.w.json.raw("{\"object_path\":")
+    p.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    p.w.json.raw(",\"variable_name\":")
+    p.w.maybe_name(s, fields, "InternalVariableName")
+    p.w.json.raw(",\"guid\":")
+    p.w.maybe_guid(s, fields, "VariableGuid")
+    p.w.json.raw(",\"component_class\":")
+    p.w.maybe_object(s, c.class)
+    p.w.json.raw(",\"template\":")
+    if c.template is .Some(template) { p.write_object(s.at(template.export), template.object) } else { p.w.json.raw("null") }
+    p.w.json.raw(",\"children\":")
+    p.listed_paths(x, s, script, c.children)
+    p.w.json.raw(",\"attach_to_name\":")
+    p.w.maybe_name(s, fields, "AttachToName")
+    p.w.json.raw(",\"parent_component_name\":")
+    p.w.maybe_name(s, fields, "ParentComponentOrVariableName")
+    p.w.json.raw(",\"parent_owner_class_name\":")
+    p.w.maybe_name(s, fields, "ParentComponentOwnerClassName")
+    p.w.json.raw(",\"parent_is_native\":")
+    if s.property(fields, "bIsParentComponentNative") is .Some(.Bool(is_native)) { p.w.json.raw(if is_native { "true" } else { "false" }) } else { p.w.json.raw("null") }
+    p.w.json.raw("}")
+}
+
+priv fn Source.record_count(s: Source, stream: u32) -> u64 {
+    let count: u64 = 0
+    let .Stream(records) = s.read.value(stream) else { return 0 }
+    while records.next(s.read) is .Some(_) { count += 1 }
+    count
+}
+
+/// How many values there are in the one at `at`, itself included.
+priv fn Source.parts_in(s: Source, at: u32) -> u64 {
+    let count: u64 = 1
+    match s.read.value(at) {
+        .Array(items) | .Set(items) => {
+            let rest = items
+            while rest.next(s.read) is .Some(item) { count += s.parts_in(item) }
+        }
+        .Packed(items) => { count += items.count.to_u64() }
+        .Fixed(fixed) => { count = s.parts_of(fixed) }
+        .FixedItems(items) => { for i in 0..items.count { count += s.parts_of(items.get(i)) } }
+        .Map(entries) => {
+            let rest = entries
+            while rest.next(s.read) is .Some(entry) { count += s.parts_in(entry.key) + s.parts_in(entry.value) }
+        }
+        .Stream(stream) => {
+            let rest = stream
+            while rest.next(s.read) is .Some(record) { count += s.parts_in(record.value) }
+        }
+        .Fields(fields) => {
+            let rest = fields
+            while rest.next(s.read) is .Some(field) { count += s.parts_in(field.value) }
+        }
+        .Instance(instance) => { if instance.value is .Some(value) { count += s.parts_in(value) } }
+        _ => {}
+    }
+    count
+}
+
+priv fn Source.parts_of(s: Source, value: uasset.Fixed) -> u64 {
+    let count: u64 = 1
+    let .Fields(fields) = value.value(s.read) else { return 1 }
+    while fields.next() is .Some(field) { count += s.parts_of(field.value) }
+    count
+}

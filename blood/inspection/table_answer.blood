@@ -1,8 +1,6 @@
 /// The answer to `extractAuthoringTable`: the table in a package, or why there is none.
 namespace inspection
 
-priv const MAX_ITEMS: u64 = 1_000_000
-
 /// The release of the reader whose answers these are, `crates/uasset-inspection`.
 priv const VERSION: str = "0.36.0"
 

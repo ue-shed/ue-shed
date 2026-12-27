@@ -2,14 +2,14 @@
 
 /** @typedef {(ticket: bigint, output: number, outputBytes: number) => void} Take */
 /** @typedef {(input: number, inputBytes: number, path: number, pathBytes: number, maxInputBytes: number, maxOutputBytes: number) => bigint} Read */
-/** @typedef {{ memory: WebAssembly.Memory, __wasm_call_ctors?: () => void, blood_alloc: (bytes: number, align: number) => number, blood_free: (address: number, bytes: number) => void, inspection_table: Read, inspection_package: Read, inspection_len: (ticket: bigint) => number, inspection_take: Take }} BloodLibrary */
+/** @typedef {{ memory: WebAssembly.Memory, __wasm_call_ctors?: () => void, blood_alloc: (bytes: number, align: number) => number, blood_free: (address: number, bytes: number) => void, inspection_table: Read, inspection_package: Read, inspection_blueprints: Read, inspection_len: (ticket: bigint) => number, inspection_take: Take }} BloodLibrary */
 /** @typedef {(path: string, input: Uint8Array, limits: import("./types.d.ts").RuntimeLimits) => string} BloodCall */
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 /**
- * Answers `inspect` and `extract_authoring_table` with the Blood parser in place of the Rust one.
+ * Answers `inspect`, `extract_authoring_table` and `extract_blueprints` with the Blood parser in place of the Rust one.
  * `module` is the compiled `blood/inspection` library; the JSON is the same.
  *
  * @param {WebAssembly.Module} module
@@ -37,7 +37,7 @@ export function createBloodReader(module) {
 		return address;
 	}
 
-	/** @type {(operation: "inspection_table" | "inspection_package") => BloodCall} */
+	/** @type {(operation: "inspection_table" | "inspection_package" | "inspection_blueprints") => BloodCall} */
 	const call = (operation) => (path, input, limits) => {
 		const reader = (library ??= load());
 		try {
@@ -69,7 +69,8 @@ export function createBloodReader(module) {
 
 	return Object.freeze({
 		inspect: call("inspection_package"),
-		readTable: call("inspection_table")
+		readTable: call("inspection_table"),
+		readBlueprints: call("inspection_blueprints")
 	});
 }
 

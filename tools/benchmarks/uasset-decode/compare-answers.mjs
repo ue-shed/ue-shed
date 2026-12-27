@@ -20,6 +20,7 @@ const { values: options } = parseArgs({
 		keep: { type: "string" },
 		damage: { type: "string", default: "0" },
 		seed: { type: "string", default: "1" },
+		operation: { type: "string" },
 		seconds: { type: "string", default: "60" }
 	}
 });
@@ -40,6 +41,15 @@ function damaged(bytes) {
 		const letter = "aeinorst".charCodeAt(random(8));
 		return copy.map((byte) => (byte === letter ? 0x22 : byte));
 	}
+	if (random(3) === 0) {
+		// References that point at something else, mostly in the tables at the start.
+		const end = Math.max(8, Math.floor(copy.length / (1 + random(4)))) - 4;
+		for (let left = 1 + random(12); left > 0; left -= 1) {
+			const [from, to] = [random(end), random(end)].map((at) => at - (at % 4));
+			copy.copyWithin(to, from, from + 4);
+		}
+		return copy;
+	}
 	if (random(2) === 0) {
 		for (let left = 1 + random(40); left > 0; left -= 1) {
 			const at = random(Math.max(1, copy.length - 8));
@@ -55,9 +65,27 @@ function damaged(bytes) {
 
 const operations = [
 	{ name: "inspect", rust: rust.inspect, blood: blood.inspect },
-	{ name: "table", rust: rust.extract_authoring_table, blood: blood.readTable }
-].map((it) => ({ ...it, counts: { ok: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
+	{ name: "table", rust: rust.extract_authoring_table, blood: blood.readTable },
+	{ name: "blueprints", rust: rust.extract_blueprints, blood: blood.readBlueprints }
+]
+	.filter(({ name }) => options.operation === undefined || options.operation === name)
+	.map((it) => ({ ...it, counts: { ok: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
 let differ = 0;
+let reordered = 0;
+let asHandle = 0;
+/** Unlike Rust's plain call, its package handle refuses too many exports before it reads them, as Blood does. */
+function handleAnswer(name, bytes) {
+	const handle = new rust.ParsedPackage(name, bytes);
+	const answer = handle.extractBlueprints();
+	handle.free();
+	return answer;
+}
+/** Rust lists the nodes that it cannot read in the order of a hash set, which changes from call to call. */
+function sorted(answer) {
+	const value = JSON.parse(answer);
+	value.diagnostics?.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+	return JSON.stringify(value);
+}
 let crashed = 0;
 function answer(read) {
 	try {
@@ -81,6 +109,18 @@ function compareOne(operation, name, bytes, limits) {
 	operation.characters += expected.length;
 	if (kind !== undefined) kinds[kind] = (kinds[kind] ?? 0) + 1;
 	if (expected === actual) return;
+	if (
+		operation.name === "blueprints" &&
+		!actual.startsWith("threw") &&
+		sorted(expected) === sorted(actual)
+	) {
+		reordered += 1;
+		return;
+	}
+	if (operation.name === "blueprints" && actual === handleAnswer(name, bytes)) {
+		asHandle += 1;
+		return;
+	}
 	differ += 1;
 	if (options.keep !== undefined)
 		writeFileSync(join(options.keep, `differs-${differ}.uasset`), bytes);
@@ -119,9 +159,11 @@ function compareRuntime(path, bytes) {
 		usual.extractAuthoringTable(path, bytes)
 	);
 	assert.deepEqual(switched.inspect(path, bytes), usual.inspect(path, bytes));
+	assert.deepEqual(switched.extractBlueprints(path, bytes), usual.extractBlueprints(path, bytes));
 	const [handle, usualHandle] = [switched, usual].map((it) => it.openPackage(path, bytes));
 	assert.deepEqual(handle.extractAuthoringTable(), usualHandle.extractAuthoringTable());
 	assert.deepEqual(handle.inspect(), usualHandle.inspect());
+	assert.deepEqual(handle.extractBlueprints(), usualHandle.extractBlueprints());
 	// Blood does not answer this one, so the handle has to open the package in Rust now.
 	assert.deepEqual(handle.extractText(), usualHandle.extractText());
 	handle.free();
@@ -139,5 +181,5 @@ for (const path of paths) {
 for (const { name, counts, kinds, characters } of operations) {
 	console.log(JSON.stringify({ name, ...counts, kinds, characters }));
 }
-console.log(JSON.stringify({ packages: paths.length, read, differ, crashed }));
+console.log(JSON.stringify({ packages: paths.length, read, differ, reordered, asHandle, crashed }));
 process.exitCode = differ === 0 && read === paths.length ? 0 : 1;

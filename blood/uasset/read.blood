@@ -145,6 +145,15 @@ pub fn Doc.next(d: Doc, at: u32) -> u32 {
     0
 }
 
+/// Whether the value at `at` is, or has anywhere inside it, one that could not be decoded.
+pub fn Doc.has_raw(d: Doc, at: u32) -> bool {
+    for i in at..d.next(at) {
+        let n = d.nodes[i]
+        if n.kind == .Raw && n.flag != RawReason.NotRequested.to_flag() { return true }
+    }
+    false
+}
+
 /// How many elements an array has, however it is stored. `.None` for any other value.
 pub fn Value.count(v: Value) -> Option<u32> {
     match v {

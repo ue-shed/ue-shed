@@ -545,8 +545,8 @@ export interface RuntimeOptions {
 	 */
 	readonly maxOutputBytes?: number;
 	/**
-	 * Experimental: the compiled `blood/inspection` library, which then answers `inspect` and
-	 * `extractAuthoringTable` in place of the Rust reader. The answers are the same. Without it
+	 * Experimental: the compiled `blood/inspection` library, which then answers `inspect`,
+	 * `extractAuthoringTable` and `extractBlueprints` in place of the Rust reader. The answers are the same. Without it
 	 * nothing changes.
 	 */
 	readonly blood?: WebAssembly.Module;

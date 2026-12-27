@@ -210,8 +210,9 @@ value matched Rust's with 0.0.23. This sample differs from the one above, so com
 
 ## Answers for UE Shed
 
-`blood/inspection` answers two of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:
-`inspect`, everything in a package, and `extractAuthoringTable`, its DataTable. Both readers in Node 26, from a package's
+`blood/inspection` answers three of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:
+`inspect`, everything in a package, `extractAuthoringTable`, its DataTable, and `extractBlueprints`, its graphs and
+definition. Both readers in Node 26, from a package's
 bytes to the JSON as a string, median of 7 rounds:
 
 | Packages                                 |     Rust | Blood 0.0.23 | Blood, made for size |
@@ -222,17 +223,28 @@ bytes to the JSON as a string, median of 7 rounds:
 | DataTables of 12 authoring fixtures      |  26.2 ms |      11.5 ms |              16.2 ms |
 | DataTables of 64 in the engines' content | 187.1 ms |      97.4 ms |             121.7 ms |
 | DataTables of 749 of a project           | 341.9 ms |     133.0 ms |             181.0 ms |
-| Library, gzip. Rust's answers all seven  | 516.8 KB |     354.3 KB |             284.7 KB |
+| Blueprints of 150 in a project           |   108 ms |        50 ms |                68 ms |
+| Blueprints of 106 in UE 5.8              |   359 ms |       121 ms |               162 ms |
+| Blueprints of the engines' 749 readable  |   227 ms |        78 ms |                98 ms |
+| Blueprints of 799 that are other assets  |   162 ms |        11 ms |                14 ms |
+| Library, gzip. Rust's answers all seven  | 515.3 KB |     417.1 KB |             331.1 KB |
 
-KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other five.
+KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other four.
 
 Inspecting the fixtures first took a tenth longer than Rust. Copying is a call in WebAssembly, so a short constant such as
 a key is now inlined as a few stores, and a name goes straight into the JSON. That made it 18% faster. Keeping every path
 that was written once gained at most 2% and was dropped. Checking how long a text gets before it is written,
 which keeps the memory bounded near the output limit, came after these times and costs about 2%.
 
+A Blueprint's parts refer to each other, so unlike the others that answer keeps what it decoded. It decodes an export only
+when something asks for it, which is why assets that are no Blueprints take next to no time. After reading 631 Blueprints
+of UE 5.8, the WebAssembly memory is 59 MB for Blood and 86 MB for Rust.
+
 `compare-answers.mjs` found every answer the same, byte for byte: those packages, 90 more of 8 to 64 MB, and about 90,000
-damaged copies, with errors and limits. Both keep every digit of 64-bit whole numbers.
+damaged copies, with errors and limits. For Blueprints that is 1,904 packages of a project and of UE 4.27, 5.7 and 5.8, and
+about 35,000 damaged copies, with two exceptions. Rust lists the nodes that it could not read in an order that changes from call to
+call, and Blood sorts them by path. And of a package with too many exports and broken tables Rust's plain call tells the
+second, but its package handle and Blood the first. Both keep every digit of 64-bit whole numbers.
 
 ## Measuring again
 

@@ -1,0 +1,309 @@
+/// The exports of a Blueprint package, by path.
+///
+/// The parts of a Blueprint are joined by their paths, as in Rust: a damaged package can have several exports
+/// with one path, or import what it exports. Exports are decoded when something asks for them, because most of
+/// a map has nothing to do with its Blueprint.
+namespace inspection
+
+/// Paths that were asked for, each with a number. Only a hash is kept, since long names would let a small
+/// package have more text in its paths than fits in memory.
+priv struct Paths {
+    /// By number: something that has the path, and the number before it with the same hash, counted from 1.
+    known: Vec<KnownPath>
+    by_hash: std.SecureMap<u64, u32>
+    /// By import: its number, counted from 1.
+    imports: Vec<u32>
+    /// Scratch for two paths that are compared.
+    path: std.bytes.Bytes
+    other: std.bytes.Bytes
+}
+
+@derive(Copy)
+priv struct KnownPath { index: uasset.PackageIndex, before: u32 }
+
+/// Gives the path in `p.path` its number. A new one is that of `index`.
+priv fn Paths.add(mut p: Paths, pack: uasset.Package, input: [u8], index: uasset.PackageIndex) -> u32 {
+    let hash = HOST_KEY.hash13(p.path.view_of())
+    let head: u32 = 0
+    if p.by_hash.get_view(hash) is .Some(found) { head = found.to_owned() }
+    let at = head
+    while at != 0 {
+        let known = p.known[at - 1]
+        p.other.clear()
+        let _ = pack.push_path(input, known.index, mut p.other)
+        if std.bytes.eq(p.path.view_of(), p.other.view_of()) { return at - 1 }
+        at = known.before
+    }
+    p.known.push(KnownPath { index, before: head })
+    let number = p.known.len().to_u32()
+    p.by_hash.insert(hash, number)
+    number - 1
+}
+
+/// What was found out about something.
+@derive(Copy)
+enum Known<T> { Unasked, Missing, Found(T) }
+
+@derive(Copy)
+struct ObjectAt { export: u32, object: uasset.Object }
+
+@derive(Copy)
+struct NodeAt { export: u32, node: uasset.GraphNode }
+
+@derive(Copy)
+priv enum Held { Nothing, Object(uasset.Object), Node(uasset.GraphNode) }
+
+/// An export that could not be read.
+struct Unread { export: u32, kind: uasset.Kind, message: str }
+
+struct Exports {
+    priv paths: Paths
+    /// By export: the number of its path, and the export before it with that path, counted from 1.
+    priv numbers: Vec<u32>
+    priv before: Vec<u32>
+    /// By number: the last export with the path, counted from 1.
+    priv last: Vec<u32>
+    priv held: Vec<Known<Held>>
+    /// By number.
+    priv objects: Vec<Known<ObjectAt>>
+    priv nodes: Vec<Known<NodeAt>>
+    /// The exports by the hash of the path around them, once somebody asked.
+    priv children: Vec<Child>
+    /// Graphs that failed, in the order of the exports.
+    failed_graphs: Vec<Unread>
+    failed_nodes: Vec<Unread>
+}
+
+@derive(Copy)
+priv struct Child { around: u64, export: u32 }
+
+fn Exports.new(pack: uasset.Package, input: [u8]) -> Exports {
+    let paths = Paths {
+        known: [], by_hash: std.SecureMap.with_key(HOST_KEY), imports: Vec.filled(pack.imports.len().to_u64(), 0u32)
+        path: std.bytes.Bytes.new(), other: std.bytes.Bytes.new()
+    }
+    let count = pack.exports.len()
+    let x = Exports {
+        paths, numbers: Vec.with_capacity(count.to_u64()), before: Vec.with_capacity(count.to_u64()), last: [], held: Vec.filled(count.to_u64(), .Unasked)
+        objects: [], nodes: [], children: [], failed_graphs: [], failed_nodes: []
+    }
+    for i in 0..count {
+        let index = uasset.PackageIndex.of_export(i)
+        x.paths.path.clear()
+        let _ = pack.push_path(input, index, mut x.paths.path)
+        let number = x.paths.add(pack, input, index)
+        if number == x.last.len() { x.last.push(0) }
+        x.numbers.push(number)
+        x.before.push(x.last[number])
+        x.last[number] = i + 1
+    }
+    x.objects = Vec.filled(x.last.len(), .Unasked)
+    x.nodes = Vec.filled(x.last.len(), .Unasked)
+    x
+}
+
+/// The number of an export's path.
+fn Exports.number(x: Exports, export: u32) -> u32 { x.numbers[export] }
+
+/// One more than the highest number so far.
+fn Exports.count(x: Exports) -> u64 { x.paths.known.len() }
+
+/// Something that has the path with this number.
+fn Exports.index(x: Exports, number: u32) -> uasset.PackageIndex { x.paths.known[number].index }
+
+/// The number of a reference's path, or `.None` when it points nowhere.
+fn Exports.find(mut x: Exports, pack: uasset.Package, input: [u8], index: uasset.PackageIndex) -> Option<u32> {
+    match index.target() {
+        .Null => .None,
+        .Export(i) => if i < x.numbers.len() { .Some(x.numbers[i]) } else { .None },
+        .Import(i) => {
+            if i >= x.paths.imports.len() { return .None }
+            if x.paths.imports[i] == 0 {
+                x.paths.path.clear()
+                let _ = pack.push_path(input, index, mut x.paths.path)
+                x.paths.imports[i] = x.paths.add(pack, input, index) + 1
+            }
+            .Some(x.paths.imports[i] - 1)
+        }
+    }
+}
+
+/// The number of the export path `text`, if there is one.
+fn Exports.find_text(mut x: Exports, pack: uasset.Package, input: [u8], text: [u8]) -> Option<u32> {
+    let before = x.count()
+    x.paths.path.clear()
+    x.paths.path.push_bytes(text)
+    let number = x.paths.add(pack, input, uasset.PackageIndex.null())
+    // Nobody may ask for the path of a new one, which is not that of the package.
+    if number.to_u64() < before { .Some(number) } else { .None }
+}
+
+/// Decodes export `i`, once.
+priv fn Exports.hold(mut x: Exports, mut d: uasset.Decoder, input: [u8], i: u32) -> Held {
+    if x.held[i] is .Found(held) { return held }
+    let read = try d.export(input, i)
+    let held: Held = match read {
+        .Ok(.Some(.Object(object))) => .Object(object),
+        .Ok(.Some(.GraphNode(node))) => .Node(node),
+        .Ok(_) => .Nothing,
+        .Err(failure) => {
+            if is_graph_class(d.pack, input, d.pack.exports.links[i].class) { x.failed_graphs.push(Unread.of(d, input, i, failure)) }
+            .Nothing
+        }
+    }
+    x.held[i] = .Found(held)
+    held
+}
+
+priv fn Unread.of(d: uasset.Decoder, input: [u8], export: u32, failure: uasset.Failure) -> Unread {
+    let object = export_path(d.pack, input, export)
+    let scene = uasset.Scene { input, names: d.pack.names, pool: d.doc.pool, object }
+    Unread { export, kind: failure.fault.kind(), message: scene.message(failure, d.doc.trail.active()) }
+}
+
+/// Export `i`, if it decodes to an object.
+fn Exports.object_at(mut x: Exports, mut d: uasset.Decoder, input: [u8], i: u32) -> Option<uasset.Object> {
+    if x.hold(mut d, input, i) is .Object(object) { .Some(object) } else { .None }
+}
+
+/// The object with this path. Of several it is the last.
+fn Exports.object(mut x: Exports, mut d: uasset.Decoder, input: [u8], number: u32) -> Option<ObjectAt> {
+    // Paths that came later are of imports.
+    if number >= x.objects.len() { return .None }
+    if x.objects[number] is .Unasked {
+        x.objects[number] = .Missing
+        let next = x.last[number]
+        while next != 0 {
+            let export = next - 1
+            if x.hold(mut d, input, export) is .Object(object) {
+                x.objects[number] = .Found(ObjectAt { export, object })
+                break
+            }
+            next = x.before[export]
+        }
+    }
+    if x.objects[number] is .Found(found) { .Some(found) } else { .None }
+}
+
+/// Reads the node with this path, which a graph lists. That alone proves that it is one, whatever its class.
+fn Exports.read_node(mut x: Exports, mut d: uasset.Decoder, input: [u8], number: u32) {
+    if number >= x.nodes.len() || !(x.nodes[number] is .Unasked) { return }
+    x.nodes[number] = .Missing
+    if x.usual_node(mut d, input, number) is .Some(found) {
+        x.nodes[number] = .Found(found)
+        return
+    }
+    let export = x.first(number)
+    if !d.pack.has_index(d.pack.exports.links[export].class) || d.pack.exports.links[export].class.is_null() {
+        x.failed_nodes.push(Unread { export, kind: .UnsupportedFormat, message: "export ${export_path(d.pack, input, export)} has no resolved class" })
+        return
+    }
+    let read = try d.node(input, export)
+    match read {
+        .Ok(node) => { x.nodes[number] = .Found(NodeAt { export, node }) }
+        .Err(failure) => x.failed_nodes.push(Unread.of(d, input, export, failure)),
+    }
+}
+
+/// The last export with this path that is a node by its class or by the graph around it.
+priv fn Exports.usual_node(mut x: Exports, mut d: uasset.Decoder, input: [u8], number: u32) -> Option<NodeAt> {
+    let next = x.last[number]
+    while next != 0 {
+        let export = next - 1
+        if d.is_graph_node(input, export) { if x.hold(mut d, input, export) is .Node(node) { return .Some(NodeAt { export, node }) } }
+        next = x.before[export]
+    }
+    .None
+}
+
+/// The first export with this path.
+priv fn Exports.first(x: Exports, number: u32) -> u32 {
+    let at = x.last[number]
+    while x.before[at - 1] != 0 { at = x.before[at - 1] }
+    at - 1
+}
+
+/// The node with this path, after [[Exports.read_node]].
+fn Exports.node(x: Exports, number: u32) -> Option<NodeAt> {
+    if number < x.nodes.len() && x.nodes[number] is .Found(found) { .Some(found) } else { .None }
+}
+
+/// Whether a graph lists the export's path.
+fn Exports.is_listed(x: Exports, export: u32) -> bool { !(x.nodes[x.numbers[export]] is .Unasked) }
+
+/// The nodes directly in an export, by path. For a graph that does not list them, after every
+/// [[Exports.read_node]].
+fn Exports.nodes_in(mut x: Exports, mut d: uasset.Decoder, input: [u8], graph: u32) -> Vec<NodeAt> {
+    if x.children.is_empty() { x.relate(d.pack, input) }
+    let around = export_path(d.pack, input, graph)
+    let hash = HOST_KEY.hash13(around)
+    let from: u64 = 0
+    let to = x.children.len()
+    while from < to {
+        let middle = from + (to - from) / 2
+        if x.children[middle].around < hash { from = middle + 1 } else { to = middle }
+    }
+    let numbers: Vec<u32> = []
+    while from < x.children.len() && x.children[from].around == hash {
+        let child = x.children[from].export
+        // Exports with one path are beside each other, but others with the same hash may be between them.
+        if std.bytes.eq(path_around(export_path(d.pack, input, child)), around) { numbers.push(x.numbers[child]) }
+        from += 1
+    }
+    numbers.sort_unstable()
+    numbers.dedup()
+    let found: Vec<NodeAt> = []
+    for number in x.by_path(d.pack, input, numbers) {
+        let node = if x.is_asked(number) { x.node(number) } else { x.usual_node(mut d, input, number) }
+        if node is .Some(at) { found.push(at) }
+    }
+    found
+}
+
+priv fn Exports.is_asked(x: Exports, number: u32) -> bool { !(x.nodes[number] is .Unasked) }
+
+priv fn Exports.relate(mut x: Exports, pack: uasset.Package, input: [u8]) {
+    for export in 0..pack.exports.len() {
+        x.paths.path.clear()
+        let _ = pack.push_path(input, uasset.PackageIndex.of_export(export), mut x.paths.path)
+        if std.bytes.rfind_byte(x.paths.path.view_of(), '.') is .None { continue }
+        x.children.push(Child { around: HOST_KEY.hash13(path_around(x.paths.path.view_of())), export })
+    }
+    x.children.sort_unstable_by { a, b => std.Ord.cmp(a.around, b.around) }
+}
+
+/// The same numbers in the byte order of their paths.
+fn Exports.by_path(x: Exports, pack: uasset.Package, input: [u8], numbers: Vec<u32>) -> Vec<u32> {
+    let text = std.bytes.Bytes.new()
+    let keys: Vec<PathKey> = []
+    for number in numbers {
+        let from = text.len()
+        let _ = pack.push_path(input, x.index(number), mut text)
+        keys.push(PathKey { number, from, to: text.len() })
+    }
+    keys.sort_unstable_by { a, b => std.bytes.cmp(text.view_range(a.from, a.to), text.view_range(b.from, b.to)) }
+    let sorted = Vec.with_capacity<u32>(keys.len())
+    for key in keys { sorted.push(key.number) }
+    sorted
+}
+
+@derive(Copy)
+priv struct PathKey { number: u32, from: u64, to: u64 }
+
+/// What a path has before its last dot, or all of it.
+fn path_around(path: [u8]) -> [u8] {
+    if std.bytes.rfind_byte(path, '.') is .Some(dot) { path[..dot] } else { path }
+}
+
+/// What a path has after its last dot, or all of it.
+fn last_name(path: [u8]) -> [u8] {
+    if std.bytes.rfind_byte(path, '.') is .Some(dot) { path[dot + 1..] } else { path }
+}
+
+/// Whether the class sounds like a graph, so that failing to read an export of it is worth telling.
+fn is_graph_class(p: uasset.Package, input: [u8], class: uasset.PackageIndex) -> bool {
+    let path = std.bytes.Bytes.new()
+    if class.is_null() || !p.push_path(input, class, mut path) { return false }
+    let name = last_name(path.view_of())
+    std.bytes.eq(name, b"EdGraph") || (std.bytes.ends_with(name, b"Graph") && !std.text.contains(std.text.from_utf8_lossy(name), "Node"))
+}

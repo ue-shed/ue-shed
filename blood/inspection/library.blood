@@ -17,6 +17,12 @@ pub fn inspection_package(input: [u8], path: [u8], max_input: u32, max_output: u
     std.hot.box_new(inspect(input, path, Limits { input: max_input.to_u64(), output: max_output.to_u64() }))
 }
 
+/// Reads the graphs and the definition of the Blueprint in a package.
+@export("inspection_blueprints")
+pub fn inspection_blueprints(input: [u8], path: [u8], max_input: u32, max_output: u32) -> u64 {
+    std.hot.box_new(blueprints(input, path, Limits { input: max_input.to_u64(), output: max_output.to_u64() }))
+}
+
 /// How many bytes the answer has.
 @export("inspection_len")
 pub fn inspection_len(ticket: u64) -> u32 { std.hot.with_box(ticket, { text: std.bytes.Bytes => text.len().to_u32() }) }

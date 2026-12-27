@@ -203,7 +203,7 @@ function decodeResult(operation, raw, schemaVersion, maxOutputBytes) {
 	return value;
 }
 
-/** @typedef {{ inspect: BytesCall, readTable: BytesCall }} Reader */
+/** @typedef {{ inspect: BytesCall, readTable: BytesCall, readBlueprints: BytesCall }} Reader */
 
 /** @type {(limits: RuntimeLimits, module?: WebAssembly.Module) => Reader | undefined} */
 const bloodReader = (limits, module) => {
@@ -211,7 +211,8 @@ const bloodReader = (limits, module) => {
 	const blood = createBloodReader(module);
 	return {
 		inspect: (path, input) => blood.inspect(path, input, limits),
-		readTable: (path, input) => blood.readTable(path, input, limits)
+		readTable: (path, input) => blood.readTable(path, input, limits),
+		readBlueprints: (path, input) => blood.readBlueprints(path, input, limits)
 	};
 };
 
@@ -305,7 +306,14 @@ function createPackageHandle(
 			return invoke("extractLevelSequences", () => raw().extractLevelSequences(), 1);
 		},
 		extractBlueprints() {
-			return invoke("extractBlueprints", () => raw().extractBlueprints(), 1);
+			return invoke(
+				"extractBlueprints",
+				() =>
+					blood !== undefined && kept !== undefined
+						? blood.readBlueprints(path, kept)
+						: raw().extractBlueprints(),
+				1
+			);
 		},
 		extractAnimations() {
 			return invoke("extractAnimations", () => raw().extractAnimations(), 1);
@@ -338,7 +346,9 @@ export function createRuntime(binding, options = undefined) {
 	const reader = blood ?? {
 		inspect: (path, input) => withLimits(binding, limits, () => binding.inspect(path, input)),
 		readTable: (path, input) =>
-			withLimits(binding, limits, () => binding.extract_authoring_table(path, input))
+			withLimits(binding, limits, () => binding.extract_authoring_table(path, input)),
+		readBlueprints: (path, input) =>
+			withLimits(binding, limits, () => binding.extract_blueprints(path, input))
 	};
 	return Object.freeze({
 		limits,
@@ -413,7 +423,7 @@ export function createRuntime(binding, options = undefined) {
 				/** @type {unknown} */ (
 					decodeResult(
 						"extractBlueprints",
-						withLimits(binding, limits, () => binding.extract_blueprints(path, input)),
+						reader.readBlueprints(path, input),
 						1,
 						limits.maxOutputBytes
 					)

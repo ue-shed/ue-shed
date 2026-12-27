@@ -1,5 +1,5 @@
 // Times both WebAssembly readers from a package's bytes to JSON as a string. Packages that Rust
-// refuses are left out. `--operation` is `inspect` or `table`.
+// refuses are left out. `--operation` is `inspect`, `table` or `blueprints`.
 //   node answers-speed.mjs --rust <wasm-pack nodejs folder> --list <file> name=<inspection.wasm> ...
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -19,10 +19,16 @@ const { values: options, positionals } = parseArgs({
 	}
 });
 const rust = createRequire(import.meta.url)(resolve(options.rust, "uasset_inspection_wasm.js"));
+const functions = {
+	inspect: { rust: rust.inspect, blood: "inspect" },
+	table: { rust: rust.extract_authoring_table, blood: "readTable" },
+	blueprints: { rust: rust.extract_blueprints, blood: "readBlueprints" }
+};
+const operation = functions[options.operation];
 const readers = [
 	{
 		name: "rust",
-		read: options.operation === "table" ? rust.extract_authoring_table : rust.inspect
+		read: operation.rust
 	},
 	...positionals.map((word) => {
 		const split = word.indexOf("=");
@@ -31,10 +37,7 @@ const readers = [
 		);
 		return {
 			name: word.slice(0, split),
-			read: (path, bytes) =>
-				options.operation === "table"
-					? reader.readTable(path, bytes, DEFAULT_LIMITS)
-					: reader.inspect(path, bytes, DEFAULT_LIMITS)
+			read: (path, bytes) => reader[operation.blood](path, bytes, DEFAULT_LIMITS)
 		};
 	})
 ].map((reader) => ({ ...reader, samples: [], times: 1 }));

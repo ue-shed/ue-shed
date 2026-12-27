@@ -46,6 +46,10 @@ pub fn Json.next(mut j: Json, mut is_first: bool) {
     is_first = false
 }
 
+/// Whether nothing follows `byte` yet.
+@inline
+pub fn Json.ends_with(j: Json, byte: u8) -> bool { j.out.len() > 0 && j.out.view_of()[j.out.len() - 1] == byte }
+
 /// Valid UTF-8 as a string.
 @inline
 pub fn Json.string(mut j: Json, text: [u8]) {

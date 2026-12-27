@@ -23,6 +23,9 @@ fn Source.of(d: view uasset.Decoder, input: [u8], export: u32) -> Source from { 
     Source { read: d.doc.read(input, d.pack.names, d.types), package: d.pack, details: d.details, export }
 }
 
+/// The same for the values of another export.
+fn Source.at(s: Source, export: u32) -> Source { Source { read: s.read, package: s.package, details: s.details, export } }
+
 /// Why a value was not decoded.
 fn Source.why_raw(s: Source, raw: uasset.Raw) -> str {
     let object = export_path(s.package, s.read.input, s.export)
@@ -284,12 +287,18 @@ priv fn Writer.not_decoded(mut w: Writer, reason: view str, size: u32) {
     w.json.u64(size.to_u64())
 }
 
-/// Where a text comes from. A formatted one tells that of its format.
-priv fn Writer.history(mut w: Writer, s: Source, text: uasset.FText) {
+/// The text whose identity a text has: the format of a formatted one, and otherwise itself.
+fn format_of(text: uasset.FText, r: uasset.Read) -> uasset.FText {
     let t = text
     while t.history == .NamedFormat || t.history == .OrderedFormat {
-        if t.part(s.read, 0) is .Some(at) && s.read.value(at) is .FText(format) { t = format } else { break }
+        if t.part(r, 0) is .Some(at) && r.value(at) is .FText(format) { t = format } else { break }
     }
+    t
+}
+
+/// Where a text comes from. A formatted one tells that of its format.
+priv fn Writer.history(mut w: Writer, s: Source, text: uasset.FText) {
+    let t = format_of(text, s.read)
     match t.history {
         .Base => {
             w.json.raw(",\"history\":\"base\"")
@@ -306,7 +315,7 @@ priv fn Writer.history(mut w: Writer, s: Source, text: uasset.FText) {
     }
 }
 
-priv fn Writer.part(mut w: Writer, s: Source, text: uasset.FText, i: u32, key: view str) {
+fn Writer.part(mut w: Writer, s: Source, text: uasset.FText, i: u32, key: view str) {
     if text.part(s.read, i) is .Some(at) && s.read.value(at) is .Str(part) {
         w.json.raw(key)
         w.json.string(s.read.text(part))
@@ -319,7 +328,7 @@ fn Writer.single(mut w: Writer, bits: u32) { w.json.maybe_f64(std.f32.from_bits(
 priv fn Writer.double(mut w: Writer, bits: u64) { w.json.maybe_f64(std.f64.from_bits(bits)) }
 
 /// The path of a reference, or null when there is none or it points nowhere.
-priv fn Writer.object(mut w: Writer, s: Source, index: i32) {
+fn Writer.object(mut w: Writer, s: Source, index: i32) {
     w.word.clear()
     if index != 0 && s.package.push_path(s.read.input, uasset.PackageIndex { raw: index }, mut w.word) {
         w.json.string(w.word.view_of())

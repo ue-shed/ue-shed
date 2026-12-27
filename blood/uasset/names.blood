@@ -1,7 +1,7 @@
 /// The package's name table, and references into it.
 namespace uasset
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Ord)
 pub struct Guid { pub a: u32, pub b: u32, pub c: u32, pub d: u32 }
 
 @inline

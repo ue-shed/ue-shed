@@ -10,6 +10,9 @@ const MAX_EXPORTS: u32 = 100_000
 /// The key only has to be secret where somebody else chooses the files and waits for the result.
 const HOST_KEY: std.crypto.SipKey = std.crypto.SipKey.from_bytes([7; 16])
 
+/// How many parts a projection may have.
+const MAX_ITEMS: u64 = 1_000_000
+
 /// Why there is no answer.
 struct Refusal {
     /// `.None` is a package that a contract has no words for.
@@ -24,13 +27,13 @@ struct Place { field: str, offset: Option<u64> }
 fn Refusal.new(kind: Option<uasset.Kind>, move message: str) -> Refusal { Refusal { kind, message, place: .None } }
 
 /// The kinds of answers, which say differently that there is none.
-@derive(Copy)
-enum Contract { Table, Package }
+@derive(Copy, Eq)
+enum Contract { Table, Blueprint, Package }
 
 /// The answer would be over the caller's limit.
 fn Contract.too_long(c: Contract) -> Refusal {
     Refusal.new(.Some(.ResourceLimit), match c {
-        .Table => "serialized projection exceeds the WASM limit",
+        .Table | .Blueprint => "serialized projection exceeds the WASM limit",
         .Package => "serialized inspection exceeds the WASM limit",
     })
 }
@@ -39,9 +42,9 @@ fn Contract.too_long(c: Contract) -> Refusal {
 fn refuse(c: Contract, path: [u8], refusal: Refusal, limits: Limits) -> std.bytes.Bytes {
     let whole = refusal_text(c, path, refusal, limits.output)
     if !whole.is_over() { return whole.finish() }
-    // What a caller's limits refused goes without its path at once, as in Rust.
+    // As in Rust, what a caller's limits refused goes without its path at once, and so does anything about Blueprints.
     let is_limit = refusal.place is .None && refusal.kind == .Some(.ResourceLimit)
-    if !is_limit {
+    if !is_limit && c != .Blueprint {
         let shorter = refusal_text(c, path, c.too_long(), limits.output)
         if !shorter.is_over() { return shorter.finish() }
     }
@@ -51,7 +54,7 @@ fn refuse(c: Contract, path: [u8], refusal: Refusal, limits: Limits) -> std.byte
 priv fn refusal_text(c: Contract, path: [u8], refusal: Refusal, limit: u64) -> Json {
     let j = Json.new(limit)
     j.raw(match c {
-        .Table => "{\"schema_version\":1,\"status\":\"error\",\"path\":",
+        .Table | .Blueprint => "{\"schema_version\":1,\"status\":\"error\",\"path\":",
         .Package => "{\"schema_version\":8,\"status\":\"error\",\"path\":",
     })
     j.string(path)

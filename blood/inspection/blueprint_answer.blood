@@ -1,0 +1,198 @@
+/// The answer to `extractBlueprints`: the graphs and the definition of the Blueprint in a package.
+namespace inspection
+
+/// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
+pub fn blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
+    read_blueprints(input, path, limits) catch { refusal => refuse(.Blueprint, path, refusal, limits) }
+}
+
+priv fn read_blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
+    let d = open(input, limits)?
+    let v = d.pack.summary.versions
+    if !v.has_graph() {
+        fail Refusal.new(.Some(.UnsupportedVersion), "Blueprint graph inspection supports UE 5.7-loadable saved package revisions; ${std.text.from_utf8_lossy(path)} uses UE4 ${v.ue4}, UE5 ${v.ue5}")
+    }
+    let root = find_root(d.pack, input, path)?
+    d.begin(input)
+    let x = Exports.new(d.pack, input)
+    let p = Projection.new(limits.output)
+    let graphs = find_graphs(mut x, mut d, input, root)
+    for graph in graphs { for member in graph.members { if member is .Some(number) { x.read_node(mut d, input, number) } } }
+    if root is .Some(export) {
+        p.blueprint(mut x, mut d, input, export_path(d.pack, input, export), graphs)
+    } else if !graphs.is_empty() {
+        // Graphs without their Blueprint are named after what is around the first.
+        let object = std.text.from_utf8_lossy(path_around(export_path(d.pack, input, graphs[0].export)))
+        p.blueprint(mut x, mut d, input, object, graphs)
+    }
+    if p.items > MAX_ITEMS { fail Refusal.new(.Some(.ResourceLimit), "Blueprint graph projection item count exceeds the WASM limit") }
+
+    let problems = Json.new(limits.output)
+    let no_problems = true
+    for i in x.failure_order(d.pack, input) { problems.diagnostic(d.pack, input, x.failed_nodes[i], mut no_problems) }
+    for unread in x.failed_graphs { if !x.is_listed(unread.export) { problems.diagnostic(d.pack, input, unread, mut no_problems) } }
+
+    let j = Json.new(limits.output)
+    j.raw(if no_problems && p.no_gaps { "{\"schema_version\":1,\"status\":\"ok\",\"path\":" } else { "{\"schema_version\":1,\"status\":\"partial\",\"path\":" })
+    j.string(path)
+    j.raw(",\"blueprints\":[")
+    j.append(p.w.json)
+    j.raw("],\"diagnostics\":[")
+    j.append(problems)
+    j.raw("]}")
+    if j.is_over() { fail Contract.too_long(.Blueprint) }
+    j.finish()
+}
+
+/// The first export that is a Blueprint. Those of Control Rigs have graphs of another kind.
+priv fn find_root(p: uasset.Package, input: [u8], path: [u8]) -> Option<u32> fails { Refusal } {
+    let root: Option<u32> = .None
+    let class = std.bytes.Bytes.new()
+    for i in 0..p.exports.len() {
+        class.clear()
+        let index = p.exports.links[i].class
+        if index.is_null() || !p.push_path(input, index, mut class) { continue }
+        if !std.bytes.ends_with(class.view_of(), b"Blueprint") { continue }
+        if std.bytes.eq(class.view_of(), b"/Script/ControlRigDeveloper.ControlRigBlueprint") {
+            fail Refusal.new(.Some(.UnsupportedCapability), "Control Rig Blueprint ${std.text.from_utf8_lossy(path)} uses the separate RigVM graph model, which is not supported by the saved Blueprint graph projection")
+        }
+        if root is .None { root = .Some(i) }
+    }
+    root
+}
+
+/// A graph and the numbers of the paths that it lists as nodes. `.None` is a reference to nothing.
+struct Graph { export: u32, object: uasset.Object, members: Vec<Option<u32>> }
+
+/// Finds the plain graphs, and whatever else in the Blueprint has a list of nodes.
+priv fn find_graphs(mut x: Exports, mut d: uasset.Decoder, input: [u8], root: Option<u32>) -> Vec<Graph> {
+    let inside = std.bytes.Bytes.new()
+    if root is .Some(export) {
+        inside.push_str(export_path(d.pack, input, export))
+        inside.push_byte('.')
+    }
+    let graphs: Vec<Graph> = []
+    let path = std.bytes.Bytes.new()
+    for i in 0..d.pack.exports.len() {
+        let class = d.pack.exports.links[i].class
+        path.clear()
+        let _ = d.pack.push_path(input, uasset.PackageIndex.of_export(i), mut path)
+        let is_inside = !inside.is_empty() && std.bytes.starts_with(path.view_of(), inside.view_of())
+        if !is_graph_class(d.pack, input, class) && !(is_inside && !d.is_graph_node(input, i)) { continue }
+        let .Some(object) = x.object_at(mut d, input, i) else { continue }
+        let s = Source.of(d, input, i)
+        let members: Vec<Option<u32>> = []
+        let has_list = false
+        if s.property(object.properties, "Nodes") is .Some(list) {
+            let references: Vec<Option<uasset.PackageIndex>> = []
+            has_list = s.references(list, mut references)
+            for reference in references { if reference is .Some(index) { members.push(x.find(d.pack, input, index)) } }
+        }
+        if !(is_inside && has_list) {
+            path.clear()
+            if !d.pack.push_path(input, class, mut path) || !std.bytes.eq(path.view_of(), b"/Script/Engine.EdGraph") { continue }
+        }
+        graphs.push(Graph { export: i, object, members })
+    }
+    graphs
+}
+
+/// The indices of the failed nodes, which each have their own path, in the order of those.
+priv fn Exports.failure_order(x: Exports, p: uasset.Package, input: [u8]) -> Vec<u32> {
+    if x.failed_nodes.is_empty() { return [] }
+    let numbers: Vec<u32> = []
+    let places = Vec.filled(x.count(), 0u32)
+    for i in 0..x.failed_nodes.len() {
+        let number = x.number(x.failed_nodes[i].export)
+        numbers.push(number)
+        places[number] = i.to_u32()
+    }
+    let order = x.by_path(p, input, numbers)
+    for place in mut order { place = places[place] }
+    order
+}
+
+priv fn Json.diagnostic(mut j: Json, p: uasset.Package, input: [u8], unread: Unread, mut is_first: bool) {
+    j.next(mut is_first)
+    j.raw("{\"object_path\":")
+    j.string(export_path(p, input, unread.export))
+    let class = std.bytes.Bytes.new()
+    let index = p.exports.links[unread.export].class
+    if !index.is_null() && p.push_path(input, index, mut class) {
+        j.raw(",\"class_path\":")
+        j.string(class.view_of())
+    }
+    j.raw(",\"code\":\"")
+    j.raw(unread.kind.code())
+    j.raw("\",\"message\":")
+    j.string(unread.message)
+    j.raw("}")
+}
+
+/// One Blueprint as it is written.
+struct Projection {
+    w: Writer
+    /// The elements of the list of what is missing.
+    gaps: Json
+    no_gaps: bool
+    /// How many parts it has, which a caller's limit does not cut.
+    items: u64
+}
+
+priv fn Projection.new(limit: u64) -> Projection {
+    Projection { w: Writer.new(limit), gaps: Json.new(limit), no_gaps: true, items: 0 }
+}
+
+/// Notes that the answer lacks something about `object`. `reason` is one of the contract's.
+fn Projection.gap(mut p: Projection, object: [u8], reason: view str, detail: view str) {
+    p.items += 1
+    p.gaps.next(mut p.no_gaps)
+    p.gaps.raw("{\"object_path\":")
+    p.gaps.string(object)
+    p.gaps.raw(",\"reason\":\"")
+    p.gaps.raw(reason)
+    p.gaps.raw("\",\"detail\":")
+    p.gaps.string(detail)
+    p.gaps.raw("}")
+}
+
+priv fn Projection.blueprint(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], object: view str, graphs: Vec<Graph>) {
+    p.items += 1
+    p.w.json.raw("{\"schema_version\":2,\"object_path\":")
+    p.w.json.string(object)
+    p.w.json.raw(",\"graphs\":[")
+    let first = true
+    let joints = Joints.new()
+    for graph in graphs {
+        p.w.json.next(mut first)
+        let nodes = p.members(mut x, mut d, input, graph, mut joints)
+        p.graph(mut x, Source.of(d, input, graph.export), graph, nodes, mut joints)
+    }
+    p.w.json.raw("],\"definition\":")
+    p.definition(mut x, mut d, input, object)
+    p.w.json.raw(",\"coverage_gaps\":[")
+    p.w.json.append(p.gaps)
+    p.w.json.raw("]}")
+}
+
+/// The nodes of a graph, each once.
+priv fn Projection.members(mut p: Projection, mut x: Exports, mut d: uasset.Decoder, input: [u8], graph: Graph, mut joints: Joints) -> Vec<NodeAt> {
+    let nodes: Vec<NodeAt> = []
+    joints.begin(x.count())
+    for member in graph.members {
+        let .Some(number) = member else {
+            p.gap(export_path(d.pack, input, graph.export), "null_node_reference", "graph Nodes contains a null or unresolved object reference")
+            continue
+        }
+        if x.node(number) is .Some(found) {
+            if joints.is_new(number) { nodes.push(found) }
+        } else {
+            p.w.word.clear()
+            let _ = d.pack.push_path(input, x.index(number), mut p.w.word)
+            p.gap(std.text.from_utf8_lossy(p.w.word.view_of()), "missing_node_reference", "graph node export did not decode as a UE 5.7 Blueprint graph node")
+        }
+    }
+    // A graph whose list is missing still shows the nodes that are in it.
+    if nodes.is_empty() { nodes = x.nodes_in(mut d, input, graph.export) }
+    nodes
+}

@@ -8,19 +8,41 @@ priv const MAX_ROWS: u64 = 1 << 31
 /// leaves alone. After a failure the trail tells its place, so render the error first; what the
 /// export added stays until [[Decoder.clear]], and the next export can be decoded without that.
 pub fn Decoder.export(mut w: Decoder, input: [u8], i: u32) -> Option<Asset> fails { Failure } {
+    w.start()?
+    if w.pack.exports.serial(input, i).len == 0 { return .None }
+    let read = try w.asset(input, i)
+    w.check_room()?
+    let asset = read?
+    w.doc.trail.clear()
+    asset
+}
+
+/// Decodes export `i` as a graph node whatever its class is, for when a graph elsewhere lists it. Otherwise
+/// like [[Decoder.export]].
+pub fn Decoder.node(mut w: Decoder, input: [u8], i: u32) -> GraphNode fails { Failure } {
+    w.start()?
+    let facts = w.class_facts(input, w.pack.exports.links[i].class)
+    let read = try w.graph_node(input, i, facts)
+    w.check_room()?
+    let node = read?
+    w.doc.trail.clear()
+    node
+}
+
+@inline(always)
+priv fn Decoder.start(mut w: Decoder) fails { Failure } {
     w.frames.rewind(0)
     w.doc.trail.clear()
     w.raw_as = .Fails
     w.text_budget = .None
     // Rows are counted in 32 bits, and one export adds fewer than its file has bytes.
     if !w.details.has_room(MAX_ROWS) { fail Failure.unplaced(.DocumentFull, .Whole) }
-    if w.pack.exports.serial(input, i).len == 0 { return .None }
-    let read = try w.asset(input, i)
+}
+
+@inline(always)
+priv fn Decoder.check_room(w: Decoder) fails { Failure } {
     // Neither a result nor a failure says anything about the bytes when some of it found no room.
     if w.doc.is_full() { fail Failure.unplaced(.DocumentFull, .Whole) }
-    let asset = read?
-    w.doc.trail.clear()
-    asset
 }
 
 @inline(always)

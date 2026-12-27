@@ -1,0 +1,40 @@
+namespace inspection
+
+fn projected(input: [u8], limits: Limits) -> str { std.text.from_utf8_lossy(blueprints(input, "T.uasset", limits).view_of()) }
+
+test "a file that is no package has no Blueprints" {
+    assert projected([1, 2, 3, 4, 5], Limits { input: 100, output: 1000 }) ==
+        "{\"schema_version\":1,\"status\":\"error\",\"path\":\"T.uasset\",\"kind\":\"unsupported_format\",\"message\":\"expected package tag 0x9E2A83C1, got 0x04030201\"}"
+}
+
+test "a refusal about Blueprints without room goes without its path at once" {
+    let short = projected([1, 2, 3, 4, 5], Limits { input: 100, output: 136 })
+    assert std.text.contains(short, "\"path\":\"\",\"kind\":\"resource_limit\"")
+}
+
+test "a path splits at its last dot" {
+    assert std.bytes.eq(path_around("/Game/A.A.EventGraph.Node"), b"/Game/A.A.EventGraph")
+    assert std.bytes.eq(last_name("/Game/A.A.EventGraph.Node"), b"Node")
+    assert std.bytes.eq(path_around("Plain"), b"Plain") && std.bytes.eq(last_name("Plain"), b"Plain")
+}
+
+test "a GUID in a message has no quotes" {
+    assert guid_text(uasset.Guid { a: 1, b: 0xABCDEF, c: 0, d: 0xFFFF_FFFF }) == "00000001-00abcdef-00000000-ffffffff"
+}
+
+test "links sort by the node's path and then by the pin's id as it is written" {
+    let low = Ranked { rank: 1, pin: uasset.Guid { a: 9, b: 0, c: 0, d: 0 } }
+    let high = Ranked { rank: 2, pin: uasset.Guid { a: 0, b: 0, c: 0, d: 1 } }
+    let nowhere = Ranked { rank: 0, pin: high.pin }
+    assert std.Ord.cmp(low, high) == .Less && std.Ord.cmp(nowhere, low) == .Less && std.Ord.cmp(high, high) == .Equal
+    assert std.Ord.cmp(high, Ranked { rank: 2, pin: uasset.Guid { a: 0x8000_0000, b: 0, c: 0, d: 0 } }) == .Less
+    assert std.Ord.cmp(Link { from: low, to: high }, Link { from: low, to: low }) == .Greater
+}
+
+test "a path is taken once in each graph" {
+    let j = Joints.new()
+    j.begin(2)
+    assert j.is_new(1) && !j.is_new(1) && j.is_new(0)
+    j.begin(3)
+    assert j.is_new(1) && j.is_new(2)
+}

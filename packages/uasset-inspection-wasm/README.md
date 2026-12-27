@@ -90,8 +90,8 @@ Non-table packages return `unsupported_capability`; other failures use the exist
 kind vocabulary. Input/output, export and projection-item caps apply.
 
 Experimental: a runtime created with `blood`, the compiled `blood/inspection` library, answers
-`inspect` and `extractAuthoringTable` with the Blood parser instead and returns the same JSON. The
-library is not in this package. Build it in `blood` with `blood build inspection --release --emit
+`inspect`, `extractAuthoringTable` and `extractBlueprints` with the Blood parser instead and returns
+the same JSON, except that it sorts the diagnostics of unreadable Blueprint nodes. The library is not in this package. Build it in `blood` with `blood build inspection --release --emit
 cdylib --target wasm32-unknown-unknown -o inspection.wasm`. The website uses it when built with
 `VITE_BLOOD_URL` set to where the library is served. `compare-answers.mjs` in
 `tools/benchmarks/uasset-decode` compares both.

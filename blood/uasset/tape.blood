@@ -94,6 +94,9 @@ fn Elem.to_flag(e: Elem) -> u8 { std.arena.Ordinal.index(e).to_u8() }
 @inline
 fn Elem.of_flag(flag: u8) -> Elem { std.arena.Ordinal.of(flag.to_u64()) }
 
+@inline
+fn RawReason.to_flag(r: RawReason) -> u8 { code(r) }
+
 /// Bytes per element.
 pub fn Elem.width(e: Elem) -> u32 {
     match e {

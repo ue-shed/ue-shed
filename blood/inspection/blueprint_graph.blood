@@ -1,0 +1,241 @@
+/// One graph of a Blueprint: its nodes with their pins, and the links between them.
+namespace inspection
+
+/// Where a link ends.
+@derive(Copy, Eq)
+priv struct End { node: Option<u32>, pin: uasset.Guid }
+
+impl std.SipHash for End {
+    fn sip_hash(x: Self, key: std.crypto.SipKey) -> u64 {
+        let node = if x.node is .Some(number) { number.to_u64() + 1 } else { 0 }
+        let first = std.SipHash.sip_hash((x.pin.a.to_u64() << 32 | x.pin.b.to_u64()) ^ node, key)
+        std.SipHash.sip_hash((x.pin.c.to_u64() << 32 | x.pin.d.to_u64()) ^ first, key)
+    }
+}
+
+/// A link as the pin at `near` saves it. The pin at `far` usually saves it too.
+@derive(Copy)
+priv struct Joint { near: End, far: End }
+
+/// Every end of a graph's links. `rank` orders nodes by their paths, and 0 is no node.
+@derive(Copy, Eq, std.Ord)
+priv struct Ranked { rank: u32, pin: uasset.Guid }
+
+@derive(Copy, Eq, std.Ord)
+priv struct Link { from: Ranked, to: Ranked }
+
+/// Scratch for one graph after the other. The lists by number of a path are not emptied in between, because a
+/// package can have as many graphs as paths.
+struct Joints {
+    priv graph: u32
+    /// By number: the last graph that took the path as a node.
+    priv taken_by: Vec<u32>
+    /// By number. Only good for the paths of the graph's own links.
+    priv ranks: Vec<u32>
+    priv directions: std.SecureMap<End, uasset.PinDirection>
+    priv all: Vec<Joint>
+}
+
+fn Joints.new() -> Joints { Joints { graph: 0, taken_by: [], ranks: [], directions: std.SecureMap.with_key(HOST_KEY), all: [] } }
+
+/// Starts the next graph, in a package with `count` paths so far.
+fn Joints.begin(mut j: Joints, count: u64) {
+    j.graph += 1
+    grow(mut j.taken_by, count)
+}
+
+/// Fills a list up to `count` with zeros. The paths of imports join while a package is read.
+fn grow(mut list: Vec<u32>, count: u64) {
+    if list.len() >= count { return }
+    list.reserve(count - list.len())
+    while list.len() < count { list.push(0) }
+}
+
+/// Whether this is the first time that the graph asks about the path.
+fn Joints.is_new(mut j: Joints, number: u32) -> bool {
+    let is_new = j.taken_by[number] != j.graph
+    j.taken_by[number] = j.graph
+    is_new
+}
+
+/// `s` is a source of the graph's own export.
+fn Projection.graph(mut p: Projection, mut x: Exports, s: Source, graph: Graph, nodes: Vec<NodeAt>, mut joints: Joints) {
+    p.items += 1
+    // Emptying a large map for each small graph would take long.
+    joints.directions = std.SecureMap.with_key(HOST_KEY)
+    joints.all.clear()
+    for at in nodes {
+        for i in at.node.pins.from..at.node.pins.to {
+            if s.details.pins[i] is .Some(pin) { joints.directions.insert(End { node: .Some(x.number(at.export)), pin: pin.id }, pin.direction) }
+        }
+    }
+    let object = export_path(s.package, s.read.input, graph.export)
+    p.w.json.raw("{\"object_path\":")
+    p.w.json.string(object)
+    p.w.json.raw(",\"name\":")
+    p.w.json.string(last_name(object))
+    p.w.guid_property(s, graph.object.properties, "GraphGuid", ",\"guid\":")
+    p.w.json.raw(",\"nodes\":[")
+    let first = true
+    for at in nodes {
+        p.w.json.next(mut first)
+        p.node(mut x, s.at(at.export), at.node, mut joints)
+    }
+    p.w.json.raw("],\"links\":[")
+    p.links(x, s, mut joints)
+    p.w.json.raw("]}")
+}
+
+priv fn Projection.node(mut p: Projection, mut x: Exports, s: Source, node: uasset.GraphNode, mut joints: Joints) {
+    p.items += 1
+    if s.read.doc.has_raw(node.properties) { p.curve_keys(s, node.properties) }
+    if node.tail.len != 0 {
+        p.gap(export_path(s.package, s.read.input, s.export), "native_node_subclass_tail", "${node.tail.len} native subclass bytes remain preserved but undecoded")
+    }
+    p.w.json.raw("{\"object_path\":")
+    p.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    p.w.json.raw(",\"class_path\":")
+    p.w.object(s, s.package.exports.links[s.export].class.raw)
+    // The class path is still in `word`.
+    let class = last_name(p.w.word.view_of())
+    p.w.json.raw(if std.bytes.eq(class, b"K2Node_Event") || std.bytes.eq(class, b"K2Node_CustomEvent") { ",\"kind\":\"event\",\"title\":" } else if std.bytes.eq(class, b"K2Node_CallFunction") {
+        ",\"kind\":\"function_call\",\"title\":"
+    } else if std.bytes.eq(class, b"K2Node_VariableGet") {
+        ",\"kind\":\"variable_get\",\"title\":"
+    } else if std.bytes.eq(class, b"K2Node_VariableSet") { ",\"kind\":\"variable_set\",\"title\":" } else { ",\"kind\":\"other\",\"title\":" })
+    if s.member_name(node.properties) is .Some(name) { p.w.name(s, name) } else { p.w.json.string(class) }
+    p.w.json.raw(",\"position\":{\"x\":")
+    p.w.json.i64(s.whole_property(node.properties, "NodePosX"))
+    p.w.json.raw(",\"y\":")
+    p.w.json.i64(s.whole_property(node.properties, "NodePosY"))
+    p.w.json.raw("}")
+    p.w.guid_property(s, node.properties, "NodeGuid", ",\"guid\":")
+    p.w.json.raw(",\"properties\":")
+    p.w.stream_at(s, node.properties)
+    p.w.json.raw(",\"pins\":[")
+    let first = true
+    for i in node.pins.from..node.pins.to {
+        if s.details.pins[i] is .Some(pin) {
+            p.items += 1
+            p.join(mut x, s, pin, mut joints)
+            p.w.json.next(mut first)
+            p.w.pin(s, pin)
+        } else {
+            p.gap(export_path(s.package, s.read.input, s.export), "null_pin", "serialized pin slot ${i - node.pins.from} is null")
+        }
+    }
+    p.w.json.raw("],\"subclass_tail_bytes\":")
+    p.w.json.u64(node.tail.len.to_u64())
+    p.w.json.raw("}")
+}
+
+/// Notes the links of a pin, and which of them do not end at a pin of this graph.
+priv fn Projection.join(mut p: Projection, mut x: Exports, s: Source, pin: uasset.Pin, mut joints: Joints) {
+    let near = End { node: .Some(x.number(s.export)), pin: pin.id }
+    for link in s.details.links[pin.linked_to.from.to_u64()..pin.linked_to.to.to_u64()] {
+        let .Some(target) = link else { continue }
+        let far = End { node: x.find(s.package, s.read.input, target.owner), pin: target.id }
+        if far.node is .None {
+            p.gap(export_path(s.package, s.read.input, s.export), "unresolved_pin_owner", "pin ${guid_text(pin.id)} has an unresolved linked-node owner")
+        } else if !joints.directions.contains(far) {
+            p.w.word.clear()
+            let _ = s.package.push_path(s.read.input, target.owner, mut p.w.word)
+            p.gap(std.text.from_utf8_lossy(p.w.word.view_of()), "unresolved_linked_pin", "linked pin ${guid_text(target.id)} is not present in this graph")
+        }
+        joints.all.push(Joint { near, far })
+    }
+}
+
+/// Writes every link once, from output to input when the pins tell, and sorted.
+priv fn Projection.links(mut p: Projection, x: Exports, s: Source, mut joints: Joints) {
+    let numbers: Vec<u32> = []
+    for joint in joints.all {
+        for end in [joint.near, joint.far] { if end.node is .Some(number) { numbers.push(number) } }
+    }
+    numbers.sort_unstable()
+    numbers.dedup()
+    let order = x.by_path(s.package, s.read.input, numbers)
+    grow(mut joints.ranks, x.count())
+    for i in 0..order.len() { joints.ranks[order[i]] = i.to_u32() + 1 }
+
+    let links = Vec.with_capacity<Link>(joints.all.len())
+    for joint in joints.all {
+        let near = joint.near.ranked(joints.ranks)
+        let far = joint.far.ranked(joints.ranks)
+        let is_forward = match (joints.direction(joint.near), joints.direction(joint.far)) {
+            (.Some(.Output), .Some(.Input)) => true,
+            (.Some(.Input), .Some(.Output)) => false,
+            _ => std.Ord.cmp(near, far) != .Greater,
+        }
+        links.push(if is_forward { Link { from: near, to: far } } else { Link { from: far, to: near } })
+    }
+    links.sort_unstable()
+    links.dedup()
+    let first = true
+    for link in links {
+        p.items += 1
+        p.w.json.next(mut first)
+        p.w.json.raw("{\"from\":")
+        p.w.end(x, s, order, link.from)
+        p.w.json.raw(",\"to\":")
+        p.w.end(x, s, order, link.to)
+        p.w.json.raw("}")
+    }
+}
+
+priv fn Joints.direction(j: Joints, end: End) -> Option<uasset.PinDirection> {
+    if j.directions.get_view(end) is .Some(found) { .Some(found.to_owned()) } else { .None }
+}
+
+priv fn End.ranked(e: End, ranks: Vec<u32>) -> Ranked {
+    Ranked { rank: if e.node is .Some(number) { ranks[number] } else { 0 }, pin: e.pin }
+}
+
+priv fn Writer.end(mut w: Writer, x: Exports, s: Source, order: Vec<u32>, end: Ranked) {
+    w.pin_ref(s, uasset.PinRef { owner: if end.rank == 0 { uasset.PackageIndex.null() } else { x.index(order[end.rank - 1]) }, id: end.pin })
+}
+
+/// Notes the properties that hold keys of curves in a form that is not decoded.
+priv fn Projection.curve_keys(mut p: Projection, s: Source, properties: u32) {
+    let .Stream(records) = s.read.value(properties) else { return }
+    while records.next(s.read) is .Some(record) {
+        if !s.has_raw_curve_key(record.value) { continue }
+        p.w.word.clear()
+        if !s.read.names.push_to(s.read.input, record.tag.name, mut p.w.word) { p.w.word.push_str("<unresolved>") }
+        let name = std.text.from_utf8_lossy(p.w.word.view_of())
+        p.gap(export_path(s.package, s.read.input, s.export), "undecoded_node_property", "property $name contains native FRichCurveKey fields that are preserved but not projected")
+    }
+}
+
+/// Does not look into native and instanced structs, as Rust does not.
+priv fn Source.has_raw_curve_key(s: Source, at: u32) -> bool {
+    match s.read.value(at) {
+        .Raw(raw) => raw.reason == .Rejected && std.text.contains(s.why_raw(raw), "FRichCurveKey"),
+        .Array(items) | .Set(items) => {
+            let rest = items
+            while rest.next(s.read) is .Some(item) { if s.has_raw_curve_key(item) { return true } }
+            false
+        }
+        .Map(entries) => {
+            let rest = entries
+            while rest.next(s.read) is .Some(entry) { if s.has_raw_curve_key(entry.key) || s.has_raw_curve_key(entry.value) { return true } }
+            false
+        }
+        .Stream(stream) => {
+            let rest = stream
+            while rest.next(s.read) is .Some(record) { if s.has_raw_curve_key(record.value) { return true } }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The name of the event, function or variable that a node is about.
+priv fn Source.member_name(s: Source, properties: u32) -> Option<uasset.NameRef> {
+    let .Stream(all) = s.read.value(properties) else { return .None }
+    for field in ["EventReference", "FunctionReference", "VariableReference"] {
+        let .Some(record) = all.find_named(s.read, field) else { continue }
+        if s.read.value(record.value) is .Stream(_) && s.property(record.value, "MemberName") is .Some(.Name(name)) && s.read.names.has(name) { return .Some(name) }
+    }
+    .None
+}

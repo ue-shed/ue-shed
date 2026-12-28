@@ -1,0 +1,51 @@
+namespace inspection
+
+fn timed(input: [u8], limits: Limits) -> str { std.text.from_utf8_lossy(sequences(input, "T.uasset", limits).view_of()) }
+
+test "a file that is no package has no sequence" {
+    assert timed([1, 2, 3, 4, 5], Limits { input: 100, output: 1000 }) ==
+        "{\"schema_version\":1,\"status\":\"error\",\"path\":\"T.uasset\",\"kind\":\"unsupported_format\",\"message\":\"expected package tag 0x9E2A83C1, got 0x04030201\"}"
+    assert std.text.contains(timed([1, 2, 3, 4, 5], Limits { input: 4, output: 1000 }), "input size 5 exceeds the WASM limit of 4 bytes")
+    assert std.text.contains(timed([1, 2, 3, 4, 5], Limits { input: 100, output: 136 }), "\"path\":\"\",\"kind\":\"resource_limit\"")
+}
+
+test "a setting has to be of its kind, and a whole number has to fit" {
+    let largest = i32.MAX.to_i64()
+    assert Plain.Int32.take(.Int(largest)) == .Some(.Int(largest)) && Plain.Int32.take(.Int(largest + 1)) is .None
+    assert Plain.Int32.take(.UInt(7)) == .Some(.Int(7)) && Plain.Int32.take(.UInt(u64.MAX)) is .None
+    assert Plain.UInt8.take(.Int(255)) == .Some(.Int(255)) && Plain.UInt8.take(.Int(256)) is .None && Plain.UInt8.take(.Int(-1)) is .None
+    assert Plain.Bool.take(.Bool(true)) == .Some(.Bool(true)) && Plain.Bool.take(.Int(1)) is .None
+    assert Plain.Str.take(.Int(1)) is .None && Plain.Guid.take(.Bool(false)) is .None
+}
+
+test "a curve has no numbers that JSON has not" {
+    assert finite(.Float(0x3FC0_0000)) == .Some(1.5) && finite(.Double(0x3FF8_0000_0000_0000)) == .Some(1.5)
+    assert finite(.Float(0x7F80_0000)) is .None && finite(.Double(0x7FF8_0000_0000_0000)) is .None && finite(.Int(1)) is .None
+    assert byte(.Int(255)) == .Some(255) && byte(.UInt(256)) is .None && byte(.Int(-1)) is .None
+}
+
+test "an actor is found by its id, and the first of two counts" {
+    let low = uasset.Guid { a: 1, b: 0, c: 0, d: 9 }
+    let high = uasset.Guid { a: 2, b: 0, c: 0, d: 0 }
+    let c = Cast { actors: [], by_id: [Seat { id: high, i: 2 }, Seat { id: high, i: 0 }, Seat { id: low, i: 1 }] }
+    c.by_id.sort_unstable()
+    assert c.find(high) == .Some(0) && c.find(low) == .Some(1)
+    assert c.find(uasset.Guid { a: 3, b: 0, c: 0, d: 0 }) is .None && c.find(uasset.Guid { a: 0, b: 0, c: 0, d: 0 }) is .None
+    assert Cast { actors: [], by_id: [] }.find(low) is .None
+}
+
+test "work that is shared too often stops" {
+    let t = Timeline { w: Writer.new(1000), gaps: Json.new(1000), items: 0, work: 0, parts: [], limit: 1000 }
+    assert t.goes_on(MAX_WORK - 1) && !t.goes_on(0)
+    let full = Timeline { w: Writer.new(1000), gaps: Json.new(1000), items: MAX_ITEMS + 1, work: 0, parts: [], limit: 1000 }
+    assert !full.goes_on(0)
+}
+
+test "a playback range says of each end whether it counts" {
+    let w = Writer.new(1000)
+    w.bound(uasset.Bound { kind: .Inclusive, value: -5 })
+    w.bound(uasset.Bound { kind: .Exclusive, value: 7 })
+    w.rate(30000, 1001)
+    assert std.text.from_utf8_lossy(w.json.finish().view_of()) ==
+        "{\"kind\":\"inclusive\",\"frame\":-5}{\"kind\":\"exclusive\",\"frame\":7}{\"numerator\":30000,\"denominator\":1001}"
+}

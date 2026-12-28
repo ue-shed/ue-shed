@@ -1,36 +1,5 @@
-/// The parts that the graphs and the definition of a Blueprint share: pins, their types, and single properties.
+/// The parts that the graphs and the definition of a Blueprint share: pins and their types.
 namespace inspection
-
-/// The value of the property called `name` in the stream at node `stream`.
-fn Source.property(s: Source, stream: u32, name: view str) -> Option<uasset.Value> {
-    let .Some(at) = s.property_at(stream, name) else { return .None }
-    .Some(s.read.value(at))
-}
-
-/// The same, as a node.
-fn Source.property_at(s: Source, stream: u32, name: view str) -> Option<u32> {
-    let .Stream(records) = s.read.value(stream) else { return .None }
-    let .Some(record) = records.find_named(s.read, name) else { return .None }
-    .Some(record.value)
-}
-
-/// Puts the references in an array in `out`, and `.None` for anything else in it. `false` when `list` is no array.
-fn Source.references(s: Source, list: uasset.Value, mut out: Vec<Option<uasset.PackageIndex>>) -> bool {
-    match list {
-        .Array(items) => {
-            let rest = items
-            while rest.next(s.read) is .Some(at) { out.push(reference_of(s.read.value(at))) }
-        }
-        .Packed(items) => { for i in 0..items.count { out.push(if items.get(s.read, i) is .Some(item) { reference_of(item) } else { .None }) } }
-        .FixedItems(items) => { for _ in 0..items.count { out.push(.None) } }
-        _ => { return false }
-    }
-    true
-}
-
-priv fn reference_of(v: uasset.Value) -> Option<uasset.PackageIndex> {
-    if v is .Object(raw) { .Some(uasset.PackageIndex { raw }) } else { .None }
-}
 
 /// A whole number, or 0 without one.
 fn Source.whole_property(s: Source, stream: u32, name: view str) -> i64 {

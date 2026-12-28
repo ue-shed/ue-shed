@@ -1,0 +1,264 @@
+/// The bindings, tracks and sections of a level sequence.
+namespace inspection
+
+/// Something in the world that a sequence moves, or that it makes.
+struct Actor {
+    id: uasset.Guid
+    /// The node of its properties.
+    at: u32
+    is_spawned: bool
+    template: Option<uasset.PackageIndex>
+    /// The export with the template, whose class is told.
+    template_at: Option<u32>
+}
+
+/// Where the first actor with an id is.
+@derive(Copy, Eq, std.Ord)
+struct Seat { id: uasset.Guid, i: u32 }
+
+struct Cast { actors: Vec<Actor>, by_id: Vec<Seat> }
+
+fn Cast.find(c: Cast, id: uasset.Guid) -> Option<u32> {
+    let from: u64 = 0
+    let to = c.by_id.len()
+    while from < to {
+        let middle = from + (to - from) / 2
+        if std.Ord.cmp(c.by_id[middle].id, id) == .Less { from = middle + 1 } else { to = middle }
+    }
+    if from < c.by_id.len() && c.by_id[from].id == id { .Some(c.by_id[from].i) } else { .None }
+}
+
+/// Reads the actors of the scene of `s`.
+priv fn Timeline.actors(mut t: Timeline, mut x: Exports, s: Source, scene: u32) -> Cast {
+    let c = Cast { actors: [], by_id: [] }
+    for (field, is_spawned) in [("Possessables", false), ("Spawnables", true)] {
+        let .Some(value) = s.property(scene, field) else { continue }
+        let .Some(list) = List.of(value) else {
+            t.gap(s, field, "wrong_value_kind")
+            continue
+        }
+        while list.next(s.read) is .Some(item) {
+            if !(item.value is .Stream(_)) {
+                t.gap(s, field, "wrong_value_kind")
+                continue
+            }
+            let .Some(.Guid(id)) = s.property(item.node, "Guid") else {
+                t.gap(s, field, "wrong_value_kind")
+                continue
+            }
+            let template = s.reference(item.node, "ObjectTemplate")
+            let template_at: Option<u32> = .None
+            if template is .Some(index) && x.target(s, index) is .Some(found) { template_at = .Some(found.export) }
+            if is_spawned && template_at is .None { t.gap(s, "Spawnables.ObjectTemplate", "missing_reference") }
+            c.by_id.push(Seat { id, i: c.actors.len().to_u32() })
+            c.actors.push(Actor { id, at: item.node, is_spawned, template, template_at })
+        }
+    }
+    c.by_id.sort_unstable()
+    c
+}
+
+/// Writes the elements of the list of bindings of the scene of `s`.
+fn Timeline.bindings(mut t: Timeline, mut x: Exports, s: Source, scene: u32) {
+    let c = t.actors(mut x, s, scene)
+    let .Some(value) = s.property(scene, "ObjectBindings") else { return }
+    let .Some(list) = List.of(value) else { return }
+    let first = true
+    while list.next(s.read) is .Some(item) {
+        if !(item.value is .Stream(_)) {
+            t.gap(s, "ObjectBindings", "wrong_value_kind")
+            continue
+        }
+        let .Some(.Guid(id)) = s.property(item.node, "ObjectGuid") else {
+            t.gap(s, "ObjectBindings.ObjectGuid", "wrong_value_kind")
+            continue
+        }
+        t.items += 1
+        t.w.json.next(mut first)
+        t.w.json.raw("{\"id\":")
+        t.w.json.quoted_guid(id)
+        if c.find(id) is .Some(i) { t.w.actor(s, c.actors[i]) } else {
+            t.w.json.raw(",\"name\":null,\"possessed_object_class\":null,\"kind\":\"unknown\",\"parent_id\":null,\"object_template\":null,\"object_template_class\":null")
+        }
+        t.w.json.raw(",\"tracks\":[")
+        let first_track = true
+        t.tracks(mut x, s, item.node, mut first_track)
+        t.w.json.raw("]}")
+    }
+}
+
+priv fn Writer.actor(mut w: Writer, s: Source, a: Actor) {
+    w.json.raw(",\"name\":")
+    if s.property(a.at, "Name") is .Some(.Str(text)) { w.json.string(s.read.text(text)) } else { w.json.raw("null") }
+    w.json.raw(",\"possessed_object_class\":")
+    if s.property(a.at, "PossessedObjectClass") is .Some(class) { w.soft_path(s, class) } else { w.json.raw("null") }
+    w.json.raw(if a.is_spawned { ",\"kind\":\"spawnable\",\"parent_id\":" } else { ",\"kind\":\"possessable\",\"parent_id\":" })
+    if s.property(a.at, "ParentGuid") is .Some(.Guid(parent)) { w.json.quoted_guid(parent) } else { w.json.raw("null") }
+    w.json.raw(",\"object_template\":")
+    w.maybe_object(s, a.template)
+    w.json.raw(",\"object_template_class\":")
+    if a.template_at is .Some(export) { w.object(s, s.package.exports.links[export].class.raw) } else { w.json.raw("null") }
+}
+
+/// Writes the tracks that the stream at `fields` lists as `Tracks`.
+fn Timeline.tracks(mut t: Timeline, mut x: Exports, s: Source, fields: u32, mut is_first: bool) {
+    let .Some(value) = s.property(fields, "Tracks") else { return }
+    let .Some(list) = List.of(value) else {
+        t.gap(s, "Tracks", "wrong_value_kind")
+        return
+    }
+    while list.next(s.read) is .Some(item) {
+        let .Object(raw) = item.value else {
+            t.gap(s, "Tracks", "wrong_value_kind")
+            continue
+        }
+        let track: Option<ObjectAt> = .None
+        if s.known_index(raw) is .Some(index) { track = x.target(s, index) }
+        let .Some(found) = track else {
+            t.gap(s, "Tracks", "missing_reference")
+            continue
+        }
+        t.w.json.next(mut is_first)
+        t.track(mut x, s.at(found.export), found.object.properties)
+    }
+}
+
+/// Writes the track of `s`, whose properties are the stream at `fields`.
+fn Timeline.track(mut t: Timeline, mut x: Exports, s: Source, fields: u32) {
+    t.items += 1
+    if !t.opens(s, fields) { return }
+    let part = t.part(s)
+    t.w.json.raw("{\"object_path\":")
+    t.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    t.w.json.raw(",\"class_path\":")
+    t.w.object(s, s.package.exports.links[s.export].class.raw)
+    t.w.json.raw(",\"property_path\":")
+    if s.property_at(fields, "PropertyBinding") is .Some(at) { t.w.maybe_name(s, at, "PropertyPath") } else { t.w.json.raw("null") }
+    t.w.json.raw(match part {
+        .TextTrack => ",\"content\":\"timed_text\",\"sections\":[",
+        .SubTrack => ",\"content\":\"sub_sequence\",\"sections\":[",
+        .ShotTrack => ",\"content\":\"cinematic_shot\",\"sections\":[",
+        .NumericTrack => ",\"content\":\"numeric\",\"sections\":[",
+        .TransformTrack => ",\"content\":\"transform\",\"sections\":[",
+        .DiscreteTrack => ",\"content\":\"discrete\",\"sections\":[",
+        .ValueTrack => ",\"content\":\"value\",\"sections\":[",
+        .CameraTrack => ",\"content\":\"camera_cut\",\"sections\":[",
+        _ => {
+            t.gap(s, "Sections", "unsupported_track_content")
+            ",\"content\":\"structure_only\",\"sections\":["
+        }
+    })
+    if s.property(fields, "Sections") is .Some(value) && List.of(value) is .Some(all) && t.goes_on(all.count.to_u64()) {
+        let list = all
+        let first = true
+        while list.next(s.read) is .Some(item) {
+            let .Object(raw) = item.value else { continue }
+            let .Some(index) = s.known_index(raw) else { continue }
+            if x.target(s, index) is .Some(found) {
+                t.w.json.next(mut first)
+                t.section(s.at(found.export), found.object.properties, part)
+            } else { t.gap(s, "Sections", "missing_reference") }
+        }
+    }
+    t.w.json.raw("]}")
+}
+
+/// Writes the section of `s` as a part of a track that is a `track`.
+priv fn Timeline.section(mut t: Timeline, s: Source, fields: u32, track: Part) {
+    t.items += 1
+    if !t.opens(s, fields) { return }
+    t.w.json.raw("{\"object_path\":")
+    t.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    t.w.json.raw(",\"class_path\":")
+    t.w.object(s, s.package.exports.links[s.export].class.raw)
+    t.w.json.raw(",\"range\":")
+    t.w.frame_range(s, fields, "SectionRange")
+    t.w.json.raw(",\"sequence_path\":")
+    let sequence: Option<uasset.PackageIndex> = .None
+    if track == .SubTrack || track == .ShotTrack {
+        sequence = s.reference(fields, "SubSequence")
+        if sequence is .None {
+            let is_wrong = match s.property(fields, "SubSequence") {
+                .None | .Some(.Object(_)) => false,
+                .Some(_) => true,
+            }
+            t.gap(s, "SubSequence", if is_wrong { "wrong_value_kind" } else { "missing_reference" })
+        } else { t.items += 1 }
+    }
+    t.w.maybe_object(s, sequence)
+    t.w.json.raw(",\"shot_display_name\":")
+    if track == .ShotTrack && s.property(fields, "ShotDisplayName") is .Some(.Str(text)) { t.w.json.string(s.read.text(text)) } else { t.w.json.raw("null") }
+    t.w.json.raw(",\"text_keys\":[")
+    if track == .TextTrack && t.part(s) == .TextSection { t.text_keys(s, fields) }
+    t.w.json.raw("],\"numeric_channels\":[")
+    if track == .NumericTrack || track == .TransformTrack { t.numeric_channels(s, fields) }
+    t.w.json.raw("],\"discrete_channels\":[")
+    if track == .DiscreteTrack { t.discrete_channel(s, fields) }
+    t.w.json.raw("],\"value_channels\":[")
+    if track == .ValueTrack { t.value_channel(s, fields) }
+    t.w.json.raw("],\"settings\":")
+    t.settings(s, fields)
+    t.w.json.raw(",\"camera_cut\":")
+    if track == .CameraTrack { t.camera_cut(s, fields) } else { t.w.json.raw("null") }
+    t.w.json.raw("}")
+}
+
+priv fn Timeline.settings(mut t: Timeline, s: Source, fields: u32) {
+    // What is missing is told in this order, and the settings are written in another.
+    let row = t.saved(s, fields, "RowIndex", "", .Int32)
+    let priority = t.saved(s, fields, "OverlapPriority", "", .Int32)
+    let pre_roll = t.saved(s, fields, "PreRollFrames", "", .Int32)
+    let post_roll = t.saved(s, fields, "PostRollFrames", "", .Int32)
+    let is_active = t.saved(s, fields, "bIsActive", "", .Bool)
+    let is_locked = t.saved(s, fields, "bIsLocked", "", .Bool)
+    t.w.json.raw("{\"row_index\":")
+    t.w.plain(s, row)
+    t.w.json.raw(",\"overlap_priority\":")
+    t.w.plain(s, priority)
+    t.w.json.raw(",\"is_active\":")
+    t.w.plain(s, is_active)
+    t.w.json.raw(",\"is_locked\":")
+    t.w.plain(s, is_locked)
+    t.w.json.raw(",\"pre_roll_frames\":")
+    t.w.plain(s, pre_roll)
+    t.w.json.raw(",\"post_roll_frames\":")
+    t.w.plain(s, post_roll)
+    t.w.json.raw(",\"blend_type\":")
+    t.records(s, fields, "BlendType")
+    t.w.json.raw(",\"easing\":")
+    t.records(s, fields, "Easing")
+    t.w.json.raw("}")
+}
+
+/// Writes all that a struct has.
+priv fn Timeline.records(mut t: Timeline, s: Source, fields: u32, name: view str) {
+    if s.property_at(fields, name) is .Some(at) {
+        if s.read.value(at) is .Stream(_) {
+            t.items += s.record_count(at)
+            t.w.stream_at(s, at)
+            return
+        }
+        t.gap(s, name, "wrong_value_kind")
+    }
+    t.w.json.raw("null")
+}
+
+priv fn Timeline.camera_cut(mut t: Timeline, s: Source, fields: u32) {
+    t.items += 1
+    let at = s.property_at(fields, "CameraBindingID")
+    if at is .Some(binding) && s.read.value(binding) is .Stream(_) {
+        t.w.json.raw("{\"binding\":{\"guid\":")
+        t.w.plain(s, t.saved(s, binding, "Guid", "CameraBindingID", .Guid))
+        t.w.json.raw(",\"sequence_id\":")
+        t.w.plain(s, t.saved(s, binding, "SequenceID", "CameraBindingID", .Int32))
+        t.w.json.raw(",\"resolve_parent_index\":")
+        t.w.plain(s, t.saved(s, binding, "ResolveParentIndex", "CameraBindingID", .Int32))
+        t.w.json.raw("}")
+    } else {
+        t.gap(s, "CameraBindingID", if at is .None { "missing_reference" } else { "wrong_value_kind" })
+        t.w.json.raw("{\"binding\":null")
+    }
+    t.w.json.raw(",\"lock_previous_camera\":")
+    t.w.plain(s, t.saved(s, fields, "bLockPreviousCamera", "", .Bool))
+    t.w.json.raw("}")
+}

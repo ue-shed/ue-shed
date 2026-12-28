@@ -1,0 +1,239 @@
+/// The answer to `extractLevelSequences`: the timeline of the level sequence in a package.
+namespace inspection
+
+/// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
+pub fn sequences(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
+    read_sequences(input, path, limits) catch { refusal => refuse(.Projection, path, refusal, limits) }
+}
+
+priv fn read_sequences(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
+    let d = open(input, limits)?
+    d.begin(input)
+    let problems = Json.new(limits.output)
+    let answer = Json.new(limits.output)
+    if has_sequence(d.pack, input) {
+        let x = Exports.new(d.pack, input)?
+        x.read_all(mut d, input, mut problems)
+        if x.excess(input) is .Some(why) { fail Refusal.new(.Some(.ResourceLimit), why) }
+        answer = timeline(mut x, d, input, limits.output)?
+    } else {
+        // Nothing else is told than what cannot be read, so nothing has to be kept.
+        for i in 0..d.pack.exports.len() {
+            if problems.is_over() { break }
+            let read = try d.export(input, i)
+            if read is .Err(failure) { problems.diagnostic(d.pack, input, Unread.of(d, input, i, failure)) }
+            d.clear()
+        }
+    }
+    let j = Json.new(limits.output)
+    j.raw(if problems.has_any() { "{\"schema_version\":1,\"status\":\"partial\",\"path\":" } else { "{\"schema_version\":1,\"status\":\"complete\",\"path\":" })
+    j.string(path)
+    j.raw(",\"sequences\":[")
+    j.append(answer)
+    j.raw("],\"diagnostics\":[")
+    j.append(problems)
+    j.raw("]}")
+    if j.is_over() { fail Contract.too_long(.Projection) }
+    j.finish()
+}
+
+priv fn has_sequence(p: uasset.Package, input: [u8]) -> bool {
+    let path = std.bytes.Bytes.new()
+    for i in 0..p.exports.len() { if Part.of(p, input, i, mut path) == .Sequence { return true } }
+    false
+}
+
+/// The first level sequence and every reference in its package.
+priv fn timeline(mut x: Exports, d: uasset.Decoder, input: [u8], limit: u64) -> Json fails { Refusal } {
+    let t = Timeline {
+        w: Writer.new(limit), gaps: Json.new(limit), items: 0, work: 0
+        parts: Vec.filled(d.pack.exports.len().to_u64(), .None), limit
+    }
+    let references = References.new(limit)
+    let sequence: Option<ObjectAt> = .None
+    for i in 0..d.pack.exports.len() {
+        let .Some(object) = x.read_object(i) else { continue }
+        if sequence is .None && t.part(Source.of(d, input, i)) == .Sequence { sequence = .Some(ObjectAt { export: i, object }) }
+        if references.items <= MAX_ITEMS { references.add_object(Source.of(d, input, i), object) }
+    }
+    let .Some(found) = sequence else { return Json.new(limit) }
+    t.sequence(mut x, Source.of(d, input, found.export), found.object.properties)
+    if t.items + references.items > MAX_ITEMS {
+        fail Refusal.new(.Some(.ResourceLimit), "Level Sequence projection item count exceeds the WASM limit")
+    }
+    if t.work > MAX_WORK { fail Refusal.new(.Some(.ResourceLimit), "the tracks of the level sequence share too many sections") }
+    t.w.json.raw(",\"references\":[")
+    t.w.json.append(references.found)
+    t.w.json.raw("],\"reference_coverage_gaps\":[")
+    t.w.json.append(references.gaps)
+    t.w.json.raw("],\"coverage_gaps\":[")
+    t.w.json.append(t.gaps)
+    t.w.json.raw("]}")
+    t.w.json
+}
+
+/// What the class of an object makes it in a sequence.
+@derive(Copy, Eq)
+enum Part {
+    Other, Sequence
+    TextTrack, SubTrack, ShotTrack, NumericTrack, TransformTrack, DiscreteTrack, ValueTrack, CameraTrack
+    TextSection, FloatSection, DoubleSection, TransformSection, BoolSection, IntegerSection, ByteSection, EnumSection, StringSection, ObjectSection
+}
+
+/// `path` is scratch.
+priv fn Part.of(p: uasset.Package, input: [u8], export: u32, mut path: std.bytes.Bytes) -> Part {
+    let class = p.exports.links[export].class
+    path.clear()
+    if class.is_null() || !p.push_path(input, class, mut path) { return .Other }
+    let text = path.view_of()
+    if !std.bytes.starts_with(text, b"/Script/") { return .Other }
+    if std.bytes.eq(text, b"/Script/LevelSequence.LevelSequence") { return .Sequence }
+    if std.bytes.eq(text, b"/Script/MovieScene.MovieSceneSubTrack") { return .SubTrack }
+    if std.bytes.eq(text, b"/Script/MovieScene.MovieSceneBoolSection") { return .BoolSection }
+    let start: [u8] = "/Script/MovieSceneTracks.MovieScene"
+    if !std.bytes.starts_with(text, start) { return .Other }
+    let name = text[start.len..]
+    for (known, part) in [
+        ("TextTrack", Part.TextTrack), ("CinematicShotTrack", .ShotTrack), ("FloatTrack", .NumericTrack), ("DoubleTrack", .NumericTrack)
+        ("3DTransformTrack", .TransformTrack), ("BoolTrack", .DiscreteTrack), ("VisibilityTrack", .DiscreteTrack), ("IntegerTrack", .DiscreteTrack)
+        ("ByteTrack", .DiscreteTrack), ("EnumTrack", .DiscreteTrack), ("StringTrack", .ValueTrack), ("ObjectPropertyTrack", .ValueTrack)
+        ("CameraCutTrack", .CameraTrack), ("TextSection", .TextSection), ("FloatSection", .FloatSection), ("DoubleSection", .DoubleSection)
+        ("3DTransformSection", .TransformSection), ("VisibilitySection", .BoolSection), ("IntegerSection", .IntegerSection), ("ByteSection", .ByteSection)
+        ("EnumSection", .EnumSection), ("StringSection", .StringSection), ("ObjectPropertySection", .ObjectSection)
+    ] {
+        if std.bytes.eq(name, known) { return part }
+    }
+    .Other
+}
+
+/// One sequence as it is written.
+struct Timeline {
+    w: Writer
+    /// The elements of the list of what is missing.
+    gaps: Json
+    /// How many parts it has. They are counted on when the answer is lost, because too many of them is
+    /// another error than too much text.
+    items: u64
+    /// How many values were gone through.
+    work: u64
+    /// By export.
+    priv parts: Vec<Option<Part>>
+    limit: u64
+}
+
+/// Each value of a package is gone through once, unless a small file refers to a large section over and over.
+priv const MAX_WORK: u64 = 1 << 26
+
+/// Whether to go through so many more values.
+fn Timeline.goes_on(mut t: Timeline, values: u64) -> bool {
+    t.work += values + 1
+    t.items <= MAX_ITEMS && t.work <= MAX_WORK
+}
+
+/// Whether to go through the object with these properties.
+fn Timeline.opens(mut t: Timeline, s: Source, properties: u32) -> bool { t.goes_on((s.read.doc.next(properties) - properties).to_u64()) }
+
+/// What the export of `s` is.
+fn Timeline.part(mut t: Timeline, s: Source) -> Part {
+    if t.parts[s.export] is .Some(known) { return known }
+    let found = Part.of(s.package, s.read.input, s.export, mut t.w.word)
+    t.parts[s.export] = .Some(found)
+    found
+}
+
+/// Notes that the answer lacks something about the export of `s`. `reason` is one of the contract's.
+fn Timeline.gap(mut t: Timeline, s: Source, property: view str, reason: view str) {
+    t.items += 1
+    if t.w.json.is_over() || t.gaps.is_over() { return }
+    let is_first = !t.gaps.has_any()
+    t.gaps.next(mut is_first)
+    t.gaps.raw("{\"object_path\":")
+    t.gaps.string(export_path(s.package, s.read.input, s.export))
+    t.gaps.raw(",\"property_path\":")
+    t.gaps.string(property)
+    t.gaps.raw(",\"reason\":\"")
+    t.gaps.raw(reason)
+    t.gaps.raw("\"}")
+}
+
+/// The object that a reference leads to.
+fn Exports.target(mut x: Exports, s: Source, index: uasset.PackageIndex) -> Option<ObjectAt> {
+    if x.find(s.package, s.read.input, index) is .Some(number) { x.first_object(number) } else { .None }
+}
+
+/// Writes the sequence whose properties are the stream at `fields`, up to its tracks.
+priv fn Timeline.sequence(mut t: Timeline, mut x: Exports, s: Source, fields: u32) {
+    t.items += 1
+    t.w.json.raw("{\"schema_version\":6,\"object_path\":")
+    t.w.object(s, uasset.PackageIndex.of_export(s.export).raw)
+    t.w.json.raw(",\"movie_scene_path\":")
+    let index = s.reference(fields, "MovieScene")
+    t.w.maybe_object(s, index)
+    let scene: Option<ObjectAt> = if index is .Some(known) { x.target(s, known) } else { .None }
+    let .Some(movie) = scene else {
+        t.gap(s, "MovieScene", "missing_reference")
+        t.w.json.raw(",\"tick_resolution\":null,\"display_rate\":null,\"playback_range\":null,\"bindings\":[],\"root_tracks\":[]")
+        return
+    }
+    let m = s.at(movie.export)
+    let of = movie.object.properties
+    t.w.json.raw(",\"tick_resolution\":")
+    t.w.frame_rate(m, of, "TickResolution")
+    t.w.json.raw(",\"display_rate\":")
+    t.w.frame_rate(m, of, "DisplayRate")
+    t.w.json.raw(",\"playback_range\":")
+    t.w.frame_range(m, of, "PlaybackRange")
+    t.w.json.raw(",\"bindings\":[")
+    t.bindings(mut x, m, of)
+    t.w.json.raw("],\"root_tracks\":[")
+    let first = true
+    t.tracks(mut x, m, of, mut first)
+    match m.property(of, "CameraCutTrack") {
+        .None | .Some(.Object(0)) => {}
+        .Some(_) => {
+            let track: Option<ObjectAt> = .None
+            if m.reference(of, "CameraCutTrack") is .Some(known) { track = x.target(m, known) }
+            if track is .Some(at) {
+                t.w.json.next(mut first)
+                t.track(mut x, m.at(at.export), at.object.properties)
+            } else { t.gap(m, "CameraCutTrack", "missing_reference") }
+        }
+    }
+    t.w.json.raw("]")
+}
+
+priv fn Writer.frame_rate(mut w: Writer, s: Source, stream: u32, name: view str) {
+    if s.property_at(stream, name) is .Some(at) && s.property(at, "Numerator") is .Some(above) && whole(above) is .Some(numerator) {
+        let denominator: i64 = 1
+        if s.property(at, "Denominator") is .Some(below) && whole(below) is .Some(number) { denominator = number }
+        w.rate(numerator, denominator)
+    } else { w.json.raw("null") }
+}
+
+fn Writer.rate(mut w: Writer, numerator: i64, denominator: i64) {
+    w.json.raw("{\"numerator\":")
+    w.json.i64(numerator)
+    w.json.raw(",\"denominator\":")
+    w.json.i64(denominator)
+    w.json.raw("}")
+}
+
+fn Writer.frame_range(mut w: Writer, s: Source, stream: u32, name: view str) {
+    if s.property(stream, name) is .Some(.FrameRange { lower, upper }) {
+        w.json.raw("{\"lower\":")
+        w.bound(lower)
+        w.json.raw(",\"upper\":")
+        w.bound(upper)
+        w.json.raw("}")
+    } else { w.json.raw("null") }
+}
+
+fn Writer.bound(mut w: Writer, b: uasset.Bound) {
+    w.json.raw(match b.kind {
+        .Exclusive => "{\"kind\":\"exclusive\",\"frame\":",
+        .Inclusive => "{\"kind\":\"inclusive\",\"frame\":",
+        .Open => "{\"kind\":\"open\",\"frame\":",
+    })
+    w.json.i64(b.value.to_i64())
+    w.json.raw("}")
+}

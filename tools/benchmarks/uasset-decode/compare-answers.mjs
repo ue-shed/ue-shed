@@ -66,17 +66,19 @@ function damaged(bytes) {
 const operations = [
 	{ name: "inspect", rust: rust.inspect, blood: blood.inspect },
 	{ name: "table", rust: rust.extract_authoring_table, blood: blood.readTable },
-	{ name: "blueprints", rust: rust.extract_blueprints, blood: blood.readBlueprints }
+	{ name: "blueprints", rust: rust.extract_blueprints, blood: blood.readBlueprints },
+	{ name: "sequences", rust: rust.extract_level_sequences, blood: blood.readSequences }
 ]
 	.filter(({ name }) => options.operation === undefined || options.operation === name)
-	.map((it) => ({ ...it, counts: { ok: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
+	.map((it) => ({ ...it, counts: { ok: 0, complete: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
 let differ = 0;
 let reordered = 0;
 let asHandle = 0;
 /** Unlike Rust's plain call, its package handle refuses too many exports before it reads them, as Blood does. */
-function handleAnswer(name, bytes) {
+function handleAnswer(operation, name, bytes) {
 	const handle = new rust.ParsedPackage(name, bytes);
-	const answer = handle.extractBlueprints();
+	const answer =
+		operation === "sequences" ? handle.extractLevelSequences() : handle.extractBlueprints();
 	handle.free();
 	return answer;
 }
@@ -117,7 +119,10 @@ function compareOne(operation, name, bytes, limits) {
 		reordered += 1;
 		return;
 	}
-	if (operation.name === "blueprints" && actual === handleAnswer(name, bytes)) {
+	if (
+		(operation.name === "blueprints" || operation.name === "sequences") &&
+		actual === handleAnswer(operation.name, name, bytes)
+	) {
 		asHandle += 1;
 		return;
 	}
@@ -160,10 +165,15 @@ function compareRuntime(path, bytes) {
 	);
 	assert.deepEqual(switched.inspect(path, bytes), usual.inspect(path, bytes));
 	assert.deepEqual(switched.extractBlueprints(path, bytes), usual.extractBlueprints(path, bytes));
+	assert.deepEqual(
+		switched.extractLevelSequences(path, bytes),
+		usual.extractLevelSequences(path, bytes)
+	);
 	const [handle, usualHandle] = [switched, usual].map((it) => it.openPackage(path, bytes));
 	assert.deepEqual(handle.extractAuthoringTable(), usualHandle.extractAuthoringTable());
 	assert.deepEqual(handle.inspect(), usualHandle.inspect());
 	assert.deepEqual(handle.extractBlueprints(), usualHandle.extractBlueprints());
+	assert.deepEqual(handle.extractLevelSequences(), usualHandle.extractLevelSequences());
 	// Blood does not answer this one, so the handle has to open the package in Rust now.
 	assert.deepEqual(handle.extractText(), usualHandle.extractText());
 	handle.free();

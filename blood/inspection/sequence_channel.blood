@@ -1,0 +1,280 @@
+/// The channels of a section: what is saved, without blending or evaluating anything.
+namespace inspection
+
+/// Kinds of single values that a property may be required to have.
+@derive(Copy, Eq)
+enum Plain { Bool, Int32, UInt8, Str, Guid }
+
+/// `v` if it is of this kind. A whole number has to fit.
+fn Plain.take(k: Plain, v: uasset.Value) -> Option<uasset.Value> {
+    match k {
+        .Bool => if v is .Bool(_) { .Some(v) } else { .None },
+        .Str => if v is .Str(_) { .Some(v) } else { .None },
+        .Guid => if v is .Guid(_) { .Some(v) } else { .None },
+        .Int32 => if whole(v) is .Some(number) && number >= i32.MIN.to_i64() && number <= i32.MAX.to_i64() { .Some(.Int(number)) } else { .None },
+        .UInt8 => if whole(v) is .Some(number) && number >= 0 && number <= 255 { .Some(.Int(number)) } else { .None },
+    }
+}
+
+/// Writes what [[Plain.take]] gave, or null.
+fn Writer.plain(mut w: Writer, s: Source, v: Option<uasset.Value>) {
+    match v {
+        .Some(.Bool(is_true)) => w.json.raw(if is_true { "true" } else { "false" }),
+        .Some(.Int(number)) => w.json.i64(number),
+        .Some(.Str(text)) => w.json.string(s.read.text(text)),
+        .Some(.Guid(guid)) => w.json.quoted_guid(guid),
+        _ => w.json.raw("null"),
+    }
+}
+
+/// The property `name` of the stream at `at`, which is what the section has as `owner`. Without an owner it is the
+/// section's own. A value of another kind is a gap, and an absent one is not.
+fn Timeline.saved(mut t: Timeline, s: Source, at: u32, name: view str, owner: view str, kind: Plain) -> Option<uasset.Value> {
+    let .Some(value) = s.property(at, name) else { return .None }
+    let found = kind.take(value)
+    if found is .None { t.gap(s, if owner.is_empty() { "$name" } else { "$owner.$name" }, "wrong_value_kind") }
+    found
+}
+
+/// What the property `name` refers to. One that points nowhere or is no reference is a gap at `place`.
+priv fn Timeline.linked(mut t: Timeline, s: Source, at: u32, name: view str, place: view str) -> Option<uasset.PackageIndex> {
+    match s.property(at, name) {
+        .None | .Some(.Object(0)) => .None,
+        .Some(.Object(raw)) => {
+            let index = s.known_index(raw)
+            if index is .None { t.gap(s, place, "missing_reference") }
+            index
+        }
+        .Some(_) => {
+            t.gap(s, place, "wrong_value_kind")
+            .None
+        }
+    }
+}
+
+/// The struct that the section of `s` has as `field`.
+priv fn Timeline.channel(mut t: Timeline, s: Source, fields: u32, field: view str) -> Option<u32> {
+    let at = s.property_at(fields, field)
+    if at is .Some(channel) && s.read.value(channel) is .Stream(_) { return at }
+    t.gap(s, field, if at is .None { "missing_channel" } else { "wrong_value_kind" })
+    .None
+}
+
+/// Writes the keys of a text section.
+fn Timeline.text_keys(mut t: Timeline, s: Source, fields: u32) {
+    let at = s.property_at(fields, "TextChannel")
+    if at is .None || !(s.read.value(at.unwrap_or(0)) is .Stream(_)) {
+        t.gap(s, "TextChannel", "wrong_value_kind")
+        return
+    }
+    let channel = at.unwrap_or(0)
+    let .Some(times) = s.list(channel, "Times") else {
+        t.gap(s, "TextChannel.Times", "wrong_value_kind")
+        return
+    }
+    let .Some(values) = s.list(channel, "Values") else {
+        t.gap(s, "TextChannel.Values", "wrong_value_kind")
+        return
+    }
+    if times.count != values.count { t.gap(s, "TextChannel", "mismatched_channel_lengths") }
+    if !t.goes_on(std.num.min(times.count, values.count).to_u64()) { return }
+    let first = true
+    while times.next(s.read) is .Some(time) && values.next(s.read) is .Some(value) {
+        let .Int(frame) = time.value else { continue }
+        let .FText(text) = value.value else { continue }
+        t.items += 1
+        t.w.json.next(mut first)
+        t.w.json.raw("{\"frame\":")
+        t.w.json.i64(frame)
+        t.w.json.raw(",\"source\":")
+        t.w.json.string(s.read.text(text.source))
+        if text.history == .Base && text.part(s.read, 1) is .Some(key_at) && s.read.value(key_at) is .Str(key) && !key.is_empty() {
+            t.w.json.raw(",\"identity\":{\"status\":\"resolved\"")
+            t.w.part(s, text, 0, ",\"namespace\":")
+            t.w.part(s, text, 1, ",\"key\":")
+            t.w.json.raw("}}")
+        } else { t.w.json.raw(",\"identity\":{\"status\":\"unresolved\"}}") }
+    }
+}
+
+/// The array called `name` in the stream at `at`.
+priv fn Source.list(s: Source, at: u32, name: view str) -> Option<List> {
+    let .Some(value) = s.property(at, name) else { return .None }
+    List.of(value)
+}
+
+/// Writes the channel of a section of flags or whole numbers.
+fn Timeline.discrete_channel(mut t: Timeline, s: Source, fields: u32) {
+    let field = ""
+    let kind = Plain.UInt8
+    match t.part(s) {
+        .BoolSection => {
+            field = "BoolCurve"
+            kind = .Bool
+        }
+        .IntegerSection => {
+            field = "IntegerCurve"
+            kind = .Int32
+        }
+        .ByteSection => { field = "ByteCurve" }
+        .EnumSection => { field = "EnumCurve" }
+        _ => {
+            t.gap(s, "Sections", "unsupported_section_content")
+            return
+        }
+    }
+    let .Some(at) = t.channel(s, fields, field) else { return }
+    t.items += 1
+    // What is missing is told in this order, and the channel is written in another.
+    let default_value = t.saved(s, at, "DefaultValue", field, kind)
+    let keys = t.keys(s, at, field, .Some(kind))
+    let has_default = t.saved(s, at, "bHasDefaultValue", field, .Bool)
+    let is_linear = t.saved(s, at, "bInterpolateLinearKeys", field, .Bool)
+    let is_inverted = t.saved(s, fields, "bIsExternallyInverted", "", .Bool)
+    let before = t.extrapolation(s, at, "PreInfinityExtrap", field)
+    let after = t.extrapolation(s, at, "PostInfinityExtrap", field)
+    let enumeration = t.linked(s, at, "Enum", "$field.Enum")
+    t.w.json.raw(match kind {
+        .Bool => "{\"value_type\":\"bool\",\"property_path\":\"",
+        .Int32 => "{\"value_type\":\"integer\",\"property_path\":\"",
+        _ => "{\"value_type\":\"byte\",\"property_path\":\"",
+    })
+    t.w.json.raw(field)
+    t.w.json.raw("\",\"has_default_value\":")
+    t.w.plain(s, has_default)
+    t.w.json.raw(",\"default_value\":")
+    t.w.plain(s, default_value)
+    t.w.json.raw(",\"pre_extrapolation\":")
+    t.w.maybe(s, before)
+    t.w.json.raw(",\"post_extrapolation\":")
+    t.w.maybe(s, after)
+    t.w.json.raw(",\"interpolate_linear_keys\":")
+    t.w.plain(s, is_linear)
+    t.w.json.raw(",\"externally_inverted\":")
+    t.w.plain(s, is_inverted)
+    t.w.json.raw(",\"enum_path\":")
+    t.w.maybe_object(s, enumeration)
+    t.w.json.raw(",\"keys\":")
+    t.w.json.append(keys)
+    t.w.json.raw("}")
+}
+
+priv fn Writer.maybe(mut w: Writer, s: Source, name: Option<uasset.NameRef>) { if name is .Some(known) { w.name(s, known) } else { w.json.raw("null") } }
+
+priv fn Timeline.extrapolation(mut t: Timeline, s: Source, at: u32, name: view str, field: view str) -> Option<uasset.NameRef> {
+    let found: Option<uasset.NameRef> = match s.property(at, name) {
+        .None => { return .None }
+        .Some(.Enum(value)) | .Some(.Name(value)) => if s.read.names.has(value) { .Some(value) } else { .None },
+        .Some(_) => .None,
+    }
+    if found is .None { t.gap(s, "$field.$name", "wrong_value_kind") }
+    found
+}
+
+/// Writes the channel of a section of strings or objects.
+fn Timeline.value_channel(mut t: Timeline, s: Source, fields: u32) {
+    let is_object = match t.part(s) {
+        .StringSection => false,
+        .ObjectSection => true,
+        _ => {
+            t.gap(s, "Sections", "unsupported_section_content")
+            return
+        }
+    }
+    let field = if is_object { "ObjectChannel" } else { "StringCurve" }
+    let .Some(at) = t.channel(s, fields, field) else { return }
+    t.items += 1
+    if is_object {
+        t.w.json.raw("{\"value_type\":\"object\",\"property_path\":\"ObjectChannel\",\"property_class\":")
+        t.w.maybe_object(s, t.linked(s, at, "PropertyClass", "ObjectChannel.PropertyClass"))
+        t.w.json.raw(",\"default_value\":")
+        let value = Writer.new(t.limit)
+        let is_saved = false
+        if s.property_at(at, "DefaultValue") is .Some(node) { is_saved = t.object_value(s, Element { value: s.read.value(node), node }, .None, mut value) }
+        if is_saved { t.w.json.append(value.json) } else { t.w.json.raw("null") }
+    } else {
+        t.w.json.raw("{\"value_type\":\"string\",\"property_path\":\"StringCurve\",\"has_default_value\":")
+        t.w.plain(s, t.saved(s, at, "bHasDefaultValue", field, .Bool))
+        t.w.json.raw(",\"default_value\":")
+        t.w.plain(s, t.saved(s, at, "DefaultValue", field, .Str))
+    }
+    t.w.json.raw(",\"keys\":")
+    t.w.json.append(t.keys(s, at, field, if is_object { .None } else { .Some(.Str) }))
+    t.w.json.raw("}")
+}
+
+/// Writes a reference that is saved as a soft and a hard one, and returns whether it is one. `key` is that of the value.
+priv fn Timeline.object_value(mut t: Timeline, s: Source, e: Element, key: Option<u32>, mut out: Writer) -> bool {
+    if !(e.value is .Stream(_)) {
+        t.gap(s, object_place(key), "wrong_value_kind")
+        return false
+    }
+    out.json.raw("{\"soft_path\":")
+    match s.property(e.node, "SoftPtr") {
+        .None => out.json.raw("null"),
+        .Some(value) => {
+            if !(value is .SoftPath(_)) && !(value is .ListedPath(_)) { t.gap(s, object_place(key), "wrong_value_kind") }
+            out.soft_path(s, value)
+        }
+    }
+    out.json.raw(",\"hard_path\":")
+    let hard = s.reference(e.node, "HardPtr")
+    // Null and absent ones are no gaps, which only this tells apart. It needs the place spelled out.
+    if hard is .None { let _ = t.linked(s, e.node, "HardPtr", object_place(key)) }
+    out.maybe_object(s, hard)
+    out.json.raw("}")
+    true
+}
+
+priv fn object_place(key: Option<u32>) -> str { if key is .Some(i) { "ObjectChannel.Values[$i]" } else { "ObjectChannel.DefaultValue" } }
+
+/// The keys of the channel at `at`, or null when they are absent or one is wrong. They are objects without a `kind`.
+priv fn Timeline.keys(mut t: Timeline, s: Source, at: u32, field: view str, kind: Option<Plain>) -> Json {
+    let nothing = Json.new(t.limit)
+    nothing.raw("null")
+    let times_value = s.property(at, "Times")
+    let values_value = s.property(at, "Values")
+    if times_value is .None && values_value is .None { return nothing }
+    let times = s.list(at, "Times")
+    let values = s.list(at, "Values")
+    let .Some(all_times) = times else {
+        t.gap(s, field, "wrong_value_kind")
+        return nothing
+    }
+    let .Some(all_values) = values else {
+        t.gap(s, field, "wrong_value_kind")
+        return nothing
+    }
+    if all_times.count != all_values.count {
+        t.gap(s, field, "mismatched_channel_lengths")
+        return nothing
+    }
+    if !t.goes_on(all_times.count.to_u64()) { return nothing }
+    let out = Writer.new(t.limit)
+    out.json.raw("[")
+    let first = true
+    let i: u32 = 0
+    while all_times.next(s.read) is .Some(time) && all_values.next(s.read) is .Some(value) {
+        let is_good = false
+        if Plain.Int32.take(time.value) is .Some(.Int(frame)) {
+            out.json.next(mut first)
+            out.json.raw("{\"frame\":")
+            out.json.i64(frame)
+            out.json.raw(",\"value\":")
+            if kind is .Some(plain) {
+                let found = plain.take(value.value)
+                out.plain(s, found)
+                is_good = found is .Some(_)
+            } else { is_good = t.object_value(s, value, .Some(i), mut out) }
+            out.json.raw("}")
+        }
+        if !is_good {
+            t.gap(s, field, "wrong_value_kind")
+            return nothing
+        }
+        i += 1
+    }
+    out.json.raw("]")
+    t.items += i.to_u64()
+    out.json
+}

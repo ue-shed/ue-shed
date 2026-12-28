@@ -46,6 +46,10 @@ pub fn Json.next(mut j: Json, mut is_first: bool) {
     is_first = false
 }
 
+/// Whether anything was added or left out.
+@inline
+pub fn Json.has_any(j: Json) -> bool { j.is_cut || j.out.len() > 0 }
+
 /// Whether nothing follows `byte` yet.
 @inline
 pub fn Json.ends_with(j: Json, byte: u8) -> bool { j.out.len() > 0 && j.out.view_of()[j.out.len() - 1] == byte }

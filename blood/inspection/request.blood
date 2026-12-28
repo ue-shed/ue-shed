@@ -28,12 +28,12 @@ fn Refusal.new(kind: Option<uasset.Kind>, move message: str) -> Refusal { Refusa
 
 /// The kinds of answers, which say differently that there is none.
 @derive(Copy, Eq)
-enum Contract { Table, Blueprint, Package }
+enum Contract { Table, Projection, Package }
 
 /// The answer would be over the caller's limit.
 fn Contract.too_long(c: Contract) -> Refusal {
     Refusal.new(.Some(.ResourceLimit), match c {
-        .Table | .Blueprint => "serialized projection exceeds the WASM limit",
+        .Table | .Projection => "serialized projection exceeds the WASM limit",
         .Package => "serialized inspection exceeds the WASM limit",
     })
 }
@@ -42,9 +42,9 @@ fn Contract.too_long(c: Contract) -> Refusal {
 fn refuse(c: Contract, path: [u8], refusal: Refusal, limits: Limits) -> std.bytes.Bytes {
     let whole = refusal_text(c, path, refusal, limits.output)
     if !whole.is_over() { return whole.finish() }
-    // As in Rust, what a caller's limits refused goes without its path at once, and so does anything about Blueprints.
+    // As in Rust, what a caller's limits refused goes without its path at once, and so does anything about Blueprints and level sequences.
     let is_limit = refusal.place is .None && refusal.kind == .Some(.ResourceLimit)
-    if !is_limit && c != .Blueprint {
+    if !is_limit && c != .Projection {
         let shorter = refusal_text(c, path, c.too_long(), limits.output)
         if !shorter.is_over() { return shorter.finish() }
     }
@@ -54,7 +54,7 @@ fn refuse(c: Contract, path: [u8], refusal: Refusal, limits: Limits) -> std.byte
 priv fn refusal_text(c: Contract, path: [u8], refusal: Refusal, limit: u64) -> Json {
     let j = Json.new(limit)
     j.raw(match c {
-        .Table | .Blueprint => "{\"schema_version\":1,\"status\":\"error\",\"path\":",
+        .Table | .Projection => "{\"schema_version\":1,\"status\":\"error\",\"path\":",
         .Package => "{\"schema_version\":8,\"status\":\"error\",\"path\":",
     })
     j.string(path)

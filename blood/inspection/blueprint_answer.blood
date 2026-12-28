@@ -3,7 +3,7 @@ namespace inspection
 
 /// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
 pub fn blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {
-    read_blueprints(input, path, limits) catch { refusal => refuse(.Blueprint, path, refusal, limits) }
+    read_blueprints(input, path, limits) catch { refusal => refuse(.Projection, path, refusal, limits) }
 }
 
 priv fn read_blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails { Refusal } {
@@ -29,10 +29,10 @@ priv fn read_blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.By
     if p.items > MAX_ITEMS { fail Refusal.new(.Some(.ResourceLimit), "Blueprint graph projection item count exceeds the WASM limit") }
 
     let problems = Json.new(limits.output)
-    let no_problems = true
-    for i in x.failure_order(d.pack, input, limits.output) { problems.diagnostic(d.pack, input, x.failed_nodes[i], mut no_problems) }
-    for unread in x.failed_graphs { if !x.is_listed(unread.export) { problems.diagnostic(d.pack, input, unread, mut no_problems) } }
+    for i in x.failure_order(d.pack, input, limits.output) { problems.diagnostic(d.pack, input, x.failed_nodes[i]) }
+    for unread in x.failed_graphs { if !x.is_listed(unread.export) { problems.diagnostic(d.pack, input, unread) } }
 
+    let no_problems = x.failed_nodes.is_empty() && !problems.has_any()
     let j = Json.new(limits.output)
     j.raw(if no_problems && p.no_gaps { "{\"schema_version\":1,\"status\":\"ok\",\"path\":" } else { "{\"schema_version\":1,\"status\":\"partial\",\"path\":" })
     j.string(path)
@@ -41,7 +41,7 @@ priv fn read_blueprints(input: [u8], path: [u8], limits: Limits) -> std.bytes.By
     j.raw("],\"diagnostics\":[")
     j.append(problems)
     j.raw("]}")
-    if j.is_over() { fail Contract.too_long(.Blueprint) }
+    if j.is_over() { fail Contract.too_long(.Projection) }
     j.finish()
 }
 
@@ -103,23 +103,6 @@ priv fn Exports.failure_order(x: Exports, p: uasset.Package, input: [u8], limit:
     let order = x.by_path(p, input, numbers, limit)
     for place in mut order { place = places[place] }
     order
-}
-
-priv fn Json.diagnostic(mut j: Json, p: uasset.Package, input: [u8], unread: Unread, mut is_first: bool) {
-    j.next(mut is_first)
-    j.raw("{\"object_path\":")
-    j.string(export_path(p, input, unread.export))
-    let class = std.bytes.Bytes.new()
-    let index = p.exports.links[unread.export].class
-    if !index.is_null() && p.push_path(input, index, mut class) {
-        j.raw(",\"class_path\":")
-        j.string(class.view_of())
-    }
-    j.raw(",\"code\":\"")
-    j.raw(unread.kind.code())
-    j.raw("\",\"message\":")
-    j.string(unread.message)
-    j.raw("}")
 }
 
 /// One Blueprint as it is written.

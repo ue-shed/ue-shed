@@ -1,0 +1,87 @@
+/// Single properties of an object, for the answers that only take some.
+namespace inspection
+
+/// The value of the property called `name` in the stream at node `stream`.
+fn Source.property(s: Source, stream: u32, name: view str) -> Option<uasset.Value> {
+    let .Some(at) = s.property_at(stream, name) else { return .None }
+    .Some(s.read.value(at))
+}
+
+/// The same, as a node.
+fn Source.property_at(s: Source, stream: u32, name: view str) -> Option<u32> {
+    let .Stream(records) = s.read.value(stream) else { return .None }
+    let .Some(record) = records.find_named(s.read, name) else { return .None }
+    .Some(record.value)
+}
+
+/// Puts the references in an array in `out`, and `.None` for anything else in it. `false` when `list` is no array.
+fn Source.references(s: Source, list: uasset.Value, mut out: Vec<Option<uasset.PackageIndex>>) -> bool {
+    match list {
+        .Array(items) => {
+            let rest = items
+            while rest.next(s.read) is .Some(at) { out.push(reference_of(s.read.value(at))) }
+        }
+        .Packed(items) => { for i in 0..items.count { out.push(if items.get(s.read, i) is .Some(item) { reference_of(item) } else { .None }) } }
+        .FixedItems(items) => { for _ in 0..items.count { out.push(.None) } }
+        _ => { return false }
+    }
+    true
+}
+
+priv fn reference_of(v: uasset.Value) -> Option<uasset.PackageIndex> {
+    if v is .Object(raw) { .Some(uasset.PackageIndex { raw }) } else { .None }
+}
+
+/// The import or export that a property refers to. `.None` when it is absent, null, no reference, or points nowhere.
+fn Source.reference(s: Source, stream: u32, name: view str) -> Option<uasset.PackageIndex> {
+    let .Some(.Object(raw)) = s.property(stream, name) else { return .None }
+    s.known_index(raw)
+}
+
+/// The import or export with this index, if there is one.
+fn Source.known_index(s: Source, raw: i32) -> Option<uasset.PackageIndex> {
+    let index = uasset.PackageIndex { raw }
+    if index.is_null() || !s.package.has_index(index) { .None } else { .Some(index) }
+}
+
+/// A whole number that fits in an `i64`.
+fn whole(v: uasset.Value) -> Option<i64> {
+    match v {
+        .Int(number) => .Some(number),
+        .UInt(number) => if number <= i64.MAX.to_u64() { .Some(number.to_i64()) } else { .None },
+        _ => .None,
+    }
+}
+
+/// The elements of an array, however it is stored.
+struct List { count: u32, priv done: u32, priv array: uasset.Value }
+
+/// `node` is where an element that has a node of its own is, such as a tagged struct.
+@derive(Copy)
+struct Element { value: uasset.Value, node: u32 }
+
+/// `.None` for a value that is no array.
+fn List.of(array: uasset.Value) -> Option<List> {
+    let .Some(count) = array.count() else { return .None }
+    .Some(List { count, done: 0, array })
+}
+
+fn List.next(mut list: List, r: uasset.Read) -> Option<Element> {
+    if list.done >= list.count { return .None }
+    let i = list.done
+    list.done += 1
+    match list.array {
+        .Array(items) => {
+            let rest = items
+            let .Some(node) = rest.next(r) else { return .None }
+            list.array = .Array(rest)
+            .Some(Element { value: r.value(node), node })
+        }
+        .Packed(items) => if items.get(r, i) is .Some(value) { .Some(Element { value, node: 0 }) } else { .None },
+        .FixedItems(items) => {
+            let fixed = items.get(i)
+            .Some(Element { value: if fixed.value(r) is .One(value) { value } else { .Fixed(fixed) }, node: 0 })
+        }
+        _ => .None,
+    }
+}

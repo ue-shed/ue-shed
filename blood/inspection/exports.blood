@@ -1,6 +1,6 @@
-/// The exports of a Blueprint package, by path.
+/// The exports of a package, by path.
 ///
-/// The parts of a Blueprint are joined by their paths, as in Rust: a damaged package can have several exports
+/// The parts of a Blueprint or a level sequence are joined by their paths, as in Rust: a damaged package can have several exports
 /// with one path, or import what it exports. Exports are decoded when something asks for them, because most of
 /// a map has nothing to do with its Blueprint.
 namespace inspection
@@ -193,10 +193,29 @@ priv fn Exports.hold(mut x: Exports, mut d: uasset.Decoder, input: [u8], i: u32)
     held
 }
 
-priv fn Unread.of(d: uasset.Decoder, input: [u8], export: u32, failure: uasset.Failure) -> Unread {
+fn Unread.of(d: uasset.Decoder, input: [u8], export: u32, failure: uasset.Failure) -> Unread {
     let object = export_path(d.pack, input, export)
     let scene = uasset.Scene { input, names: d.pack.names, pool: d.doc.pool, object }
     Unread { export, kind: failure.fault.kind(), message: scene.message(failure, d.doc.trail.active()) }
+}
+
+/// Adds an export that could not be read to a list of those.
+fn Json.diagnostic(mut j: Json, p: uasset.Package, input: [u8], unread: Unread) {
+    let is_first = !j.has_any()
+    j.next(mut is_first)
+    j.raw("{\"object_path\":")
+    j.string(export_path(p, input, unread.export))
+    let class = std.bytes.Bytes.new()
+    let index = p.exports.links[unread.export].class
+    if !index.is_null() && p.push_path(input, index, mut class) {
+        j.raw(",\"class_path\":")
+        j.string(class.view_of())
+    }
+    j.raw(",\"code\":\"")
+    j.raw(unread.kind.code())
+    j.raw("\",\"message\":")
+    j.string(unread.message)
+    j.raw("}")
 }
 
 /// Export `i`, if it decodes to an object.
@@ -217,6 +236,42 @@ fn Exports.object(mut x: Exports, mut d: uasset.Decoder, input: [u8], number: u3
                 x.objects[number] = .Found(ObjectAt { export, object })
                 break
             }
+            next = x.before[export]
+        }
+    }
+    if x.objects[number] is .Found(found) { .Some(found) } else { .None }
+}
+
+/// Decodes every export, and adds those that fail to `problems`.
+fn Exports.read_all(mut x: Exports, mut d: uasset.Decoder, input: [u8], mut problems: Json) {
+    for i in 0..d.pack.exports.len() {
+        if !x.has_room(d.pack, input, i) { return }
+        let read = try d.export(input, i)
+        x.held[i] = .Found(.Nothing)
+        match read {
+            .Ok(.Some(.Object(object))) => { x.held[i] = .Found(.Object(object)) }
+            .Ok(_) => {}
+            .Err(failure) => {
+                if !problems.is_over() { problems.diagnostic(d.pack, input, Unread.of(d, input, i, failure)) }
+            }
+        }
+    }
+}
+
+/// Export `i`, if [[Exports.read_all]] found an object there.
+fn Exports.read_object(x: Exports, i: u32) -> Option<uasset.Object> {
+    if x.held[i] is .Found(.Object(object)) { .Some(object) } else { .None }
+}
+
+/// The object with this path, after [[Exports.read_all]]. Unlike [[Exports.object]] this is the first of several.
+fn Exports.first_object(mut x: Exports, number: u32) -> Option<ObjectAt> {
+    if number >= x.objects.len() { return .None }
+    if x.objects[number] is .Unasked {
+        x.objects[number] = .Missing
+        let next = x.last[number]
+        while next != 0 {
+            let export = next - 1
+            if x.read_object(export) is .Some(object) { x.objects[number] = .Found(ObjectAt { export, object }) }
             next = x.before[export]
         }
     }

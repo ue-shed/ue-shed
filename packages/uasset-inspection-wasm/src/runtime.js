@@ -203,7 +203,7 @@ function decodeResult(operation, raw, schemaVersion, maxOutputBytes) {
 	return value;
 }
 
-/** @typedef {{ inspect: BytesCall, readTable: BytesCall, readBlueprints: BytesCall }} Reader */
+/** @typedef {{ inspect: BytesCall, readTable: BytesCall, readBlueprints: BytesCall, readSequences: BytesCall }} Reader */
 
 /** @type {(limits: RuntimeLimits, module?: WebAssembly.Module) => Reader | undefined} */
 const bloodReader = (limits, module) => {
@@ -212,7 +212,8 @@ const bloodReader = (limits, module) => {
 	return {
 		inspect: (path, input) => blood.inspect(path, input, limits),
 		readTable: (path, input) => blood.readTable(path, input, limits),
-		readBlueprints: (path, input) => blood.readBlueprints(path, input, limits)
+		readBlueprints: (path, input) => blood.readBlueprints(path, input, limits),
+		readSequences: (path, input) => blood.readSequences(path, input, limits)
 	};
 };
 
@@ -303,7 +304,14 @@ function createPackageHandle(
 			);
 		},
 		extractLevelSequences() {
-			return invoke("extractLevelSequences", () => raw().extractLevelSequences(), 1);
+			return invoke(
+				"extractLevelSequences",
+				() =>
+					blood !== undefined && kept !== undefined
+						? blood.readSequences(path, kept)
+						: raw().extractLevelSequences(),
+				1
+			);
 		},
 		extractBlueprints() {
 			return invoke(
@@ -348,7 +356,9 @@ export function createRuntime(binding, options = undefined) {
 		readTable: (path, input) =>
 			withLimits(binding, limits, () => binding.extract_authoring_table(path, input)),
 		readBlueprints: (path, input) =>
-			withLimits(binding, limits, () => binding.extract_blueprints(path, input))
+			withLimits(binding, limits, () => binding.extract_blueprints(path, input)),
+		readSequences: (path, input) =>
+			withLimits(binding, limits, () => binding.extract_level_sequences(path, input))
 	};
 	return Object.freeze({
 		limits,
@@ -395,9 +405,7 @@ export function createRuntime(binding, options = undefined) {
 				/** @type {unknown} */ (
 					decodeResult(
 						"extractLevelSequences",
-						withLimits(binding, limits, () =>
-							binding.extract_level_sequences(path, input)
-						),
+						reader.readSequences(path, input),
 						1,
 						limits.maxOutputBytes
 					)

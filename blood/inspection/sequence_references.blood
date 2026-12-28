@@ -1,0 +1,242 @@
+/// Every reference in a level sequence's package, with what holds it and where.
+namespace inspection
+
+/// One step from an object to a value inside it. The words of a path are only put together for what is
+/// written, because a small file can repeat a long name without ever referring to anything.
+@derive(Copy)
+priv enum Step { Property { name: uasset.NameRef }, Field { name: uasset.Text }, Place { i: u32 }, Key, Value, StructType, StructValue, NativeData, NativeTail }
+
+struct References {
+    /// The elements of the two lists: the references, and the places where some may be missing.
+    found: Json
+    gaps: Json
+    items: u64
+    /// How to get from the object to the value that is being read, such as `Bindings[2].Class`.
+    priv path: Vec<Step>
+    /// How each element about the current object starts. Empty until one is needed.
+    priv found_head: Json
+    priv gap_head: Json
+    priv limit: u64
+    priv word: std.bytes.Bytes
+}
+
+fn References.new(limit: u64) -> References {
+    References {
+        found: Json.new(limit), gaps: Json.new(limit), items: 0, path: []
+        found_head: Json.new(limit), gap_head: Json.new(limit), limit, word: std.bytes.Bytes.new()
+    }
+}
+
+/// Leaves the last step.
+@inline
+priv fn References.back(mut l: References) { l.path.truncate(l.path.len() - 1) }
+
+/// Whether the answer is too long already.
+fn References.is_lost(l: References) -> bool { l.found.is_over() || l.gaps.is_over() }
+
+/// Adds what the object `o` refers to. `s` is a source of its export.
+fn References.add_object(mut l: References, s: Source, o: uasset.Object) {
+    l.found_head = Json.new(l.limit)
+    l.gap_head = Json.new(l.limit)
+    l.path.clear()
+    if s.read.value(o.properties) is .Stream(stream) { l.stream(s, stream) }
+    if o.native is .Some(at) {
+        l.path.push(.NativeData)
+        l.value(s, s.read.value(at))
+        l.path.clear()
+    }
+    if o.tail.len != 0 {
+        l.path.push(.NativeTail)
+        l.gap(s, "native_object_tail")
+    }
+}
+
+/// Whether a value is or has inside something for the lists. Most are plain numbers and names.
+@inline
+priv fn matters(v: uasset.Value) -> bool {
+    match v {
+        .Object(raw) => raw != 0,
+        .Packed(items) => items.elem == .Object,
+        .Raw(raw) => raw.reason != .NotRequested,
+        .SoftPath(_) | .ListedPath(_) | .RowHandle { .. } | .Array(_) | .Set(_) | .Map(_) | .Stream(_) | .Fields(_) | .Instance(_) => true,
+        _ => false,
+    }
+}
+
+priv fn References.stream(mut l: References, s: Source, stream: uasset.Stream) {
+    let rest = stream
+    while rest.next(s.read) is .Some(record) {
+        let v = s.read.value(record.value)
+        if !matters(v) { continue }
+        l.path.push(.Property(record.tag.name))
+        l.value(s, v)
+        l.back()
+    }
+}
+
+priv fn References.value(mut l: References, s: Source, v: uasset.Value) {
+    match v {
+        .Object(raw) => l.index(s, raw, "object", .None),
+        .RowHandle { table, row } => l.index(s, table, "data_table_row_handle", .Some(row)),
+        .SoftPath(text) => l.soft(s, s.read.text(text)),
+        .ListedPath(index) => {
+            let text = std.bytes.Bytes.new()
+            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut text)
+            l.soft(s, text.view_of())
+        }
+        .Array(items) | .Set(items) => {
+            let i: u32 = 0
+            let rest = items
+            while rest.next(s.read) is .Some(at) {
+                let item = s.read.value(at)
+                if matters(item) {
+                    l.path.push(.Place(i))
+                    l.value(s, item)
+                    l.back()
+                }
+                i += 1
+            }
+        }
+        .Packed(items) => {
+            for i in 0..items.count {
+                if items.get(s.read, i) is .Some(.Object(raw)) && raw != 0 {
+                    l.path.push(.Place(i))
+                    l.index(s, raw, "object", .None)
+                    l.back()
+                }
+            }
+        }
+        .Map(entries) => {
+            let i: u32 = 0
+            let rest = entries
+            while rest.next(s.read) is .Some(entry) {
+                l.path.push(.Place(i))
+                l.path.push(.Key)
+                l.value(s, s.read.value(entry.key))
+                l.back()
+                l.path.push(.Value)
+                l.value(s, s.read.value(entry.value))
+                l.back()
+                l.back()
+                i += 1
+            }
+        }
+        .Stream(stream) => l.stream(s, stream),
+        .Fields(fields) => {
+            let rest = fields
+            while rest.next(s.read) is .Some(field) {
+                let item = s.read.value(field.value)
+                if !matters(item) { continue }
+                l.path.push(.Field(field.name))
+                l.value(s, item)
+                l.back()
+            }
+        }
+        .Instance(instance) => {
+            l.path.push(.StructType)
+            l.index(s, instance.object, "object", .None)
+            l.back()
+            if instance.value is .Some(at) {
+                l.path.push(.StructValue)
+                l.value(s, s.read.value(at))
+                l.back()
+            }
+        }
+        .Raw(raw) => { if raw.reason != .NotRequested { l.gap(s, "raw_property_value") } }
+        _ => {}
+    }
+}
+
+/// Adds the reference `raw`, unless it is null.
+priv fn References.index(mut l: References, s: Source, raw: i32, kind: view str, row: Option<uasset.NameRef>) {
+    if raw == 0 { return }
+    let .Some(index) = s.known_index(raw) else {
+        l.gap(s, "unresolved_object_reference")
+        return
+    }
+    if !l.open(s, kind) { return }
+    l.word.clear()
+    let _ = s.package.push_path(s.read.input, index, mut l.word)
+    l.found.string(l.word.view_of())
+    if row is .Some(name) && s.read.names.has(name) {
+        l.found.raw(",\"target_row\":")
+        let _ = l.found.name(s.read.names, s.read.input, name)
+    }
+    l.found.raw(if raw > 0 { ",\"scope\":\"internal\"}" } else { ",\"scope\":\"external\"}" })
+}
+
+priv fn References.soft(mut l: References, s: Source, target: [u8]) {
+    if target.is_empty() || !l.open(s, "soft_object") { return }
+    l.found.string(target)
+    let own = package_name(s.package, s.read.input)
+    let is_inside = std.bytes.starts_with(target, own) && (target.len == own.len || target[own.len] == '.' || target[own.len] == ':')
+    l.found.raw(if is_inside { ",\"scope\":\"internal\"}" } else { ",\"scope\":\"external\"}" })
+}
+
+/// Puts the words of the path in `word`, or enough of them to know that the answer has no room for it.
+priv fn References.spell_path(mut l: References, s: Source) {
+    l.word.clear()
+    for step in l.path {
+        if l.word.len() > l.limit { return }
+        let is_part = match step { .Place(_) => true, _ => false }
+        if !is_part && l.word.len() != 0 { l.word.push_byte('.') }
+        match step {
+            .Property(name) => { if !s.read.names.push_to(s.read.input, name, mut l.word) { l.word.push_str("<unresolved_name>") } }
+            .Field(name) => l.word.push_bytes(s.read.text(name)),
+            .Place(i) => {
+                l.word.push_byte('[')
+                l.word.push_u64(i.to_u64())
+                l.word.push_byte(']')
+            }
+            .Key => l.word.push_str("key"),
+            .Value => l.word.push_str("value"),
+            .StructType => l.word.push_str("StructType"),
+            .StructValue => l.word.push_str("Value"),
+            .NativeData => l.word.push_str("$$native_data"),
+            .NativeTail => l.word.push_str("$$native_tail"),
+        }
+    }
+}
+
+/// Starts a reference up to its target. `false` when nobody will see it.
+priv fn References.open(mut l: References, s: Source, kind: view str) -> bool {
+    l.items += 1
+    if l.is_lost() { return false }
+    if !l.found_head.has_any() { l.found_head.owner(s, true) }
+    let is_first = !l.found.has_any()
+    l.found.next(mut is_first)
+    l.found.append(l.found_head)
+    l.spell_path(s)
+    l.found.string(l.word.view_of())
+    l.found.raw(",\"kind\":\"")
+    l.found.raw(kind)
+    l.found.raw("\",\"target_path\":")
+    true
+}
+
+priv fn References.gap(mut l: References, s: Source, reason: view str) {
+    l.items += 1
+    if l.is_lost() { return }
+    if !l.gap_head.has_any() { l.gap_head.owner(s, false) }
+    let is_first = !l.gaps.has_any()
+    l.gaps.next(mut is_first)
+    l.gaps.append(l.gap_head)
+    l.spell_path(s)
+    l.gaps.string(l.word.view_of())
+    l.gaps.raw(",\"reason\":\"")
+    l.gaps.raw(reason)
+    l.gaps.raw("\"}")
+}
+
+/// How an element about the export of `s` starts.
+priv fn Json.owner(mut j: Json, s: Source, has_class: bool) {
+    j.raw("{\"owner_path\":")
+    j.string(export_path(s.package, s.read.input, s.export))
+    if has_class {
+        let class = std.bytes.Bytes.new()
+        let _ = s.package.push_path(s.read.input, s.package.exports.links[s.export].class, mut class)
+        j.raw(",\"owner_class_path\":")
+        j.string(class.view_of())
+    }
+    j.raw(",\"property_path\":")
+}

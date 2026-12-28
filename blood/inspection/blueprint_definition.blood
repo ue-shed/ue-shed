@@ -43,7 +43,7 @@ priv fn Projection.reference(mut p: Projection, s: Source, stream: u32, field: v
     }
 }
 
-priv fn Writer.maybe_object(mut w: Writer, s: Source, index: Option<uasset.PackageIndex>) {
+fn Writer.maybe_object(mut w: Writer, s: Source, index: Option<uasset.PackageIndex>) {
     if index is .Some(at) { w.object(s, at.raw) } else { w.json.raw("null") }
 }
 
@@ -103,7 +103,7 @@ priv fn Projection.variable(mut p: Projection, s: Source, at: u32, path: view st
     p.w.json.raw("}")
 }
 
-priv fn Writer.maybe_name(mut w: Writer, s: Source, stream: u32, field: view str) {
+fn Writer.maybe_name(mut w: Writer, s: Source, stream: u32, field: view str) {
     if s.property(stream, field) is .Some(.Name(name)) && w.json.name(s.read.names, s.read.input, name) { return }
     w.json.raw("null")
 }
@@ -360,7 +360,7 @@ priv fn Projection.write_component(mut p: Projection, x: Exports, any: Source, s
     p.w.json.raw("}")
 }
 
-priv fn Source.record_count(s: Source, stream: u32) -> u64 {
+fn Source.record_count(s: Source, stream: u32) -> u64 {
     let count: u64 = 0
     let .Stream(records) = s.read.value(stream) else { return 0 }
     while records.next(s.read) is .Some(_) { count += 1 }

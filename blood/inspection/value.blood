@@ -261,15 +261,9 @@ priv fn Writer.single_fields(mut w: Writer, s: Source, v: uasset.Value, size: u3
             w.json.raw("\"value_kind\":\"guid\",\"value\":")
             w.json.quoted_guid(guid)
         }
-        .SoftPath(text) => {
+        .SoftPath(_) | .ListedPath(_) => {
             w.json.raw("\"value_kind\":\"soft_object_path\",\"value\":")
-            w.json.string(s.read.text(text))
-        }
-        .ListedPath(index) => {
-            w.json.raw("\"value_kind\":\"soft_object_path\",\"value\":")
-            w.word.clear()
-            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
-            w.json.string(w.word.view_of())
+            w.soft_path(s, v)
         }
         .DateTime(_) => w.not_decoded("decoded native date time; omitted from generic schema v8", size),
         .FrameRange { .. } => w.not_decoded("decoded native frame range; omitted from generic schema v8", size),
@@ -278,6 +272,19 @@ priv fn Writer.single_fields(mut w: Writer, s: Source, v: uasset.Value, size: u3
             // Those have values inside, which only [[Writer.value_fields]] writes.
             assert false
         }
+    }
+}
+
+/// The text of a `SoftPath` or a `ListedPath`, and null for anything else.
+fn Writer.soft_path(mut w: Writer, s: Source, v: uasset.Value) {
+    match v {
+        .SoftPath(text) => w.json.string(s.read.text(text)),
+        .ListedPath(index) => {
+            w.word.clear()
+            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
+            w.json.string(w.word.view_of())
+        }
+        _ => w.json.raw("null"),
     }
 }
 

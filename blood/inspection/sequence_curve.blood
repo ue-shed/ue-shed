@@ -1,0 +1,141 @@
+/// The numeric channels of a section, which are native structs.
+namespace inspection
+
+/// A field of a native struct.
+priv fn Source.native_field(s: Source, v: uasset.Value, name: view str) -> Option<uasset.Value> {
+    match v {
+        .Fields(fields) => {
+            let rest = fields
+            while rest.next(s.read) is .Some(field) { if std.bytes.eq(s.read.text(field.name), name) { return .Some(s.read.value(field.value)) } }
+            .None
+        }
+        .Fixed(fixed) => {
+            let .Fields(fields) = fixed.value(s.read) else { return .None }
+            while fields.next() is .Some(field) {
+                if std.bytes.eq(s.read.text(field.name), name) { return .Some(if field.value.value(s.read) is .One(one) { one } else { .Fixed(field.value) }) }
+            }
+            .None
+        }
+        _ => .None,
+    }
+}
+
+priv fn Source.byte_field(s: Source, v: uasset.Value, name: view str) -> Option<u64> { byte(s.native_field(v, name)?) }
+
+priv fn byte(v: uasset.Value) -> Option<u64> { if whole(v) is .Some(number) && number >= 0 && number <= 255 { .Some(number.to_u64()) } else { .None } }
+
+priv fn Source.number_field(s: Source, v: uasset.Value, name: view str) -> Option<f64> { finite(s.native_field(v, name)?) }
+
+priv fn finite(v: uasset.Value) -> Option<f64> {
+    let number = match v {
+        .Float(bits) => std.f32.from_bits(bits).to_f64(),
+        .Double(bits) => std.f64.from_bits(bits),
+        _ => { return .None }
+    }
+    if number.is_finite() { .Some(number) } else { .None }
+}
+
+priv fn Source.flag_field(s: Source, v: uasset.Value, name: view str) -> Option<bool> { if s.native_field(v, name)? is .Bool(flag) { .Some(flag) } else { .None } }
+
+priv fn Source.whole_field(s: Source, v: uasset.Value, name: view str) -> Option<i64> { whole(s.native_field(v, name)?) }
+
+/// Writes the channels that the section should have, or notes what is wrong with them.
+fn Timeline.numeric_channels(mut t: Timeline, s: Source, fields: u32) {
+    let first = true
+    match t.part(s) {
+        .FloatSection => t.numeric_channel(s, fields, "FloatCurve", 0, "FloatCurve", .Some(true), mut first),
+        .DoubleSection => t.numeric_channel(s, fields, "DoubleCurve", 0, "DoubleCurve", .Some(true), mut first),
+        .TransformSection => {
+            let mask: Option<i64> = .None
+            if s.property_at(fields, "TransformMask") is .Some(at) && s.property(at, "Mask") is .Some(saved) && whole(saved) is .Some(bits) {
+                if bits >= 0 && bits <= u32.MAX.to_i64() { mask = .Some(bits) }
+            }
+            if mask is .None { t.gap(s, "TransformMask", "missing_channel_mask") }
+            let bit: i64 = 1
+            for name in ["Translation", "Rotation", "Scale"] {
+                for axis in 0i32..3 {
+                    t.numeric_channel(s, fields, name, axis, "$name[$axis]", if mask is .Some(bits) { .Some((bits & bit) != 0) } else { .None }, mut first)
+                    bit = bit << 1
+                }
+            }
+            t.numeric_channel(s, fields, "ManualWeight", 0, "ManualWeight", if mask is .Some(bits) { .Some((bits & bit) != 0) } else { .None }, mut first)
+        }
+        _ => t.gap(s, "Sections", "unsupported_section_content"),
+    }
+}
+
+/// Writes the channel that is property `name` with this array index. Even one that is off may have keys.
+priv fn Timeline.numeric_channel(mut t: Timeline, s: Source, fields: u32, name: view str, index: i32, place: view str, is_on: Option<bool>, mut is_first: bool) {
+    let found: Option<u32> = .None
+    if s.read.value(fields) is .Stream(stream) {
+        let rest = stream
+        while rest.next(s.read) is .Some(record) {
+            if s.read.names.is(s.read.input, record.tag.name, name) && s.read.extra(record).array_index == index {
+                found = .Some(record.value)
+                break
+            }
+        }
+    }
+    let .Some(at) = found else {
+        if is_on != .Some(false) { t.gap(s, place, "missing_channel") }
+        return
+    }
+    let out = Json.new(t.limit)
+    out.raw("{\"property_path\":\"")
+    out.raw(place)
+    out.raw(match is_on {
+        .None => "\",\"enabled\":null",
+        .Some(true) => "\",\"enabled\":true",
+        .Some(false) => "\",\"enabled\":false",
+    })
+    if t.curve(s, s.read.value(at), mut out) is .Some(count) {
+        t.w.json.next(mut is_first)
+        t.w.json.append(out)
+        t.items += 1 + count
+    } else { t.gap(s, place, "wrong_value_kind") }
+}
+
+/// Writes the rest of a channel and returns how many keys it has, or `.None` when anything about it is wrong.
+priv fn Timeline.curve(mut t: Timeline, s: Source, v: uasset.Value, mut out: Json) -> Option<u64> {
+    let times = List.of(s.native_field(v, "Times")?)?
+    let values = List.of(s.native_field(v, "Values")?)?
+    if times.count != values.count { return .None }
+    if !t.goes_on(times.count.to_u64()) { return .Some(0) }
+    out.raw(",\"default_value\":")
+    if s.flag_field(v, "HasDefaultValue")? { out.f64(s.number_field(v, "DefaultValue")?) } else { out.raw("null") }
+    out.raw(",\"pre_extrapolation\":")
+    out.u64(s.byte_field(v, "PreInfinityExtrap")?)
+    out.raw(",\"post_extrapolation\":")
+    out.u64(s.byte_field(v, "PostInfinityExtrap")?)
+    out.raw(",\"tick_resolution\":{\"numerator\":")
+    out.i64(s.whole_field(v, "TickNumerator")?)
+    out.raw(",\"denominator\":")
+    out.i64(s.whole_field(v, "TickDenominator")?)
+    out.raw(if s.flag_field(v, "ShowCurve")? { "},\"show_curve\":true,\"keys\":[" } else { "},\"show_curve\":false,\"keys\":[" })
+    let count = times.count.to_u64()
+    let first = true
+    while times.next(s.read) is .Some(time) && values.next(s.read) is .Some(key) {
+        out.next(mut first)
+        out.raw("{\"frame\":")
+        out.i64(whole(time.value)?)
+        out.raw(",\"value\":")
+        out.f64(s.number_field(key.value, "Value")?)
+        out.raw(",\"interpolation\":")
+        out.u64(s.byte_field(key.value, "InterpMode")?)
+        out.raw(",\"tangent_mode\":")
+        out.u64(s.byte_field(key.value, "TangentMode")?)
+        out.raw(",\"tangent_weight_mode\":")
+        out.u64(s.byte_field(key.value, "TangentWeightMode")?)
+        out.raw(",\"arrive_tangent\":")
+        out.f64(s.number_field(key.value, "ArriveTangent")?)
+        out.raw(",\"leave_tangent\":")
+        out.f64(s.number_field(key.value, "LeaveTangent")?)
+        out.raw(",\"arrive_tangent_weight\":")
+        out.f64(s.number_field(key.value, "ArriveTangentWeight")?)
+        out.raw(",\"leave_tangent_weight\":")
+        out.f64(s.number_field(key.value, "LeaveTangentWeight")?)
+        out.raw("}")
+    }
+    out.raw("]}")
+    .Some(count)
+}

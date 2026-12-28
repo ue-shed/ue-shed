@@ -7,8 +7,8 @@ import {
 } from "./worker-contract.js";
 
 /**
- * Experimental: a site built with `VITE_BLOOD_URL` inspects packages and reads DataTables and
- * Blueprints with the Blood parser served there. Without it the Rust reader does.
+ * Experimental: a site built with `VITE_BLOOD_URL` inspects packages and reads DataTables,
+ * Blueprints and level sequences with the Blood parser served there. Without it the Rust reader does.
  */
 const createRuntime = async () => {
 	const url: string | undefined = import.meta.env.VITE_BLOOD_URL;

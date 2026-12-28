@@ -5,6 +5,8 @@ import { createBloodReader } from "./blood-reader.js";
 /** @typedef {import("./types.d.ts").RuntimeLimits} RuntimeLimits */
 /** @typedef {import("./types.d.ts").RuntimeOptions} RuntimeOptions */
 /** @typedef {import("./types.d.ts").WasmRuntime} WasmRuntime */
+/** @typedef {import("./types.d.ts").BloodRuntime} BloodRuntime */
+/** @typedef {import("./types.d.ts").BloodRuntimeOptions} BloodRuntimeOptions */
 /** @typedef {import("./types.d.ts").InspectionResult} InspectionResult */
 /** @typedef {import("./types.d.ts").TextResult} TextResult */
 /** @typedef {import("./types.d.ts").TextureResult} TextureResult */
@@ -205,9 +207,8 @@ function decodeResult(operation, raw, schemaVersion, maxOutputBytes) {
 
 /** @typedef {{ inspect: BytesCall, readTable: BytesCall, readBlueprints: BytesCall, readSequences: BytesCall }} Reader */
 
-/** @type {(limits: RuntimeLimits, module?: WebAssembly.Module) => Reader | undefined} */
+/** @type {(limits: RuntimeLimits, module: WebAssembly.Module) => Reader} */
 const bloodReader = (limits, module) => {
-	if (module === undefined) return undefined;
 	const blood = createBloodReader(module);
 	return {
 		inspect: (path, input) => blood.inspect(path, input, limits),
@@ -331,6 +332,97 @@ function createPackageHandle(
 }
 
 /**
+ * The calls that either reader answers.
+ *
+ * @param {Reader} reader
+ * @param {RuntimeLimits} limits
+ */
+function readerCalls(reader, limits) {
+	return {
+		inspect(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
+			const input = assertInputBytes(bytes, limits.maxInputBytes);
+			return /** @type {InspectionResult} */ (
+				/** @type {unknown} */ (
+					decodeResult("inspect", reader.inspect(path, input), 8, limits.maxOutputBytes)
+				)
+			);
+		},
+		extractAuthoringTable(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
+			const input = assertInputBytes(bytes, limits.maxInputBytes);
+			return /** @type {AuthoringTableResult} */ (
+				/** @type {unknown} */ (
+					decodeResult(
+						"extractAuthoringTable",
+						reader.readTable(path, input),
+						1,
+						limits.maxOutputBytes
+					)
+				)
+			);
+		},
+		extractLevelSequences(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
+			const input = assertInputBytes(bytes, limits.maxInputBytes);
+			return /** @type {LevelSequenceResult} */ (
+				/** @type {unknown} */ (
+					decodeResult(
+						"extractLevelSequences",
+						reader.readSequences(path, input),
+						1,
+						limits.maxOutputBytes
+					)
+				)
+			);
+		},
+		extractBlueprints(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
+			const input = assertInputBytes(bytes, limits.maxInputBytes);
+			return /** @type {BlueprintResult} */ (
+				/** @type {unknown} */ (
+					decodeResult(
+						"extractBlueprints",
+						reader.readBlueprints(path, input),
+						1,
+						limits.maxOutputBytes
+					)
+				)
+			);
+		}
+	};
+}
+
+/**
+ * A runtime that needs nothing but the Blood library, so the Rust reader is never loaded.
+ *
+ * @param {BloodRuntimeOptions} options
+ * @returns {BloodRuntime}
+ */
+export function createBloodRuntime(options) {
+	const limits = normalizeLimits(options);
+	const calls = readerCalls(bloodReader(limits, options.blood), limits);
+	return Object.freeze({
+		limits,
+		...calls,
+		openPackage(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
+			// A copy, so the caller may change the bytes after opening.
+			/** @type {Uint8Array | undefined} */
+			let kept = assertInputBytes(bytes, limits.maxInputBytes).slice();
+			const input = () => {
+				if (kept === undefined) throw new Error("PackageHandle has been freed.");
+				return kept;
+			};
+			return Object.freeze({
+				inspect: () => calls.inspect(path, input()),
+				extractAuthoringTable: () => calls.extractAuthoringTable(path, input()),
+				extractLevelSequences: () => calls.extractLevelSequences(path, input()),
+				extractBlueprints: () => calls.extractBlueprints(path, input()),
+				free: () => {
+					kept = undefined;
+				}
+			});
+		}
+	});
+}
+
+/**
  * @param {WasmBinding} binding
  * @param {RuntimeOptions | undefined} options
  * @returns {WasmRuntime}
@@ -349,7 +441,7 @@ export function createRuntime(binding, options = undefined) {
 	) {
 		throw new WasmProtocolError("initialization", "the generated binding is missing an export");
 	}
-	const blood = bloodReader(limits, options?.blood);
+	const blood = options?.blood === undefined ? undefined : bloodReader(limits, options.blood);
 	/** @type {Reader} */
 	const reader = blood ?? {
 		inspect: (path, input) => withLimits(binding, limits, () => binding.inspect(path, input)),
@@ -362,16 +454,9 @@ export function createRuntime(binding, options = undefined) {
 	};
 	return Object.freeze({
 		limits,
+		...readerCalls(reader, limits),
 		openPackage(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
 			return createPackageHandle(binding, limits, blood, path, bytes);
-		},
-		inspect(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			const input = assertInputBytes(bytes, limits.maxInputBytes);
-			return /** @type {InspectionResult} */ (
-				/** @type {unknown} */ (
-					decodeResult("inspect", reader.inspect(path, input), 8, limits.maxOutputBytes)
-				)
-			);
 		},
 		extractText(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
 			const input = assertInputBytes(bytes, limits.maxInputBytes);
@@ -399,19 +484,6 @@ export function createRuntime(binding, options = undefined) {
 				)
 			);
 		},
-		extractLevelSequences(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			const input = assertInputBytes(bytes, limits.maxInputBytes);
-			return /** @type {LevelSequenceResult} */ (
-				/** @type {unknown} */ (
-					decodeResult(
-						"extractLevelSequences",
-						reader.readSequences(path, input),
-						1,
-						limits.maxOutputBytes
-					)
-				)
-			);
-		},
 		extractAnimations(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
 			const input = assertInputBytes(bytes, limits.maxInputBytes);
 			return /** @type {AnimationResult} */ (
@@ -419,32 +491,6 @@ export function createRuntime(binding, options = undefined) {
 					decodeResult(
 						"extractAnimations",
 						withLimits(binding, limits, () => binding.extract_animations(path, input)),
-						1,
-						limits.maxOutputBytes
-					)
-				)
-			);
-		},
-		extractBlueprints(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			const input = assertInputBytes(bytes, limits.maxInputBytes);
-			return /** @type {BlueprintResult} */ (
-				/** @type {unknown} */ (
-					decodeResult(
-						"extractBlueprints",
-						reader.readBlueprints(path, input),
-						1,
-						limits.maxOutputBytes
-					)
-				)
-			);
-		},
-		extractAuthoringTable(/** @type {string} */ path, /** @type {Uint8Array} */ bytes) {
-			const input = assertInputBytes(bytes, limits.maxInputBytes);
-			return /** @type {AuthoringTableResult} */ (
-				/** @type {unknown} */ (
-					decodeResult(
-						"extractAuthoringTable",
-						reader.readTable(path, input),
 						1,
 						limits.maxOutputBytes
 					)

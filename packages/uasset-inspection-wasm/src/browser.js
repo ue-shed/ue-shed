@@ -79,6 +79,7 @@ export async function version() {
 }
 
 export {
+	createBloodRuntime,
 	DEFAULT_LIMITS,
 	LIMIT_CEILING_BYTES,
 	WasmInitializationError,

@@ -553,6 +553,11 @@ export interface RuntimeOptions {
 	readonly blood?: WebAssembly.Module;
 }
 
+/** Experimental: for a runtime without the Rust reader. */
+export interface BloodRuntimeOptions extends RuntimeOptions {
+	readonly blood: WebAssembly.Module;
+}
+
 export type BrowserWasmModule = WebAssembly.Module | ArrayBuffer | ArrayBufferView | URL;
 
 export interface BrowserRuntimeOptions extends RuntimeOptions {
@@ -570,6 +575,20 @@ export interface PackageHandle {
 	readonly extractAnimations: () => AnimationResult;
 	readonly free: () => void;
 }
+
+/** What the Blood reader answers of a {@link PackageHandle}. */
+export type BloodPackageHandle = Omit<
+	PackageHandle,
+	"extractText" | "extractTextures" | "extractAnimations"
+>;
+
+/** Experimental: the operations that need no Rust reader. */
+export type BloodRuntime = Omit<
+	WasmRuntime,
+	"extractText" | "extractTextures" | "extractAnimations" | "openPackage" | "version"
+> & {
+	readonly openPackage: (path: string, bytes: Uint8Array) => BloodPackageHandle;
+};
 
 export interface WasmRuntime {
 	/** Opens a package handle that parses the bytes once and reuses the parse across operations. */

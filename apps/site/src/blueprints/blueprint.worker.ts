@@ -1,4 +1,4 @@
-import { createBrowserRuntime } from "@ue-shed/uasset-inspection-wasm/browser";
+import { createBloodRuntime, createBrowserRuntime } from "@ue-shed/uasset-inspection-wasm/browser";
 import { Effect, Schema } from "effect";
 import {
 	BlueprintBrowserError,
@@ -8,13 +8,12 @@ import {
 
 /**
  * Experimental: a site built with `VITE_BLOOD_URL` inspects packages and reads DataTables,
- * Blueprints and level sequences with the Blood parser served there. Without it the Rust reader does.
+ * Blueprints and level sequences with the Blood parser served there, and never loads the Rust one.
  */
 const createRuntime = async () => {
 	const url: string | undefined = import.meta.env.VITE_BLOOD_URL;
 	if (url === undefined || url === "") return createBrowserRuntime();
-	const blood = await WebAssembly.compileStreaming(fetch(url));
-	return createBrowserRuntime({ blood });
+	return createBloodRuntime({ blood: await WebAssembly.compileStreaming(fetch(url)) });
 };
 
 const decodeWorkerRequest = Schema.decodeUnknownEffect(BlueprintWorkerRequest);

@@ -10,6 +10,10 @@ export declare function createBrowserRuntime(
 ): Promise<import("./types.js").WasmRuntime>;
 
 export declare const initBrowser: typeof createBrowserRuntime;
+/** Experimental: a runtime that needs nothing but the Blood library. */
+export declare function createBloodRuntime(
+	options: import("./types.js").BloodRuntimeOptions
+): import("./types.js").BloodRuntime;
 /** Default and maximum runtime limits; per-runtime options may only lower them. */
 export declare const DEFAULT_LIMITS: import("./types.js").RuntimeLimits;
 /** Largest `maxInputBytes` or `maxOutputBytes` a runtime accepts: 512 MiB. */

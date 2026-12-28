@@ -231,7 +231,8 @@ bytes to the JSON as a string, median of 7 rounds:
 | Sequences of the engines' 84             |  39.0 ms |      26.4 ms |              34.3 ms |
 | Library, gzip. Rust's answers all seven  | 536.5 KB |     481.2 KB |             384.1 KB |
 
-KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other three: texts, textures and animations.
+KB are 1,000 bytes. UE Shed's website needs only these four, so with the switch on it loads just the
+Blood library. Texts, textures and animations still take Rust.
 
 Inspecting the fixtures first took a tenth longer than Rust. Copying is a call in WebAssembly, so a short constant such as
 a key is now inlined as a few stores, and a name goes straight into the JSON. That made it 18% faster. Keeping every path

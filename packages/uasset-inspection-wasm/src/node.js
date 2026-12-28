@@ -23,6 +23,7 @@ export const extractAuthoringTable = runtime.extractAuthoringTable;
 export const version = runtime.version;
 
 export {
+	createBloodRuntime,
 	DEFAULT_LIMITS,
 	LIMIT_CEILING_BYTES,
 	WasmInitializationError,

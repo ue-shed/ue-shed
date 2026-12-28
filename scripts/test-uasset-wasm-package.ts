@@ -96,6 +96,7 @@ assert.equal(authoring.status, "ok");
 assert.equal(authoring.snapshot.table.rows.length, 2);
 assert.deepEqual(extractAuthoringTable("DT_Scalars.uasset", bytes), authoring);
 assert.equal(typeof browserEntry.extractAuthoringTable, "function");
+assert.equal(typeof browserEntry.createBloodRuntime, "function");
 const result = runtime.inspect("DT_Scalars.uasset", bytes);
 const blueprint = runtime.extractBlueprints("BP_GraphFixture.uasset", blueprintBytes);
 assert.equal(result.schema_version, 8);

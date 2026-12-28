@@ -2,11 +2,13 @@ import { Schema } from "effect";
 import { LocalizationChange, type LocalizationChangeSet } from "./change-sets.js";
 import {
 	CultureCode,
-	LocalizationIdentity,
+	type LocalizationIdentity,
 	LocalizationTargetName,
 	type ArchiveEntry,
 	type LocalizationTargetEvidence,
-	type POEntry
+	type POEntry,
+	type TextKey,
+	type TextNamespace
 } from "./schema.js";
 
 /**
@@ -89,14 +91,19 @@ export function shippedEvidenceTranslation(
 	return currentLocalizationTranslation(archived, pending);
 }
 
+type CultureEvidence = LocalizationTargetEvidence["cultures"][number];
+
+function archiveEntries(archive: CultureEvidence["archive"]): readonly ArchiveEntry[] | undefined {
+	if (archive.status === "read") return archive.value.entries;
+	return archive.error.code === "file_missing" ? [] : undefined;
+}
+
 /** A culture's archive entries for a line: undefined when the archive exists but is unreadable. */
 export function evidenceArchiveEntries(
-	archive: LocalizationTargetEvidence["cultures"][number]["archive"],
+	archive: CultureEvidence["archive"],
 	identity: LocalizationIdentity
 ): readonly ArchiveEntry[] | undefined {
-	if (archive.status === "read")
-		return archive.value.entries.filter((entry) => same(entry, identity));
-	return archive.error.code === "file_missing" ? [] : undefined;
+	return archiveEntries(archive)?.filter((entry) => same(entry, identity));
 }
 
 /**
@@ -114,27 +121,108 @@ export interface LocalizationChangeLine {
 	readonly poHasSourceText: boolean;
 }
 
-/** One change's line read from the parsed evidence files. */
-function evidenceLine(
-	evidence: LocalizationTargetEvidence,
-	culture: LocalizationTargetEvidence["cultures"][number],
+/** Single-line lookups and review fingerprints can scan directly without a batch index. */
+export function localizationEvidenceLine(
+	manifest: LocalizationTargetEvidence["manifest"],
+	culture: CultureEvidence,
 	identity: LocalizationIdentity
-): LocalizationChangeLine | undefined {
-	if (culture.po.status !== "read") return undefined;
-	const manifest = evidence.manifest.status === "read" ? evidence.manifest.value : undefined;
-	const document = culture.po.value;
-	const entries = document.entries.filter(
-		(entry) => entry.identity !== null && same(entry.identity, identity)
-	);
+): LocalizationChangeLine {
+	const source =
+		manifest.status === "read"
+			? manifest.value.entries.find((entry) => same(entry, identity))?.source.Text
+			: undefined;
+	if (source === undefined)
+		return { source, currentTranslation: null, po: undefined, poHasSourceText: false };
+	const document = culture.po.status === "read" ? culture.po.value : undefined;
+	const entries =
+		document?.entries.filter(
+			(entry) => entry.identity !== null && same(entry.identity, identity)
+		) ?? [];
 	return {
-		source: manifest?.entries.find((entry) => same(entry, identity))?.source.Text,
+		source,
 		currentTranslation: shippedEvidenceTranslation(
 			evidenceArchiveEntries(culture.archive, identity),
 			entries
 		),
 		po: entries[0],
-		poHasSourceText: document.hasSourceText
+		poHasSourceText: document?.hasSourceText ?? false
 	};
+}
+
+/** Scan the file once, retaining only requested identities and their duplicates in file order. */
+function matchingEntries<A>(
+	requested: readonly LocalizationIdentity[],
+	entries: readonly A[],
+	identityOf: (entry: A) => LocalizationIdentity | null
+) {
+	const namespaces = new Map<TextNamespace, Map<TextKey, A[]>>();
+	for (const { namespace, key } of requested) {
+		const keys = namespaces.get(namespace) ?? new Map<TextKey, A[]>();
+		keys.set(key, []);
+		namespaces.set(namespace, keys);
+	}
+	const find = ({ namespace, key }: LocalizationIdentity) => namespaces.get(namespace)?.get(key);
+	for (const entry of entries) {
+		const identity = identityOf(entry);
+		if (identity !== null) find(identity)?.push(entry);
+	}
+	return (identity: LocalizationIdentity): readonly A[] => find(identity) ?? [];
+}
+
+/** A host can supply lines directly. Otherwise read just the files involved in this batch. */
+function reviewLines(
+	evidence: LocalizationTargetEvidence,
+	changes: readonly LocalizationChange[],
+	supplied: ((change: LocalizationChange) => LocalizationChangeLine) | undefined
+): (change: LocalizationChange) => LocalizationChangeLine | undefined {
+	const cultures = new Map<
+		CultureCode,
+		{ files: CultureEvidence; requested: LocalizationChange[] }
+	>();
+	for (const item of evidence.cultures) {
+		if (!cultures.has(item.culture)) cultures.set(item.culture, { files: item, requested: [] });
+	}
+	if (supplied || changes.length === 1) {
+		return (change) => {
+			const culture = cultures.get(change.culture)?.files;
+			if (culture?.po.status !== "read") return undefined;
+			return (
+				supplied?.(change) ?? localizationEvidenceLine(evidence.manifest, culture, change)
+			);
+		};
+	}
+	for (const change of changes) {
+		if (change.target === evidence.target.name)
+			cultures.get(change.culture)?.requested.push(change);
+	}
+
+	const batches = [...cultures.values()].flatMap(({ files, requested }) =>
+		requested.length > 0 && files.po.status === "read"
+			? [{ requested, document: files.po.value, archive: archiveEntries(files.archive) }]
+			: []
+	);
+	if (batches.length === 0) return () => undefined;
+	const manifest = evidence.manifest.status === "read" ? evidence.manifest.value.entries : [];
+	const sources = matchingEntries(
+		batches.flatMap((batch) => batch.requested),
+		manifest,
+		(entry) => entry
+	);
+	const result = new Map<LocalizationChange, LocalizationChangeLine>();
+	for (const { document, archive, requested } of batches) {
+		const po = matchingEntries(requested, document.entries, (entry) => entry.identity);
+		const translations = archive && matchingEntries(requested, archive, (entry) => entry);
+		for (const change of requested) {
+			const entries = po(change);
+			result.set(change, {
+				source: sources(change)[0]?.source.Text,
+				currentTranslation: shippedEvidenceTranslation(translations?.(change), entries),
+				po: entries[0],
+				poHasSourceText: document.hasSourceText
+			});
+		}
+	}
+	return (change) => result.get(change);
 }
 
 /**
@@ -148,17 +236,15 @@ export function reviewLocalizationChangeSet(
 	lines?: (change: LocalizationChange) => LocalizationChangeLine
 ): LocalizationChangeSetReview {
 	const target = evidence.target.name;
+	const readLine = reviewLines(evidence, changeSet.changes, lines);
+	const readyByCulture = new Map<CultureCode, number>();
 	const changes = changeSet.changes.map((change): LocalizationChangeReview => {
 		const review = (
 			outcome: LocalizationChangeOutcome,
 			currentTranslation: string | null = null
 		) => LocalizationChangeReview.make({ change, outcome, currentTranslation });
 		if (change.target !== target) return review("wrong_target");
-		const culture = evidence.cultures.find((item) => item.culture === change.culture);
-		if (culture === undefined || culture.po.status !== "read")
-			return review("culture_unavailable");
-		const identity = { namespace: change.namespace, key: change.key };
-		const line = lines?.(change) ?? evidenceLine(evidence, culture, identity);
+		const line = readLine(change);
 		if (line === undefined) return review("culture_unavailable");
 		const { source, po, currentTranslation: current } = line;
 		if (source === undefined) return review("not_in_manifest");
@@ -171,12 +257,11 @@ export function reviewLocalizationChangeSet(
 		if ((change.previousTranslation ?? "") !== (current ?? ""))
 			return review("stale_translation", current);
 		if (change.translation === current) return review("unchanged", current);
+		readyByCulture.set(change.culture, (readyByCulture.get(change.culture) ?? 0) + 1);
 		return review("ready", current);
 	});
 	const files = evidence.cultures.flatMap((culture) => {
-		const ready = changes.filter(
-			(item) => item.outcome === "ready" && item.change.culture === culture.culture
-		).length;
+		const ready = readyByCulture.get(culture.culture) ?? 0;
 		return ready > 0 && culture.po.status === "read"
 			? [
 					{

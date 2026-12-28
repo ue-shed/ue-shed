@@ -1,6 +1,7 @@
 #include "UEShedLitMapTileCapture.h"
 #include "UEShedCameraRenderSession.h"
 #include "UEShedCameraReviewLibrary.h"
+#include "UEShedLevelStreaming.h"
 #include "UEShedMapCaptureFreeze.h"
 #include "UEShedMapTileTiming.h"
 
@@ -18,6 +19,7 @@
 #include "ImageUtils.h"
 #include "LevelEditorViewport.h"
 #include "Misc/App.h"
+#include "Misc/PackageName.h"
 #include "Misc/Paths.h"
 #include "SceneManagement.h"
 #include "Serialization/JsonReader.h"
@@ -299,11 +301,34 @@ struct FLitRun
 TUniquePtr<FLitRun> Run;
 FDelegateHandle TickHandle, WorldHandle, PIEHandle;
 
+/** Names the pending levels so the user can find them in the Levels panel. */
+FString LevelStreamingPendingMessage(const TArray<FString> &Levels)
+{
+	constexpr int32 Named = 3;
+	FString Message = TEXT("Wait for level streaming to finish");
+	if (Levels.IsEmpty())
+		return Message + TEXT(".");
+	for (int32 Index = 0; Index < FMath::Min(Levels.Num(), Named); ++Index)
+		Message += (Index == 0 ? TEXT(": ") : TEXT(", ")) + Levels[Index];
+	if (Levels.Num() > Named)
+		Message += FString::Printf(TEXT(" and %d more"), Levels.Num() - Named);
+	return Message + TEXT(".");
+}
+
+TArray<FString> PendingStreamingLevels(UWorld *World)
+{
+	TArray<FString> Levels;
+	for (auto *Level : World->GetStreamingLevels())
+		if (Level && UEShedIsLevelPending(*World, *Level))
+			Levels.Add(FPackageName::GetShortName(Level->GetWorldAssetPackageFName()));
+	return Levels;
+}
+
 TArray<TSharedPtr<FJsonValue>> Readiness(UWorld *World, const FString &ExpectedMap,
 										 const FString &Owner = FString())
 {
 	TArray<TSharedPtr<FJsonValue>> Issues;
-	auto Add = [&](const TCHAR *Code, const TCHAR *Message) {
+	auto Add = [&](const TCHAR *Code, const FString &Message) {
 		auto Issue = MakeShared<FJsonObject>();
 		Issue->SetStringField(TEXT("code"), Code);
 		Issue->SetStringField(TEXT("message"), Message);
@@ -315,12 +340,8 @@ TArray<TSharedPtr<FJsonValue>> Readiness(UWorld *World, const FString &ExpectedM
 		Add(TEXT("world_unavailable"), TEXT("Open the target map in the editor."));
 	else
 	{
-		for (const auto *Level : World->GetStreamingLevels())
-			if (Level && Level->IsStreamingStatePending())
-			{
-				Add(TEXT("level_streaming_pending"), TEXT("Wait for level streaming to finish."));
-				break;
-			}
+		if (const auto Pending = PendingStreamingLevels(World); !Pending.IsEmpty())
+			Add(TEXT("level_streaming_pending"), LevelStreamingPendingMessage(Pending));
 		if (World->GetOutermost()->GetName() != ExpectedMap)
 			Add(TEXT("map_mismatch"), TEXT("Open the requested map before capture."));
 		if (const auto *Partition = World->GetWorldPartition();
@@ -600,6 +621,51 @@ bool FUEShedLitMapValidationTest::RunTest(const FString &Parameters)
 	Tiles.Reset();
 	Overview.Init();
 	TestFalse(TEXT("Malformed overview rejected"), ReadTiles(Request, Tiles, Overview));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUEShedLitMapStreamingReadinessTest,
+								 "UEShed.Cameras.MapCapture.LitStreamingReadiness",
+								 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FUEShedLitMapStreamingReadinessTest::RunTest(const FString &Parameters)
+{
+	using S = ELevelStreamingState;
+	using T = ELevelStreamingTargetState;
+	auto Pending = [](S Current, bool bShow, bool bUnloading, bool bConsidered) {
+		return UEShedIsEditorLevelPending(Current, UEShedEditorLevelTarget(Current, bShow, bUnloading),
+										  bConsidered);
+	};
+	// A LevelStreamingDynamic sublevel that is not initially loaded and is hidden in the Levels
+	// panel: the editor loads it at map open and never shows it. Its game-only ShouldBeLoaded() is
+	// false, which kept the old IsStreamingStatePending() check pending forever.
+	TestTrue(TEXT("Hidden dynamic level targets loaded, not visible"),
+			 UEShedEditorLevelTarget(S::LoadedNotVisible, false, false) == T::LoadedNotVisible);
+	TestFalse(TEXT("Hidden dynamic level is settled"), Pending(S::LoadedNotVisible, false, false, false));
+	TestFalse(TEXT("Hidden dynamic level is settled while considered"),
+			  Pending(S::LoadedNotVisible, false, false, true));
+	TestFalse(TEXT("Shown level is settled"), Pending(S::LoadedVisible, true, false, true));
+	TestFalse(TEXT("Unloaded level the world is not working on never blocks"),
+			  Pending(S::Unloaded, true, false, false));
+	TestFalse(TEXT("Failed level never blocks"), Pending(S::FailedToLoad, true, false, true));
+	TestFalse(TEXT("Removed level never blocks"), Pending(S::Removed, true, false, true));
+	TestFalse(TEXT("Unloading hidden content does not block"), Pending(S::LoadedNotVisible, true, true, true));
+
+	TestTrue(TEXT("Loading level blocks"), Pending(S::Loading, true, false, false));
+	TestTrue(TEXT("Level being shown blocks"), Pending(S::MakingVisible, true, false, false));
+	TestTrue(TEXT("Level being hidden blocks"), Pending(S::MakingInvisible, false, false, false));
+	TestTrue(TEXT("Queued load blocks"), Pending(S::Unloaded, false, false, true));
+	TestTrue(TEXT("Queued show blocks"), Pending(S::LoadedNotVisible, true, false, true));
+	TestTrue(TEXT("Queued hide blocks"), Pending(S::LoadedVisible, false, false, true));
+	TestTrue(TEXT("Shown level being unloaded blocks"), Pending(S::LoadedVisible, true, true, true));
+
+	const FString Prefix = TEXT("Wait for level streaming to finish");
+	TestEqual(TEXT("No names"), LevelStreamingPendingMessage({}), Prefix + TEXT("."));
+	TestEqual(TEXT("One name"), LevelStreamingPendingMessage({TEXT("Hub_Lighting_Night")}),
+			  Prefix + TEXT(": Hub_Lighting_Night."));
+	TestEqual(TEXT("Names are capped"),
+			  LevelStreamingPendingMessage({TEXT("A"), TEXT("B"), TEXT("C"), TEXT("D"), TEXT("E")}),
+			  Prefix + TEXT(": A, B, C and 2 more."));
 	return true;
 }
 #endif

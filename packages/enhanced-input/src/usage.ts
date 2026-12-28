@@ -2,76 +2,21 @@
 // of every use this module can see is reported as "no known use", never as "unused".
 
 import type { SavedAssetScan } from "@ue-shed/unreal-assets";
-import { inputActionEdges, objectName, savedMappings, type InputActionEdge } from "./atlas.js";
+import { indexActionMappings, type InputActionEdge } from "./action-mappings.js";
+import { objectName } from "./atlas.js";
+import type { BlueprintInputActionUse } from "./blueprint-uses.js";
 import { contextIdentity } from "./coactivation.js";
+import { groupBy } from "./group-by.js";
 import type { EnhancedInputReport } from "./schema.js";
 
-export const ENHANCED_INPUT_ACTION_EVENT_NODE = "K2Node_EnhancedInputAction";
-export const GET_INPUT_ACTION_VALUE_NODE = "K2Node_GetInputActionValue";
-
-/** One saved reference from a Blueprint to an action. */
-export interface BlueprintInputActionUse {
-	readonly action: string;
-	readonly blueprint: string;
-	readonly ownerPath: string;
-	readonly propertyPath: string;
-	/** An action event node, a get-value node, or any other saved reference. */
-	readonly kind: "event_node" | "value_node" | "reference";
-}
-
-/** A saved reference as `blueprintReferences` produces it. */
-export interface SavedReferenceLike {
-	readonly ownerPath: string;
-	readonly propertyPath: string;
-	readonly targetPath: string;
-}
-
-function nodeKind(classPath: string | undefined): BlueprintInputActionUse["kind"] {
-	const name = classPath?.split(".").at(-1);
-	if (name === ENHANCED_INPUT_ACTION_EVENT_NODE) return "event_node";
-	if (name === GET_INPUT_ACTION_VALUE_NODE) return "value_node";
-	return "reference";
-}
-
-/**
- * Keeps the references of one decoded Blueprint that point to a known action. Node classes come
- * from the same reference list, where each graph node records its own `class`.
- */
-export function blueprintInputActionUses(
-	blueprint: string,
-	references: readonly SavedReferenceLike[],
-	actions: ReadonlySet<string>
-): readonly BlueprintInputActionUse[] {
-	const byIdentity = new Map([...actions].map((action) => [contextIdentity(action), action]));
-	const ownerClass = new Map(
-		references
-			.filter((reference) => reference.propertyPath === "class")
-			.map((reference) => [reference.ownerPath, reference.targetPath])
-	);
-	return references.flatMap((reference) => {
-		if (reference.propertyPath === "class") return [];
-		const action = actions.has(reference.targetPath)
-			? reference.targetPath
-			: byIdentity.get(contextIdentity(reference.targetPath));
-		if (action === undefined) return [];
-		return [
-			{
-				action,
-				blueprint,
-				ownerPath: reference.ownerPath,
-				propertyPath: reference.propertyPath,
-				kind: nodeKind(ownerClass.get(reference.ownerPath))
-			}
-		];
-	});
-}
-
-/** Package names of the scanned actions: the names a referencing Blueprint saves in its name map. */
-export function inputActionPackageNames(report: EnhancedInputReport): readonly string[] {
-	return [...new Set(report.actions.map((action) => contextIdentity(action.objectPath)))].sort(
-		(left, right) => left.localeCompare(right)
-	);
-}
+export {
+	ENHANCED_INPUT_ACTION_EVENT_NODE,
+	GET_INPUT_ACTION_VALUE_NODE,
+	blueprintInputActionUses,
+	inputActionPackageNames,
+	type BlueprintInputActionUse,
+	type SavedReferenceLike
+} from "./blueprint-uses.js";
 
 /** A package the search could not read or classify. */
 export interface BlueprintSearchFailure {
@@ -220,14 +165,14 @@ export function inputActionUsage(
 		readonly blueprintCoverage?: BlueprintUseCoverage;
 	}
 ): InputUsageReport {
-	const actionPaths = new Set(report.actions.map((action) => String(action.objectPath)));
+	const { actionPaths, mappings, edges } = indexActionMappings(report);
 	const placesByAction = new Map<string, Map<string, InputActionMappingPlace>>();
 	const unboundMappings: InputUnboundMapping[] = [];
 	const unresolved = new Map<
 		string,
 		{ context: string; profileId: string | null; action: string }
 	>();
-	for (const { context, profileId, index, mapping } of savedMappings(report)) {
+	for (const { context, profileId, index, mapping } of mappings) {
 		const where = { context: context.objectPath, profileId };
 		if (mapping.action === null) {
 			unboundMappings.push({ ...where, index, action: null, reason: "no_action" });
@@ -260,8 +205,11 @@ export function inputActionUsage(
 			configsByContext.set(identity, configs);
 		}
 	}
-	const edges = inputActionEdges(report);
-	const blueprintUses = options?.blueprintUses ?? [];
+	const incoming = groupBy(
+		edges.filter((edge) => edge.from !== edge.to),
+		(edge) => edge.to
+	);
+	const blueprintUses = groupBy(options?.blueprintUses ?? [], (use) => use.action);
 	const actions = report.actions.map((record): InputActionUsage => {
 		const action = String(record.objectPath);
 		const places = [...(placesByAction.get(action)?.values() ?? [])];
@@ -283,8 +231,8 @@ export function inputActionUsage(
 				])
 			)
 		].sort();
-		const referencedBy = edges.filter((edge) => edge.to === action && edge.from !== action);
-		const blueprints = blueprintUses.filter((use) => use.action === action);
+		const referencedBy = incoming.get(action) ?? [];
+		const blueprints = blueprintUses.get(action) ?? [];
 		return {
 			action,
 			name: objectName(action),

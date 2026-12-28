@@ -487,11 +487,17 @@ if (action === "evidence" || action === "conformance") {
 	if (!output) {
 		throw new Error(`${action} requires an output directory`);
 	}
+	const parserTargets = join(resolve(output), "parser-targets");
 	runCommandlet(tools, pluginDescriptors, [`-ConformanceDirectory=${resolve(output)}`]);
 	runCommandlet(tools, pluginDescriptors, [
 		"-NativeParserOnly",
 		"-VerifyOnly",
-		`-NativeParserEvidence=${join(resolve(output), "parser-targets")}`
+		`-NativeParserEvidence=${parserTargets}`
+	]);
+	runCommandlet(tools, pluginDescriptors, [
+		"-ComposedStateOnly",
+		"-VerifyOnly",
+		`-ComposedStateEvidence=${parserTargets}`
 	]);
 }
 if (action === "snapshot") {

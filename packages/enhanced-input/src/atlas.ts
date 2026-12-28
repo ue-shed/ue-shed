@@ -11,6 +11,13 @@ import type {
 	InputObjectParameter
 } from "./schema.js";
 
+export {
+	inputActionEdges,
+	savedMappings,
+	type InputActionEdge,
+	type SavedInputMapping
+} from "./action-mappings.js";
+
 export type AtlasDevice = "gamepad" | "keyboard" | "mouse";
 
 /** A trigger or modifier on a claim, with the saved parameter overrides that make it specific. */
@@ -235,111 +242,6 @@ export function buildInputAtlas(
 		actions: report.actions.length,
 		unreadableMappings
 	};
-}
-
-/**
- * An action-to-action edge a trigger saves: a chord names the action that must also be active, a
- * combo names its steps. `from` is the action the trigger guards; `to` is the saved reference.
- */
-export interface InputActionEdge {
-	readonly from: string;
-	readonly to: string;
-	readonly triggerClass: string | null;
-	readonly parameter: string;
-	/** The mapping context and key when the trigger is on a mapping; null for an action trigger. */
-	readonly contextPath: string | null;
-	readonly key: string | null;
-	/** The key profile whose `MappingProfileOverrides` mapping saves the trigger; null otherwise. */
-	readonly profileId: string | null;
-}
-
-/** `ComboActions[0].ComboStepAction` → `ComboStepAction`. */
-function leafName(parameter: string): string {
-	return (
-		parameter
-			.split(".")
-			.at(-1)
-			?.replace(/\[\d+\]$/, "") ?? parameter
-	);
-}
-
-function edgesOf(
-	from: string,
-	triggers: readonly InputInstancedObjectRef[],
-	actions: ReadonlySet<string>,
-	where: Pick<InputActionEdge, "contextPath" | "key" | "profileId">
-): InputActionEdge[] {
-	return triggers.flatMap((trigger) =>
-		(trigger.parameters ?? []).flatMap((parameter) =>
-			parameter.kind === "object" &&
-			parameter.value !== null &&
-			// A reference to a scanned action, or a trigger property named for an action, which
-			// keeps an edge to an action outside the scanned roots.
-			(actions.has(parameter.value) || leafName(parameter.name).endsWith("Action"))
-				? [
-						{
-							from,
-							to: parameter.value,
-							triggerClass: trigger.classPath ?? null,
-							parameter: parameter.name,
-							...where
-						}
-					]
-				: []
-		)
-	);
-}
-
-/** Every action-to-action edge saved in trigger parameters, on mappings and on actions. */
-export function inputActionEdges(report: EnhancedInputReport): readonly InputActionEdge[] {
-	const actions = new Set(report.actions.map((action) => String(action.objectPath)));
-	const edges: InputActionEdge[] = [];
-	for (const action of report.actions) {
-		edges.push(
-			...edgesOf(action.objectPath, action.triggers ?? [], actions, {
-				contextPath: null,
-				key: null,
-				profileId: null
-			})
-		);
-	}
-	for (const { context, profileId, mapping } of savedMappings(report)) {
-		if (mapping.action === null) continue;
-		edges.push(
-			...edgesOf(mapping.action, mapping.triggers, actions, {
-				contextPath: context.objectPath,
-				key: mapping.keyName.status === "available" ? mapping.keyName.value : null,
-				profileId
-			})
-		);
-	}
-	return edges;
-}
-
-/** One saved mapping with where it lives: the defaults (`profileId` null) or a profile override. */
-export interface SavedInputMapping {
-	readonly context: InputMappingContextRecord;
-	readonly profileId: string | null;
-	readonly index: number;
-	readonly mapping: InputMappingRecord;
-}
-
-/**
- * Every mapping a report saves: each context's default mappings, then each
- * `MappingProfileOverrides` entry's mappings, which replace the defaults for that key profile.
- */
-export function savedMappings(report: EnhancedInputReport): readonly SavedInputMapping[] {
-	return report.mappingContexts.flatMap((context) => [
-		...context.mappings.map((mapping, index) => ({ context, profileId: null, index, mapping })),
-		...(context.profileOverrides ?? []).flatMap((override) =>
-			override.mappings.map((mapping, index) => ({
-				context,
-				profileId: override.profileId,
-				index,
-				mapping
-			}))
-		)
-	]);
 }
 
 export function findAtlasKey(atlas: InputAtlas, key: string | null): AtlasKey | undefined {

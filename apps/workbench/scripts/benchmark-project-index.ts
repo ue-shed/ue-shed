@@ -44,8 +44,10 @@ import {
 	type DisposableMutationTarget
 } from "./benchmark-project-index-support.js";
 import {
+	nativeRefreshTiming,
 	summarizeDurations,
 	validateProjectIndexBenchmarkEvidence,
+	type BenchmarkNativeRefreshTiming,
 	type BenchmarkScenario,
 	type BenchmarkScenarioSample
 } from "./benchmark-project-index-result.js";
@@ -103,24 +105,10 @@ interface CandidateObservation {
 	readonly textures: CandidateSet;
 }
 
-interface NativeRefreshTiming {
-	readonly committingMs: number;
-	readonly comparingMs: number;
-	readonly committedEvidenceRows: number;
-	readonly durationMs: number;
-	readonly enumeratingMs: number;
-	readonly evidenceWriteMs: number;
-	readonly headerReads: number;
-	readonly headerProcessingExcludingEvidenceWritesMs: number;
-	readonly removedEvidenceRows: number;
-	readonly readingHeadersMs: number;
-	readonly stagedEvidenceRows: number;
-}
-
 interface PhaseTiming {
 	readonly foldingMs: number;
 	readonly inputDecodeMs?: number;
-	readonly native: NativeRefreshTiming;
+	readonly native: BenchmarkNativeRefreshTiming;
 	readonly queryMs: number;
 	readonly refreshMs: number;
 }
@@ -147,7 +135,7 @@ const PROJECT_INDEX_TIMEOUT_MS = 5 * 60_000;
 
 const usage = `Usage: pnpm benchmark:project-index -- --project <path> [options]
 
-Measures the production SQLite-backed Project Index without recording project paths or asset identities.
+Measures the binary Project Index without recording project paths or asset identities.
 The primary project is always read-only. Change/deletion scenarios require a separate disposable
 project carrying an exact opt-in marker.
 
@@ -291,51 +279,6 @@ function cacheBytes(root: string): number {
 		const path = join(root, child.name);
 		return total + (child.isDirectory() ? cacheBytes(path) : statSync(path).size);
 	}, 0);
-}
-
-function nativeRefreshTiming(message: string): NativeRefreshTiming | undefined {
-	const read = (key: string): number | undefined => {
-		const match = new RegExp(`${key}=(\\d+)`).exec(message);
-		if (match === null) return undefined;
-		const value = Number(match[1]);
-		return Number.isSafeInteger(value) ? value : undefined;
-	};
-	const committingMs = read("committing_ms");
-	const comparingMs = read("comparing_ms");
-	const committedEvidenceRows = read("committed_rows");
-	const durationMs = read("duration_ms");
-	const enumeratingMs = read("enumerating_ms");
-	const evidenceWriteMs = read("evidence_write_ms");
-	const headerReads = read("changed");
-	const removedEvidenceRows = read("removed_rows");
-	const readingHeadersMs = read("reading_headers_ms");
-	const stagedEvidenceRows = read("staged_rows");
-	if (
-		committingMs === undefined ||
-		comparingMs === undefined ||
-		committedEvidenceRows === undefined ||
-		durationMs === undefined ||
-		enumeratingMs === undefined ||
-		evidenceWriteMs === undefined ||
-		headerReads === undefined ||
-		removedEvidenceRows === undefined ||
-		readingHeadersMs === undefined ||
-		stagedEvidenceRows === undefined
-	)
-		return undefined;
-	return {
-		committingMs,
-		comparingMs,
-		committedEvidenceRows,
-		durationMs,
-		enumeratingMs,
-		evidenceWriteMs,
-		headerReads,
-		headerProcessingExcludingEvidenceWritesMs: Math.max(0, readingHeadersMs - evidenceWriteMs),
-		removedEvidenceRows,
-		readingHeadersMs,
-		stagedEvidenceRows
-	};
 }
 
 function headerScanFromProjectIndex(
@@ -606,7 +549,7 @@ async function runProjectIndex(
 	includeInput: boolean,
 	protocolObserver: (event: AssetReaderProtocolObservation) => void
 ): Promise<ProjectIndexSample> {
-	let nativeTiming: NativeRefreshTiming | undefined;
+	let nativeTiming: BenchmarkNativeRefreshTiming | undefined;
 	const layer = Layer.merge(
 		projectIndexProcessLayer({
 			cacheRoot,
@@ -768,21 +711,6 @@ async function observedSample(
 				...(result.timings.inputDecodeMs === undefined
 					? undefined
 					: { inputDecodeMs: roundMilliseconds(result.timings.inputDecodeMs) }),
-				native: {
-					committingMs: roundMilliseconds(result.timings.native.committingMs),
-					comparingMs: roundMilliseconds(result.timings.native.comparingMs),
-					committedEvidenceRows: result.timings.native.committedEvidenceRows,
-					durationMs: roundMilliseconds(result.timings.native.durationMs),
-					enumeratingMs: roundMilliseconds(result.timings.native.enumeratingMs),
-					evidenceWriteMs: roundMilliseconds(result.timings.native.evidenceWriteMs),
-					headerReads: result.timings.native.headerReads,
-					headerProcessingExcludingEvidenceWritesMs: roundMilliseconds(
-						result.timings.native.headerProcessingExcludingEvidenceWritesMs
-					),
-					removedEvidenceRows: result.timings.native.removedEvidenceRows,
-					readingHeadersMs: roundMilliseconds(result.timings.native.readingHeadersMs),
-					stagedEvidenceRows: result.timings.native.stagedEvidenceRows
-				},
 				queryMs: roundMilliseconds(result.timings.queryMs),
 				refreshMs: roundMilliseconds(result.timings.refreshMs)
 			}
@@ -944,7 +872,7 @@ export async function main(arguments_: readonly string[] = process.argv.slice(2)
 				),
 				"project_index.warm_noop": scenario(
 					warm,
-					"The committed SQLite snapshot is reused. Refresh still enumerates signatures, while unchanged packages should report zero changed packages, zero header reads, and zero evidence writes."
+					"The committed catalog is reused. An unchanged refresh should report zero changed packages, zero header reads, and zero evidence writes."
 				),
 				...mutations
 			}

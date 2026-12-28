@@ -30,6 +30,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "UEShedCameraRenderingLibrary.h"
 #include "UEShedEditorPreviews.h"
+#include "UEShedLevelStreaming.h"
 #include "UEShedMapCaptureFreeze.h"
 #include "UEShedTransientCapture.h"
 #include "UObject/ObjectSaveContext.h"
@@ -1542,7 +1543,7 @@ void FUEShedCameraRenderSession::Tick(bool bDrawViewport)
 		return;
 	}
 	for (auto *L : S.World->GetStreamingLevels())
-		if (L && L->IsStreamingStatePending())
+		if (L && UEShedIsLevelPending(*S.World, *L))
 			return;
 	// Rescan before every rendered frame, as the live feed and review do: a construction script can
 	// replace a revealed preview child between settling ticks, and the replacement is editor-only.

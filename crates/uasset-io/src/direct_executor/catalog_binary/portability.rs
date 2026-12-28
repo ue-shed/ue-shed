@@ -227,6 +227,7 @@ impl BinaryCatalog {
             },
             // Never carry another machine's volume-local USN journal position.
             change_journal: None,
+            locally_verified: false,
         };
         publish_manifest(&catalog.directory, &manifest)?;
         cleanup_retired_snapshots(&catalog.directory, &manifest);
@@ -334,8 +335,10 @@ fn copy_file_atomic(src: &Path, dst: &Path) -> Result<u64, CatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::direct_executor::catalog_conformance::{FakeScanner, header, package};
-    use crate::direct_executor::project_index::refresh;
+    use crate::direct_executor::catalog_conformance::{
+        FakeScanner, completed_summary, header, package, sidecar,
+    };
+    use crate::direct_executor::project_index::{RefreshReach, refresh, refresh_changed_paths};
 
     fn temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -525,6 +528,161 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root_a);
         let _ = fs::remove_dir_all(&root_b);
+    }
+
+    #[test]
+    fn seeded_workspace_checks_unhinted_changes_before_trusting_a_watcher() {
+        let cache = temp_dir("seeded_workspace");
+        let snapshot = cache.join("portable.catalog");
+        let source = "C:/Source";
+        let target = "D:/Target";
+        let id = project_id_for(target, IndexScope::Content);
+        let cancel = crate::cancellation::CancellationToken::new();
+        let unchanged = "Content/A.uasset";
+        let edited = "Content/B.uasset";
+        let mut scanner = FakeScanner::default();
+        add_pkg(&mut scanner, unchanged, 10, 1, "/Game/A", &[], &["Stable"]);
+        add_pkg(&mut scanner, edited, 20, 1, "/Game/B", &[], &["Old"]);
+        add_pkg(
+            &mut scanner,
+            "Content/Gone.uasset",
+            30,
+            1,
+            "/Game/Gone",
+            &[],
+            &[],
+        );
+        scanner.entries.push(sidecar("Content/B.uexp", 50, 1));
+        let mut original =
+            BinaryCatalog::open(&cache, &project_id_for(source, IndexScope::Content)).unwrap();
+        refresh(&mut original, &scanner, source, &cancel, |_| {}).unwrap();
+        original.export_snapshot(&snapshot).unwrap();
+        drop(original);
+        BinaryCatalog::seed_snapshot(&cache, &id, &[MountPoint::game()], &snapshot, false).unwrap();
+
+        // Pre-upgrade seeds have neither a local verification marker nor a journal.
+        let reader = BinaryCatalog::open_for_query(&cache, &id).unwrap();
+        let path = reader.directory.join(MANIFEST_FILE);
+        drop(reader);
+        let mut manifest: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        manifest.remove("locally_verified");
+        fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        // The watcher sees A only. B has the same size but different bytes and a new
+        // timestamp. Its sidecar changed too, and another package has disappeared.
+        scanner.entries = vec![
+            package(unchanged, 10, 1),
+            package(edited, 20, 2),
+            sidecar("Content/B.uexp", 50, 3),
+        ];
+        scanner
+            .headers
+            .insert(edited.into(), header("/Game/B", &[], &["New"]));
+        add_pkg(
+            &mut scanner,
+            "Content/Added.uasset",
+            12,
+            4,
+            "/Game/Added",
+            &[],
+            &[],
+        );
+        scanner.header_reads.set(0);
+        let hinted = |catalog: &mut BinaryCatalog| {
+            refresh_changed_paths(
+                catalog,
+                &scanner,
+                target,
+                &[unchanged.to_owned()],
+                10,
+                &cancel,
+                |_| {},
+            )
+            .unwrap()
+        };
+        let mut local = BinaryCatalog::open(&cache, &id).unwrap();
+        let (events, reach) = hinted(&mut local);
+        let summary = completed_summary(&events);
+        assert_eq!(summary.changed_packages, 2);
+        assert_eq!(summary.removed_packages, 1);
+        assert_eq!(scanner.header_reads.get(), 2);
+        assert_eq!(
+            reach,
+            RefreshReach::Walked(Some("unverified_local_inventory"))
+        );
+        assert_eq!(
+            local
+                .namegrep_regex(&regex::Regex::new("^New$").unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        let mut clean = BinaryCatalog::open(&cache.join("clean"), &id).unwrap();
+        let fresh = refresh(&mut clean, &scanner, target, &cancel, |_| {}).unwrap();
+        assert_eq!(
+            summary.inventory_digest,
+            completed_summary(&fresh).inventory_digest
+        );
+        assert_eq!(
+            local.committed_entries().unwrap(),
+            clean.committed_entries().unwrap()
+        );
+        drop((clean, local));
+
+        // Local verification is durable even on volumes without a journal.
+        let mut reopened = BinaryCatalog::open(&cache, &id).unwrap();
+        scanner.header_reads.set(0);
+        assert_eq!(hinted(&mut reopened).1, RefreshReach::Targeted);
+        assert_eq!(scanner.header_reads.get(), 0);
+        drop(reopened);
+        fs::remove_dir_all(cache).unwrap();
+    }
+
+    #[test]
+    fn seeded_plugin_headers_are_checked_under_the_local_mounts() {
+        let cache = temp_dir("plugin_seed");
+        let snapshot = cache.join("portable.catalog");
+        let source = "C:/Source";
+        let target = "D:/Target";
+        let scope = IndexScope::ContentAndPlugins;
+        let id = project_id_for(target, scope);
+        let cancel = crate::cancellation::CancellationToken::new();
+        let plugin = "Plugins/Tools/Content/Asset.uasset";
+        let mut scanner = FakeScanner {
+            scope,
+            plugin_mounts: vec![MountPoint {
+                name: "/SourceTools/".into(),
+                path: "Plugins/Tools/Content/".into(),
+            }],
+            ..FakeScanner::default()
+        };
+        add_pkg(&mut scanner, "Content/A.uasset", 10, 1, "/Game/A", &[], &[]);
+        add_pkg(&mut scanner, plugin, 10, 1, "/Tools/Asset", &[], &[]);
+        let mut original = BinaryCatalog::open(&cache, &project_id_for(source, scope)).unwrap();
+        refresh(&mut original, &scanner, source, &cancel, |_| {}).unwrap();
+        original.export_snapshot(&snapshot).unwrap();
+        drop(original);
+
+        // Same relative path and file stamp. A different descriptor maps it differently.
+        scanner.plugin_mounts[0].name = "/TargetTools/".into();
+        let target_dependency = PackageDependency::from_properties("/TargetTools/World".into(), 3);
+        scanner.headers.get_mut(plugin).unwrap().dependencies = vec![target_dependency.clone()];
+        let mounts = [MountPoint::game(), scanner.plugin_mounts[0].clone()];
+        BinaryCatalog::seed_snapshot(&cache, &id, &mounts, &snapshot, false).unwrap();
+        let mut local = BinaryCatalog::open(&cache, &id).unwrap();
+        scanner.header_reads.set(0);
+        refresh(&mut local, &scanner, target, &cancel, |_| {}).unwrap();
+        assert_eq!(scanner.header_reads.get(), 1);
+        let (_, evidence) = local.lookup_committed(plugin).unwrap();
+        assert_eq!(evidence.unwrap().dependencies, [target_dependency]);
+        refresh(&mut local, &scanner, target, &cancel, |_| {}).unwrap();
+        assert_eq!(scanner.header_reads.get(), 1);
+        scanner.plugin_mounts[0].name = "/RenamedTools/".into();
+        refresh(&mut local, &scanner, target, &cancel, |_| {}).unwrap();
+        assert_eq!(scanner.header_reads.get(), 2);
+        drop(local);
+        fs::remove_dir_all(cache).unwrap();
     }
 
     #[test]

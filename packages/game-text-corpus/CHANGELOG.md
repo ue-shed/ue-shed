@@ -1,5 +1,20 @@
 # @ue-shed/game-text-corpus
 
+## 0.37.0
+
+### Patch Changes
+
+- Updated dependencies [225dede]
+- Updated dependencies [bd9b8a5]
+- Updated dependencies [3a854dc]
+- Updated dependencies [0f044a3]
+- Updated dependencies [0f044a3]
+- Updated dependencies [7841831]
+    - @ue-shed/unreal-assets@0.37.0
+    - @ue-shed/protocol@0.37.0
+    - @ue-shed/localization@0.37.0
+    - @ue-shed/game-text@0.37.0
+
 ## 0.36.0
 
 ### Patch Changes

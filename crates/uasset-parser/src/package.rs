@@ -491,6 +491,14 @@ impl Package {
             .map(String::as_str)
     }
 
+    /// The name map entry a reference points to, whatever its number. Two references are the same
+    /// `FName` when their numbers and, without case, these are equal.
+    pub(crate) fn name_base(&self, name: crate::archive::NameRef) -> Option<&str> {
+        self.names
+            .get(usize::try_from(name.index().get()).ok()?)
+            .map(String::as_str)
+    }
+
     /// Resolves a name reference, borrowing from the name map when possible.
     ///
     /// Unnumbered references (the common case) borrow directly with no

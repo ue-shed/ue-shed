@@ -1,8 +1,8 @@
 //! Exact engine declarations that recover identities omitted by legacy container tags.
 use super::*;
 
-#[derive(Clone, Copy)]
-enum Element {
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub(super) enum Element {
     Guid,
     Tagged,
     NiagaraVariable,
@@ -47,6 +47,8 @@ pub(crate) fn object_containers<'a>(
     package: &'a Package,
     scope: DecodeScope<'_, 'a>,
 ) {
+    let failed_reads = FailedReads::default();
+    let scope = scope.remembering(package, &failed_reads);
     native_values::niagara::legacy::object_records(source, stream, class, package, scope);
     // UE 4.27 / 5.7 / 5.8 Niagara/Public/NiagaraComponent.h:
     // InstanceParameterOverrides is TMap<FNiagaraVariableBase, FNiagaraVariant>.
@@ -96,7 +98,7 @@ pub(crate) fn object_containers<'a>(
             && package.resolve_name_str(record.type_name.name) == Some("MapProperty")
             && has_legacy_elements(record, package, key, Some(value))
             && is_gap(record)
-            && let Ok(decoded) = container(source, record, package, scope, key, Some(value))
+            && let Some(decoded) = container(source, record, package, scope, key, Some(value))
         {
             record.value = decoded;
         }
@@ -166,7 +168,7 @@ pub(super) fn declared_containers<'a>(
         if let Some((key, value)) = layout
             && has_legacy_elements(record, package, key, value)
             && is_gap(record)
-            && let Ok(decoded) = container(source, record, package, scope, key, value)
+            && let Some(decoded) = container(source, record, package, scope, key, value)
         {
             record.value = decoded;
         }
@@ -225,19 +227,23 @@ fn element<'a>(
             .map(|value| PropertyValue::Text(Box::new(value)))
             .ok_or_else(|| invalid_element(reader)),
         Element::NiagaraVariable | Element::NiagaraVariableBase => {
-            super::native_values::niagara::decode(
-                source,
-                if matches!(kind, Element::NiagaraVariable) {
-                    "NiagaraVariable"
-                } else {
-                    "NiagaraVariableBase"
-                },
-                reader,
-                package,
-                &"DeclaredContainer.Variable",
-                scope,
-            )?
-            .map_or_else(|| tagged(source, reader, package, scope), Ok)
+            let name = if matches!(kind, Element::NiagaraVariable) {
+                "NiagaraVariable"
+            } else {
+                "NiagaraVariableBase"
+            };
+            let bytes = Span::new(reader.tell(), reader.remaining())?;
+            let reading = || Reading::NiagaraVariable(name);
+            if scope.failure(bytes, reading).is_none() {
+                let path = "DeclaredContainer.Variable";
+                let value =
+                    native_values::niagara::decode(source, name, reader, package, &path, scope)?;
+                if let Some(value) = value {
+                    return Ok(value);
+                }
+                scope.remember_failure(bytes, reading, None);
+            }
+            tagged(source, reader, package, scope)
         }
     }
 }
@@ -252,6 +258,20 @@ fn invalid_element(reader: &Reader<'_>) -> PropertyError {
 }
 
 fn container<'a>(
+    source: &'a [u8],
+    record: &PropertyRecord,
+    package: &'a Package,
+    scope: DecodeScope<'_, 'a>,
+    key: Element,
+    value: Option<Element>,
+) -> Option<PropertyValue> {
+    let layout = DeclaredLayout::Container(key, value);
+    scope.read_declared(record, layout, |scope| {
+        read_container(source, record, package, scope, key, value).ok()
+    })
+}
+
+fn read_container<'a>(
     source: &'a [u8],
     record: &PropertyRecord,
     package: &'a Package,
@@ -483,7 +503,7 @@ mod tests {
                         Element::Guid,
                         map.then_some(Element::Tagged)
                     )
-                    .is_err(),
+                    .is_none(),
                     "{map}, {end}"
                 );
             }
@@ -498,7 +518,7 @@ mod tests {
                     Element::Guid,
                     map.then_some(Element::Tagged)
                 )
-                .is_err()
+                .is_none()
             );
             let mut invalid = bytes.clone();
             invalid[..4].copy_from_slice(&(-2_i32).to_le_bytes());
@@ -511,7 +531,7 @@ mod tests {
                     Element::Guid,
                     map.then_some(Element::Tagged)
                 )
-                .is_err()
+                .is_none()
             );
         }
     }
@@ -637,7 +657,7 @@ mod tests {
                         key,
                         Some(value)
                     )
-                    .is_err(),
+                    .is_none(),
                     "{redirects}, {end}"
                 );
             }

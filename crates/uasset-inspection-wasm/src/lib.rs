@@ -1,7 +1,7 @@
 //! WebAssembly adapter for the portable UAsset parser.
 
 use std::cell::{Cell, OnceCell};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::{self, Write};
 
 use serde::Serialize;
@@ -729,7 +729,8 @@ fn extract_blueprints_from_package_decoded(
             assets.push(asset);
         }
     }
-    let node_paths: HashSet<_> = saved_blueprint_graph_node_paths(package, &assets)
+    // Ordered, so that the same package always gives the same diagnostics.
+    let node_paths: BTreeSet<_> = saved_blueprint_graph_node_paths(package, &assets)
         .into_iter()
         .collect();
     let mut decoded_node_paths: HashSet<_> = assets
@@ -1451,6 +1452,33 @@ mod tests {
                 "{damage}: {output}"
             );
         }
+    }
+
+    #[test]
+    fn unreadable_blueprint_nodes_are_reported_by_path() {
+        let mut bytes =
+            include_bytes!("../../../fixtures/graph-pin-text/5.7/BP_Keys.uasset").to_vec();
+        let package = uasset_parser::Package::parse(&bytes).unwrap();
+        for export in &package.exports {
+            if export.object_path.as_str().contains(".EventGraph.") {
+                let offset = export.serial_offset.get() as usize;
+                bytes[offset..offset + export.serial_size as usize].fill(0xff);
+            }
+        }
+        let first = super::extract_blueprints("Content/BP_Keys.uasset", &bytes);
+        let output: serde_json::Value = serde_json::from_str(&first).unwrap();
+        let paths: Vec<_> = output["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|diagnostic| diagnostic["object_path"].as_str().unwrap())
+            .collect();
+        assert!(paths.len() > 3, "{output}");
+        assert!(paths.is_sorted(), "{paths:?}");
+        assert_eq!(
+            first,
+            super::extract_blueprints("Content/BP_Keys.uasset", &bytes)
+        );
     }
 
     #[test]

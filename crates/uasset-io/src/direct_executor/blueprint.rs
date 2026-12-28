@@ -186,7 +186,8 @@ fn blueprint_bytes_with_cancellation(
         }
     }
 
-    let node_paths: HashSet<_> = saved_blueprint_graph_node_paths(&package, &assets)
+    // Ordered, so that the same package always gives the same diagnostics.
+    let node_paths: BTreeSet<_> = saved_blueprint_graph_node_paths(&package, &assets)
         .into_iter()
         .collect();
     let mut decoded_node_paths: HashSet<_> = assets

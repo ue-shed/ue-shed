@@ -210,9 +210,9 @@ value matched Rust's with 0.0.23. This sample differs from the one above, so com
 
 ## Answers for UE Shed
 
-`blood/inspection` answers three of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:
-`inspect`, everything in a package, `extractAuthoringTable`, its DataTable, and `extractBlueprints`, its graphs and
-definition. Both readers in Node 26, from a package's
+`blood/inspection` answers four of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:
+`inspect`, everything in a package, `extractAuthoringTable`, its DataTable, `extractBlueprints`, its graphs and
+definition, and `extractLevelSequences`, its timeline. Both readers in Node 26, from a package's
 bytes to the JSON as a string, median of 7 rounds:
 
 | Packages                                 |     Rust | Blood 0.0.23 | Blood, made for size |
@@ -227,9 +227,11 @@ bytes to the JSON as a string, median of 7 rounds:
 | Blueprints of 106 in UE 5.8              | 285.2 ms |     102.1 ms |             127.5 ms |
 | Blueprints of the engines' 749 readable  | 207.6 ms |      67.2 ms |              84.3 ms |
 | Blueprints of 799 that are other assets  | 140.5 ms |      10.2 ms |              12.4 ms |
-| Library, gzip. Rust's answers all seven  | 515.3 KB |     422.0 KB |             333.8 KB |
+| Sequences of 75 in a project             | 881.2 ms |      48.1 ms |              63.6 ms |
+| Sequences of the engines' 84             |  39.0 ms |      26.4 ms |              34.3 ms |
+| Library, gzip. Rust's answers all seven  | 536.5 KB |     481.2 KB |             384.1 KB |
 
-KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other four.
+KB are 1,000 bytes. A site that switches loads both libraries, as Rust still answers the other three: texts, textures and animations.
 
 Inspecting the fixtures first took a tenth longer than Rust. Copying is a call in WebAssembly, so a short constant such as
 a key is now inlined as a few stores, and a name goes straight into the JSON. That made it 18% faster. Keeping every path
@@ -240,16 +242,23 @@ A Blueprint's parts refer to each other, so unlike the others that answer keeps 
 when something asks for it, which is why assets that are no Blueprints take next to no time. After reading 631 Blueprints
 of UE 5.8, the WebAssembly memory is 59 MB for Blood and 86 MB for Rust.
 
+The project's sequences are full of keys, where Rust takes longer the larger the file is. After reading 600 of them the
+memory is 5 MB for Blood and 28 MB for Rust. Of the engines' 84, many are Blueprints and maps that were saved in an older
+format and only give a list of errors. Blood takes up to a quarter longer than Rust for some of those.
+
 `compare-answers.mjs` found every answer the same, byte for byte: those packages, 90 more of 8 to 64 MB, and about 90,000
 damaged copies, with errors and limits. For Blueprints that is 1,904 packages of a project and of UE 4.27, 5.7 and 5.8, and
-about 35,000 damaged copies, with two exceptions. Rust lists the nodes that it could not read in an order that changes from call to
+about 35,000 damaged copies, and for sequences 814 packages of a project and of UE 4.27, 5.6, 5.7 and 5.8, and about 40,000
+damaged copies, with two exceptions. Rust lists the nodes that it could not read in an order that changes from call to
 call, and Blood sorts them by path. And of a package with too many exports and broken tables Rust's plain call tells the
 second, but its package handle and Blood the first.
 
 Files made to be slow or large are bounded too. One with 60,000 graphs that all list the same nodes is refused after 0.7 s,
-and one with a very long name in every path after 0.4 s; Rust was not done with either in 25 s. Blood refuses Blueprints
-whose paths have over 1 GiB of text in all, and those whose exports share their bytes so often that decoding them would
-fill the memory. No package above reaches either limit.
+and one with a very long name in every path after 0.4 s; Rust was not done with either in 25 s. A sequence of
+17 KB whose tracks list one section a million times is refused after 0.3 s, and Rust was not done in 50 s. Blood refuses
+packages whose paths have over 1 GiB of text in all, those whose exports share their bytes so often that decoding them
+would take minutes or fill the memory, and sequences whose tracks share large sections too often. No package above
+reaches any of these limits.
 
 Both keep every digit of 64-bit whole numbers.
 

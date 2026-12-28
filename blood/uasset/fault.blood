@@ -170,7 +170,7 @@ pub enum Fault {
     ScriptText { kind: u8 }
     ScriptUtf16
     ScriptToken { token: u8 }
-    /// A limit of this parser that Rust does not have.
+    /// See [[Decoder.saved_text]].
     TextExpansion { limit: u64 }
 
     // Values and containers.

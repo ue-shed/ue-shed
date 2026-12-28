@@ -94,9 +94,9 @@ Experimental: a runtime created with `blood`, the compiled `blood/inspection` li
 parser instead and returns the same JSON, with three exceptions for damaged or hostile packages. It
 sorts the diagnostics of unreadable Blueprint nodes, which Rust lists in a changing order. Of a
 package with too many exports and broken tables it reports the exports, as Rust's package handle
-does. And it refuses Blueprints and level sequences whose paths have over 1 GiB of text in all, or
-whose exports share so many bytes that they would fill the memory, and level sequences whose tracks
-list the same large sections over and over. The library is not in this package. Build it in `blood` with
+does. And it refuses packages that would take minutes or fill the memory: those whose exports share
+too many bytes, whose paths have over 1 GiB of text in all, or whose tracks list the same large
+sections over and over. The library is not in this package. Build it in `blood` with
 `blood build inspection --release --emit cdylib --target wasm32-unknown-unknown -o inspection.wasm`.
 The website uses it when built with `VITE_BLOOD_URL` set to where the library is served. `compare-answers.mjs` in
 `tools/benchmarks/uasset-decode` compares both.

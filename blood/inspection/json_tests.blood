@@ -81,3 +81,16 @@ test "a part that lost something makes the whole lose it too" {
     whole.append(part)
     assert whole.is_over()
 }
+
+test "text that added nothing counts across the parts of an answer" {
+    let whole = Json.new(1000)
+    for _ in 0..2 {
+        let part = Json.new(1000)
+        part.waste(MAX_PATH_TEXT / 2)
+        assert !part.is_over()
+        whole.append(part)
+    }
+    assert !whole.is_over() && whole.effort() == MAX_PATH_TEXT
+    whole.waste(1)
+    assert whole.is_over()
+}

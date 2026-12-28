@@ -10,9 +10,11 @@ pub struct Json {
     priv limit: u64
     /// Whether something was left out because it had no room.
     priv is_cut: bool
+    /// How much text was put together that added nothing.
+    priv wasted: u64
 }
 
-pub fn Json.new(limit: u64) -> Json { Json { out: std.bytes.Bytes.new(), limit, is_cut: false } }
+pub fn Json.new(limit: u64) -> Json { Json { out: std.bytes.Bytes.new(), limit, is_cut: false, wasted: 0 } }
 
 @inline
 pub fn Json.is_over(j: Json) -> bool { j.is_cut || j.out.len() > j.limit }
@@ -29,6 +31,7 @@ pub fn Json.raw(mut j: Json, text: view str) { if !j.is_over() { j.out.push_str(
 /// The text of another, which is a part of this one.
 pub fn Json.append(mut j: Json, part: Json) {
     if part.is_over() { j.is_cut = true }
+    j.waste(part.wasted)
     if j.has_room(part.out.len()) { j.out.push_bytes(part.out.view_of()) }
 }
 
@@ -45,6 +48,16 @@ pub fn Json.next(mut j: Json, mut is_first: bool) {
     if !is_first && !j.is_over() { j.out.push_byte(',') }
     is_first = false
 }
+
+/// Counts text of a file that was put together and added nothing. A small file can refer to a long one over and
+/// over, so after 1 GiB the answer is given up as if it had got too long.
+fn Json.waste(mut j: Json, len: u64) {
+    j.wasted += len
+    if j.wasted > MAX_PATH_TEXT { j.is_cut = true }
+}
+
+/// How much text went into this one, used or not.
+fn Json.effort(j: Json) -> u64 { j.out.len() + j.wasted }
 
 /// Whether anything was added or left out.
 @inline
@@ -84,7 +97,7 @@ pub fn Json.name(mut j: Json, names: uasset.Names, input: [u8], name: uasset.Nam
     }
     if j.is_over() { return true }
     if std.json.find_escape(base, 0) == base.len {
-        if base.len > j.limit && !j.has_room(base.len) { return true }
+        if base.len > j.limit - j.out.len() && !j.has_room(base.len) { return true }
         j.out.push_byte('"')
         j.out.push_bytes(base)
         j.out.push_byte('_')

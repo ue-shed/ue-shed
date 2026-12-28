@@ -11,6 +11,8 @@ struct References {
     found: Json
     gaps: Json
     items: u64
+    /// How many bytes of listed paths were put together. Most of a hostile file's may be for nothing.
+    copied: u64
     /// How to get from the object to the value that is being read, such as `Bindings[2].Class`.
     priv path: Vec<Step>
     /// How each element about the current object starts. Empty until one is needed.
@@ -22,7 +24,7 @@ struct References {
 
 fn References.new(limit: u64) -> References {
     References {
-        found: Json.new(limit), gaps: Json.new(limit), items: 0, path: []
+        found: Json.new(limit), gaps: Json.new(limit), items: 0, copied: 0, path: []
         found_head: Json.new(limit), gap_head: Json.new(limit), limit, word: std.bytes.Bytes.new()
     }
 }
@@ -80,6 +82,8 @@ priv fn References.value(mut l: References, s: Source, v: uasset.Value) {
         .RowHandle { table, row } => l.index(s, table, "data_table_row_handle", .Some(row)),
         .SoftPath(text) => l.soft(s, s.read.text(text)),
         .ListedPath(index) => {
+            l.copied += s.listed_len(index)
+            if l.copied > MAX_PATH_TEXT { return }
             let text = std.bytes.Bytes.new()
             s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut text)
             l.soft(s, text.view_of())

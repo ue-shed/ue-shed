@@ -179,9 +179,7 @@ priv fn Rows.single(mut w: Rows, s: Source, v: uasset.Value, size: u32) {
         }
         .ListedPath(index) => {
             w.open("{\"kind\":\"soft_object_path\",\"value\":")
-            w.word.clear()
-            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
-            w.json.string(w.word.view_of())
+            w.json.listed_path(s, index, mut w.word)
         }
         .Object(index) => {
             w.open("{\"kind\":\"object_ref\",\"value\":")

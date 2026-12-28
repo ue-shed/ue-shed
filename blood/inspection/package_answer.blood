@@ -19,9 +19,11 @@ priv fn read_package(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes
     w.json.raw(",\"assets\":[")
     let first = true
     d.begin(input)
+    let load = Load {}
     for i in 0..d.pack.exports.len() {
         // Nobody will see what follows.
         if w.json.is_over() || problems.json.is_over() { break }
+        load.take(d.pack, input, i)?
         let read = try d.export(input, i)
         match read {
             .Ok(.Some(asset)) => {

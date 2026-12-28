@@ -16,10 +16,14 @@ priv fn read_sequences(input: [u8], path: [u8], limits: Limits) -> std.bytes.Byt
         x.read_all(mut d, input, mut problems)
         if x.excess(input) is .Some(why) { fail Refusal.new(.Some(.ResourceLimit), why) }
         answer = timeline(mut x, d, input, limits.output)?
+        // Looking up imports takes room for paths as well.
+        if x.excess(input) is .Some(why) { fail Refusal.new(.Some(.ResourceLimit), why) }
     } else {
         // Nothing else is told than what cannot be read, so nothing has to be kept.
+        let load = Load {}
         for i in 0..d.pack.exports.len() {
             if problems.is_over() { break }
+            load.take(d.pack, input, i)?
             let read = try d.export(input, i)
             if read is .Err(failure) { problems.diagnostic(d.pack, input, Unread.of(d, input, i, failure)) }
             d.clear()
@@ -54,8 +58,9 @@ priv fn timeline(mut x: Exports, d: uasset.Decoder, input: [u8], limit: u64) -> 
     for i in 0..d.pack.exports.len() {
         let .Some(object) = x.read_object(i) else { continue }
         if sequence is .None && t.part(Source.of(d, input, i)) == .Sequence { sequence = .Some(ObjectAt { export: i, object }) }
-        if references.items <= MAX_ITEMS { references.add_object(Source.of(d, input, i), object) }
+        if references.items <= MAX_ITEMS && references.copied <= MAX_PATH_TEXT { references.add_object(Source.of(d, input, i), object) }
     }
+    if references.copied > MAX_PATH_TEXT { fail Refusal.new(.Some(.ResourceLimit), "the paths of the package are too long") }
     let .Some(found) = sequence else { return Json.new(limit) }
     t.sequence(mut x, Source.of(d, input, found.export), found.object.properties)
     if t.items + references.items > MAX_ITEMS {
@@ -129,6 +134,12 @@ fn Timeline.goes_on(mut t: Timeline, values: u64) -> bool {
     t.work += values + 1
     t.items <= MAX_ITEMS && t.work <= MAX_WORK
 }
+
+/// How long a part that is written on its own may get. Nobody will see it once the answer is lost.
+fn Timeline.room(t: Timeline) -> u64 { if t.w.json.is_over() || t.gaps.is_over() { 0 } else { t.limit } }
+
+/// Counts the text of a part that was written and is not used, so that a small file cannot ask for it over and over.
+fn Timeline.drop(mut t: Timeline, part: Json) { t.work += part.effort() / 16 }
 
 /// Whether to go through the object with these properties.
 fn Timeline.opens(mut t: Timeline, s: Source, properties: u32) -> bool { t.goes_on((s.read.doc.next(properties) - properties).to_u64()) }

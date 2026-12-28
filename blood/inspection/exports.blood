@@ -7,7 +7,7 @@ namespace inspection
 
 /// How much text the paths of a package may have in all. More would not fit in WebAssembly's memory, which is
 /// where Rust gives up; here it would only take very long.
-priv const MAX_PATH_TEXT: u64 = 1 << 30
+const MAX_PATH_TEXT: u64 = 1 << 30
 
 /// Paths that were asked for, each with a number. Only a hash is kept, since long names would let a small
 /// package have more text in its paths than fits in memory.
@@ -78,8 +78,7 @@ struct Exports {
     /// By number: the last export with the path, counted from 1.
     priv last: Vec<u32>
     priv held: Vec<Known<Held>>
-    /// How many bytes the decoded exports had.
-    priv decoded: u64
+    priv load: Load
     /// By number.
     priv objects: Vec<Known<ObjectAt>>
     priv nodes: Vec<Known<NodeAt>>
@@ -106,7 +105,7 @@ fn Exports.new(pack: uasset.Package, input: [u8]) -> Exports fails { Refusal } {
     let count = pack.exports.len()
     let x = Exports {
         paths, numbers: Vec.with_capacity(count.to_u64()), before: Vec.with_capacity(count.to_u64()), last: [], held: Vec.filled(count.to_u64(), .Unasked)
-        objects: [], nodes: [], usual: [], is_related: false, classes: [], decoded: 0, children: [], failed_graphs: [], failed_nodes: []
+        objects: [], nodes: [], usual: [], is_related: false, classes: [], load: Load {}, children: [], failed_graphs: [], failed_nodes: []
     }
     for i in 0..count {
         let index = uasset.PackageIndex.of_export(i)
@@ -155,16 +154,29 @@ fn Exports.find(mut x: Exports, pack: uasset.Package, input: [u8], index: uasset
 /// What is too much about the package, if something is. What was found out after that is not the truth.
 fn Exports.excess(x: Exports, input: [u8]) -> Option<str> {
     if x.paths.room == 0 { return .Some("the paths of the package are too long") }
-    if x.decoded > most_decoded(input) { return .Some("the exports of the package overlap too much") }
+    if x.load.is_over(input) { return .Some(OVERLAP.clone()) }
     .None
 }
 
-/// Exports can share their bytes, which would let a small file fill the memory. Others are read twice at most.
-priv fn most_decoded(input: [u8]) -> u64 { std.num.max(1 << 28, input.len * 2) }
+priv fn Exports.has_room(mut x: Exports, pack: uasset.Package, input: [u8], export: u32) -> bool { x.load.add(pack, input, export) }
 
-priv fn Exports.has_room(mut x: Exports, pack: uasset.Package, input: [u8], export: u32) -> bool {
-    if x.decoded <= most_decoded(input) { x.decoded += pack.exports.serial(input, export).len }
-    x.decoded <= most_decoded(input)
+/// How many bytes the decoded exports had. Exports can share them, which would let a small file take minutes
+/// or fill the memory. Other exports are read twice at most.
+struct Load { priv bytes: u64 = 0 }
+
+priv const OVERLAP: str = "the exports of the package overlap too much"
+
+fn Load.is_over(l: Load, input: [u8]) -> bool { l.bytes > std.num.max(1 << 28, input.len * 2) }
+
+/// Whether to decode export `i` too.
+fn Load.add(mut l: Load, pack: uasset.Package, input: [u8], i: u32) -> bool {
+    if !l.is_over(input) { l.bytes += pack.exports.serial(input, i).len }
+    !l.is_over(input)
+}
+
+/// Refuses the package when export `i` is too much. For answers that go through all exports once.
+fn Load.take(mut l: Load, pack: uasset.Package, input: [u8], i: u32) fails { Refusal } {
+    if !l.add(pack, input, i) { fail Refusal.new(.Some(.ResourceLimit), OVERLAP.clone()) }
 }
 
 /// The number of the path `text`, if anything so far has it.

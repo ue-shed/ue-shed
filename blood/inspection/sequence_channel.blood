@@ -188,10 +188,13 @@ fn Timeline.value_channel(mut t: Timeline, s: Source, fields: u32) {
         t.w.json.raw("{\"value_type\":\"object\",\"property_path\":\"ObjectChannel\",\"property_class\":")
         t.w.maybe_object(s, t.linked(s, at, "PropertyClass", "ObjectChannel.PropertyClass"))
         t.w.json.raw(",\"default_value\":")
-        let value = Writer.new(t.limit)
+        let value = Writer.new(t.room())
         let is_saved = false
         if s.property_at(at, "DefaultValue") is .Some(node) { is_saved = t.object_value(s, Element { value: s.read.value(node), node }, .None, mut value) }
-        if is_saved { t.w.json.append(value.json) } else { t.w.json.raw("null") }
+        if is_saved { t.w.json.append(value.json) } else {
+            t.drop(value.json)
+            t.w.json.raw("null")
+        }
     } else {
         t.w.json.raw("{\"value_type\":\"string\",\"property_path\":\"StringCurve\",\"has_default_value\":")
         t.w.plain(s, t.saved(s, at, "bHasDefaultValue", field, .Bool))
@@ -218,9 +221,15 @@ priv fn Timeline.object_value(mut t: Timeline, s: Source, e: Element, key: Optio
         }
     }
     out.json.raw(",\"hard_path\":")
-    let hard = s.reference(e.node, "HardPtr")
-    // Null and absent ones are no gaps, which only this tells apart. It needs the place spelled out.
-    if hard is .None { let _ = t.linked(s, e.node, "HardPtr", object_place(key)) }
+    let hard: Option<uasset.PackageIndex> = .None
+    match s.property(e.node, "HardPtr") {
+        .None | .Some(.Object(0)) => {}
+        .Some(_) => {
+            hard = s.reference(e.node, "HardPtr")
+            // Only this needs the place spelled out.
+            if hard is .None { let _ = t.linked(s, e.node, "HardPtr", object_place(key)) }
+        }
+    }
     out.maybe_object(s, hard)
     out.json.raw("}")
     true
@@ -230,7 +239,7 @@ priv fn object_place(key: Option<u32>) -> str { if key is .Some(i) { "ObjectChan
 
 /// The keys of the channel at `at`, or null when they are absent or one is wrong. They are objects without a `kind`.
 priv fn Timeline.keys(mut t: Timeline, s: Source, at: u32, field: view str, kind: Option<Plain>) -> Json {
-    let nothing = Json.new(t.limit)
+    let nothing = Json.new(t.room())
     nothing.raw("null")
     let times_value = s.property(at, "Times")
     let values_value = s.property(at, "Values")
@@ -250,7 +259,7 @@ priv fn Timeline.keys(mut t: Timeline, s: Source, at: u32, field: view str, kind
         return nothing
     }
     if !t.goes_on(all_times.count.to_u64()) { return nothing }
-    let out = Writer.new(t.limit)
+    let out = Writer.new(t.room())
     out.json.raw("[")
     let first = true
     let i: u32 = 0
@@ -269,6 +278,7 @@ priv fn Timeline.keys(mut t: Timeline, s: Source, at: u32, field: view str, kind
             out.json.raw("}")
         }
         if !is_good {
+            t.drop(out.json)
             t.gap(s, field, "wrong_value_kind")
             return nothing
         }

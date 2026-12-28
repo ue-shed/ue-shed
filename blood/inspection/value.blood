@@ -279,13 +279,28 @@ priv fn Writer.single_fields(mut w: Writer, s: Source, v: uasset.Value, size: u3
 fn Writer.soft_path(mut w: Writer, s: Source, v: uasset.Value) {
     match v {
         .SoftPath(text) => w.json.string(s.read.text(text)),
-        .ListedPath(index) => {
-            w.word.clear()
-            s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut w.word)
-            w.json.string(w.word.view_of())
-        }
+        .ListedPath(index) => w.listed_path(s, index),
         _ => w.json.raw("null"),
     }
+}
+
+/// The path at `index` of the package's list, or an empty text when it is none that Unreal would take.
+fn Writer.listed_path(mut w: Writer, s: Source, index: u32) { w.json.listed_path(s, index, mut w.word) }
+
+fn Json.listed_path(mut j: Json, s: Source, index: u32, mut word: std.bytes.Bytes) {
+    if j.is_over() { return }
+    word.clear()
+    s.package.push_soft_path(s.read.input, s.package.soft_paths[index], mut word)
+    if word.len() == 0 { j.waste(s.listed_len(index)) }
+    j.string(word.view_of())
+}
+
+/// How long the parts of the path at `index` of the package's list are.
+fn Source.listed_len(s: Source, index: u32) -> u64 {
+    let path = s.package.soft_paths[index]
+    let len = path.sub_path.len.to_u64()
+    for name in [path.package, path.asset] { if s.read.names.base(s.read.input, name) is .Some(text) { len += text.len } }
+    len
 }
 
 @inline(never)

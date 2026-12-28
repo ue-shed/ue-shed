@@ -4,8 +4,9 @@ namespace inspection
 /// Something in the world that a sequence moves, or that it makes.
 struct Actor {
     id: uasset.Guid
-    /// The node of its properties.
-    at: u32
+    name: Option<uasset.Text>
+    class: Option<uasset.Value>
+    parent: Option<uasset.Guid>
     is_spawned: bool
     template: Option<uasset.PackageIndex>
     /// The export with the template, whose class is told.
@@ -51,7 +52,10 @@ priv fn Timeline.actors(mut t: Timeline, mut x: Exports, s: Source, scene: u32) 
             if template is .Some(index) && x.target(s, index) is .Some(found) { template_at = .Some(found.export) }
             if is_spawned && template_at is .None { t.gap(s, "Spawnables.ObjectTemplate", "missing_reference") }
             c.by_id.push(Seat { id, i: c.actors.len().to_u32() })
-            c.actors.push(Actor { id, at: item.node, is_spawned, template, template_at })
+            // Many bindings can be of one actor, so its properties are looked up here.
+            let name: Option<uasset.Text> = if s.property(item.node, "Name") is .Some(.Str(text)) { .Some(text) } else { .None }
+            let parent: Option<uasset.Guid> = if s.property(item.node, "ParentGuid") is .Some(.Guid(guid)) { .Some(guid) } else { .None }
+            c.actors.push(Actor { id, name, class: s.property(item.node, "PossessedObjectClass"), parent, is_spawned, template, template_at })
         }
     }
     c.by_id.sort_unstable()
@@ -89,11 +93,11 @@ fn Timeline.bindings(mut t: Timeline, mut x: Exports, s: Source, scene: u32) {
 
 priv fn Writer.actor(mut w: Writer, s: Source, a: Actor) {
     w.json.raw(",\"name\":")
-    if s.property(a.at, "Name") is .Some(.Str(text)) { w.json.string(s.read.text(text)) } else { w.json.raw("null") }
+    if a.name is .Some(text) { w.json.string(s.read.text(text)) } else { w.json.raw("null") }
     w.json.raw(",\"possessed_object_class\":")
-    if s.property(a.at, "PossessedObjectClass") is .Some(class) { w.soft_path(s, class) } else { w.json.raw("null") }
+    if a.class is .Some(class) { w.soft_path(s, class) } else { w.json.raw("null") }
     w.json.raw(if a.is_spawned { ",\"kind\":\"spawnable\",\"parent_id\":" } else { ",\"kind\":\"possessable\",\"parent_id\":" })
-    if s.property(a.at, "ParentGuid") is .Some(.Guid(parent)) { w.json.quoted_guid(parent) } else { w.json.raw("null") }
+    if a.parent is .Some(parent) { w.json.quoted_guid(parent) } else { w.json.raw("null") }
     w.json.raw(",\"object_template\":")
     w.maybe_object(s, a.template)
     w.json.raw(",\"object_template_class\":")

@@ -80,7 +80,7 @@ priv fn Timeline.numeric_channel(mut t: Timeline, s: Source, fields: u32, name: 
         if is_on != .Some(false) { t.gap(s, place, "missing_channel") }
         return
     }
-    let out = Json.new(t.limit)
+    let out = Json.new(t.room())
     out.raw("{\"property_path\":\"")
     out.raw(place)
     out.raw(match is_on {

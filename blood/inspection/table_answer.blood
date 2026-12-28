@@ -15,7 +15,7 @@ priv fn read(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes fails {
         fail Refusal.new(.None, "inspection package version is missing legacy_ue3")
     }
     let found = Found.new(limits)
-    found.read_exports(mut d, input)
+    found.read_exports(mut d, input)?
     found.read_metadata(d, input)
     if found.tables == 0 { fail Refusal.new(.Some(.UnsupportedCapability), "package contains no supported DataTable export") }
     if found.tables > 1 { fail Refusal.new(.Some(.UnsupportedCapability), "package contains more than one DataTable export") }
@@ -47,9 +47,11 @@ priv fn Found.new(limits: Limits) -> Found {
     }
 }
 
-priv fn Found.read_exports(mut f: Found, mut d: uasset.Decoder, input: [u8]) {
+priv fn Found.read_exports(mut f: Found, mut d: uasset.Decoder, input: [u8]) fails { Refusal } {
     d.begin(input)
+    let load = Load {}
     for i in 0..d.pack.exports.len() {
+        load.take(d.pack, input, i)?
         let read = try d.export(input, i)
         match read {
             .Ok(.Some(.DataTable(table))) => {

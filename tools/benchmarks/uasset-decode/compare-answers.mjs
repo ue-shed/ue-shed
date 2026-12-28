@@ -70,7 +70,12 @@ const operations = [
 	{ name: "sequences", rust: rust.extract_level_sequences, blood: blood.readSequences }
 ]
 	.filter(({ name }) => options.operation === undefined || options.operation === name)
-	.map((it) => ({ ...it, counts: { ok: 0, complete: 0, partial: 0, error: 0 }, kinds: {}, characters: 0 }));
+	.map((it) => ({
+		...it,
+		counts: { ok: 0, complete: 0, partial: 0, error: 0 },
+		kinds: {},
+		characters: 0
+	}));
 let differ = 0;
 let reordered = 0;
 let asHandle = 0;

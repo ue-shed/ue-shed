@@ -11988,6 +11988,7 @@
 								"project_index_status",
 								"project_index_refresh",
 								"project_index_rebuild",
+								"project_index_import",
 								"project_index_query",
 								"project_index_count"
 							]

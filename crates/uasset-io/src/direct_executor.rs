@@ -22,10 +22,13 @@ mod catalog_memory;
 pub(crate) mod composed;
 pub(crate) mod diff;
 mod disk_changes;
+#[cfg(test)]
+mod import_conformance;
 pub(crate) mod index_diagnostics;
 mod indexed_selection;
 mod inspection;
 mod inventory_digest;
+mod project_import;
 mod project_index;
 mod project_index_io;
 mod project_io;
@@ -51,9 +54,10 @@ pub(crate) use catalog::{
 pub(crate) use project_index::RefreshProgress;
 pub(crate) use project_index_io::gathered;
 pub(crate) use project_index_io::{
-    ProjectIndexQuerySession, ProjectIndexRefreshOutput, RefreshOptions, catalog_was_quarantined,
-    open_catalog, open_catalog_for_status, open_catalog_with_verified, progress_phase,
-    refresh as project_index_refresh_protocol, status as project_index_status_protocol,
+    ImportOptions, ProjectIndexQuerySession, ProjectIndexRefreshOutput, RefreshOptions,
+    catalog_was_quarantined, open_catalog, open_catalog_for_status, open_catalog_with_verified,
+    progress_phase, refresh as project_index_refresh_protocol,
+    status as project_index_status_protocol,
 };
 pub(crate) use project_io::package_header_with_cancellation;
 pub(crate) use project_io::package_text_events;

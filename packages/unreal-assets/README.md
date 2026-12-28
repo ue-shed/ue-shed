@@ -100,6 +100,58 @@ even when the two workspaces are at the same revision. For a plugin-inclusive in
 If the host has no usable snapshot or already has a committed index, run the refresh alone.
 Seeding preserves an existing generation unless you explicitly pass `force: true`.
 
+### Import a snapshot
+
+When the host knows which files differ from the snapshot's revision (source control can say which
+files it changed since that revision), `importProjectIndex` seeds and refreshes in one step and
+reads only those files. A workspace whose source control stamps files at sync time otherwise reads
+every header again, since no timestamp matches.
+
+```ts
+import {
+	exportProjectIndexSnapshot,
+	foldProjectIndexRefresh,
+	importProjectIndex,
+	projectIndexProcessLayer
+} from "@ue-shed/unreal-assets";
+import { Effect, Stream } from "effect";
+
+// On the exporting machine; `compact: true` writes a smaller file to copy.
+const exported = exportProjectIndexSnapshot(sourceRoot, snapshotPath, {
+	cacheRoot: sourceCache,
+	compact: true,
+	reader: executable
+});
+
+// On this machine. `changedPaths` is project-relative, any case or slash; `[]` if none differ.
+const imported = Stream.runCollect(
+	importProjectIndex({ projectRoot, snapshot: snapshotPath, changedPaths, onlyReadOnly: true })
+).pipe(
+	Effect.flatMap(foldProjectIndexRefresh),
+	Effect.provide(projectIndexProcessLayer({ cacheRoot, executable, timeoutMs }))
+);
+```
+
+A file keeps the snapshot's entry, with its local modified time, when it has the snapshot's path,
+kind and size, `changedPaths` does not list it and, with `onlyReadOnly`, it is read-only; a package
+keeps it only with its whole bundle. Everything else is read, plugin headers included, and the
+result equals a local refresh of the same files. `changedPackages` counts the packages read. The
+list can hold millions of paths: the library passes it to the worker in a temporary file it removes
+itself. Pass `plugins: true` as for a refresh, and `changes: true` for the files not kept from the
+snapshot.
+
+**The host vouches for every file it leaves off `changedPaths`.** A changed file wrongly left off,
+whose size did not change, keeps the exporter's entry until the file next changes and a refresh
+reads it.
+
+Nothing is published until the import commits: an import that fails or is interrupted before then
+leaves the cache as it was. The result is sent after the commit, so if it is lost (a dropped worker,
+or an output limit too small for it) the import may still have committed: check
+`getProjectIndexStatus` before retrying. A project that already has an index fails with
+`ProjectIndexAlreadyExists`; refresh it instead, or pass `force: true` to replace it with the
+snapshot. The CLI equivalent is `ue-shed project-index import <project> <snapshot> --cache <dir>
+--changed <file> [--read-only-only] [--force] --format json`. Needs a uasset-io v1.29 worker.
+
 ## Query the Project Index
 
 Project Index aggregate queries return a count and its committed generation without loading all

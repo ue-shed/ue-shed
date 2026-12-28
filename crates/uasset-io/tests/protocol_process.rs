@@ -2362,3 +2362,163 @@ fn project_index_change_journal_refresh_matches_a_full_walk() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// The native `index import` CLI seeds from a compact export and refreshes, reading only the files
+/// listed or not kept; a second import needs `--force`, and a missing `--changed` is a usage error.
+#[test]
+fn index_import_cli_carries_a_synced_workspace() {
+    let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/unreal-project/Content/Fixture");
+    let root =
+        std::env::temp_dir().join(format!("ue-shed-index-import-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let project = root.join("Project");
+    let content = project.join("Content").join("Assets");
+    std::fs::create_dir_all(&content).unwrap();
+    for (from, to) in [
+        ("Animation/A_FixtureMotion.uasset", "A_Motion.uasset"),
+        ("Animation/SK_Fixture.uasset", "SK_Mesh.uasset"),
+        ("Offline/L_OfflineWorld.umap", "L_World.umap"),
+    ] {
+        std::fs::copy(fixtures.join(from), content.join(to)).unwrap();
+    }
+    std::fs::write(content.join("SK_Mesh.uexp"), [1, 2, 3]).unwrap();
+    let index = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_uasset"))
+            .arg("index")
+            .args(args)
+            .output()
+            .expect("uasset index runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        (
+            output.status.code(),
+            stdout,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let os = |text: &str| std::ffi::OsString::from(text);
+    let path = |path: &std::path::Path| path.as_os_str().to_owned();
+    let json = |stdout: &str| -> Value { serde_json::from_str(stdout.trim()).unwrap() };
+
+    let exporter_cache = root.join("exporter");
+    let (code, _, stderr) = index(&[
+        &os("refresh"),
+        &path(&project),
+        &os("--cache"),
+        &path(&exporter_cache),
+        &os("--format"),
+        &os("json"),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let compact = root.join("export.ueshz");
+    let (code, stdout, stderr) = index(&[
+        &os("export"),
+        &path(&project),
+        &path(&compact),
+        &os("--cache"),
+        &path(&exporter_cache),
+        &os("--compact"),
+        &os("--format"),
+        &os("json"),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let exported = json(&stdout);
+    assert_eq!(exported["compact_level"], 9);
+
+    // This workspace synced later: every time differs. It edited the sidecar since.
+    for name in [
+        "A_Motion.uasset",
+        "SK_Mesh.uasset",
+        "L_World.umap",
+        "SK_Mesh.uexp",
+    ] {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(content.join(name))
+            .unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000))
+            .unwrap();
+    }
+    let changed = root.join("changed.txt");
+    std::fs::write(&changed, "content\\assets\\sk_mesh.UEXP\r\n\r\n").unwrap();
+    let importer_cache = root.join("importer");
+    let import = |force: bool| {
+        let mut args = vec![
+            os("import"),
+            path(&project),
+            path(&compact),
+            os("--cache"),
+            path(&importer_cache),
+            os("--changed"),
+            path(&changed),
+            os("--format"),
+            os("json"),
+        ];
+        if force {
+            args.push(os("--force"));
+        }
+        index(&args.iter().map(|arg| arg.as_os_str()).collect::<Vec<_>>())
+    };
+    let (code, stdout, stderr) = import(false);
+    assert_eq!(code, Some(0), "{stderr}");
+    let imported = json(&stdout);
+    assert_eq!(imported["seed"]["fingerprint"], exported["fingerprint"]);
+    assert_eq!(imported["summary"]["changedPackages"], 1, "{imported}");
+    assert_eq!(imported["summary"]["packageCount"], 3, "{imported}");
+
+    let local_cache = root.join("local");
+    let (code, _, stderr) = index(&[
+        &os("refresh"),
+        &path(&project),
+        &os("--cache"),
+        &path(&local_cache),
+        &os("--format"),
+        &os("json"),
+    ]);
+    assert_eq!(code, Some(0), "{stderr}");
+    let digest = |cache: &std::path::Path| {
+        let (code, stdout, stderr) = index(&[
+            &os("status"),
+            &path(&project),
+            &os("--cache"),
+            &path(cache),
+            &os("--format"),
+            &os("json"),
+        ]);
+        assert_eq!(code, Some(0), "{stderr}");
+        fn find(value: &Value) -> Option<String> {
+            match value {
+                Value::Object(map) => map
+                    .get("inventoryDigest")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .or_else(|| map.values().find_map(find)),
+                _ => None,
+            }
+        }
+        find(&json(&stdout))
+    };
+    let local_digest = digest(&local_cache);
+    assert!(
+        local_digest
+            .as_ref()
+            .is_some_and(|digest| digest.len() == 64),
+        "{local_digest:?}"
+    );
+    assert_eq!(digest(&importer_cache), local_digest);
+
+    let (code, stdout, stderr) = import(false);
+    assert_ne!(code, Some(0));
+    assert!(
+        format!("{stdout}{stderr}").contains("project_index_exists"),
+        "{stdout}{stderr}"
+    );
+    let (code, _, stderr) = import(true);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(digest(&importer_cache), local_digest);
+
+    let (code, _, stderr) = index(&[&os("import"), &path(&project), &path(&compact)]);
+    assert_eq!(code, Some(64), "{stderr}");
+    assert!(stderr.contains("--changed"), "{stderr}");
+    std::fs::remove_dir_all(&root).unwrap();
+}

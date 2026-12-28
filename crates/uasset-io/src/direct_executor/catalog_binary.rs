@@ -31,13 +31,18 @@ use uasset_inspection::package_header::PackageHeaderData;
 mod committed;
 mod diagnostics;
 mod portability;
+mod transfer;
 use committed::{Committed, MergedGraph, MergedNode, Segment};
 pub(crate) use diagnostics::{
     ClosureReport, DirectDepsReport, NameGrepHit, PackageRefEntry, WhyPathsReport,
 };
+use portability::PendingSeed;
 pub(crate) use portability::{SnapshotExportReport, SnapshotSeedReport};
+pub(crate) use transfer::DEFAULT_TRANSFER_LEVEL;
 
 const CATALOG_DIRECTORY: &str = "catalogs-v10";
+/// A `Staging::stamps` entry that keeps the carried row's own modified time.
+const KEEP_STAMP: u64 = u64::MAX;
 const MANIFEST_FILE: &str = "manifest.json";
 const MANIFEST_SCHEMA_VERSION: u32 = 2;
 const SNAPSHOT_SCHEMA_VERSION: u32 = 6;
@@ -3625,6 +3630,10 @@ struct Staging {
     except: Option<Vec<u32>>,
     /// Set when a path observed unchanged is not in the committed inventory.
     missing_unchanged: bool,
+    /// Local modified times for carried base rows the host vouched for, by base id
+    /// ([`KEEP_STAMP`]: keep the row's own).
+    stamps: Vec<u64>,
+    restamped: bool,
     changed: Vec<StagedRecord>,
     /// Encoded records of `changed`, back to back.
     records: Vec<u8>,
@@ -4269,6 +4278,8 @@ struct KeptSource<'a> {
 /// and the next delta row.
 #[derive(Default)]
 struct KeptCursor {
+    /// See `Staging::stamps`.
+    stamps: Vec<u64>,
     base_rows: KeptRows,
     next_base: usize,
     base_peek: Option<(usize, String, InventoryEntry)>,
@@ -4289,7 +4300,13 @@ impl KeptCursor {
                 continue;
             }
             let (path, entry) = self.base_rows.row(&committed.base, id)?;
-            self.base_peek = Some((id, path.to_owned(), entry.clone()));
+            let mut entry = entry.clone();
+            if let Some(&stamp) = self.stamps.get(id)
+                && stamp != KEEP_STAMP
+            {
+                entry.modified_nanos = stamp;
+            }
+            self.base_peek = Some((id, path.to_owned(), entry));
             return Ok(());
         }
         Ok(())
@@ -4904,6 +4921,9 @@ pub(crate) struct BinaryCatalog {
     committing_walked: bool,
     /// The generation and inventory digest the last commit replaced, for its change record.
     committed_from: Option<(u64, String)>,
+    /// A seed this writer installed for an import and has not published; see
+    /// [`BinaryCatalog::stage_seed`].
+    pending_seed: Option<PendingSeed>,
     #[cfg(test)]
     cleanup_root: Option<PathBuf>,
 }
@@ -5006,6 +5026,7 @@ impl BinaryCatalog {
             journal_plan: None,
             committing_walked: false,
             committed_from: None,
+            pending_seed: None,
             #[cfg(test)]
             cleanup_root: None,
         }
@@ -5121,6 +5142,7 @@ impl BinaryCatalog {
             journal_plan: None,
             committing_walked: false,
             committed_from: None,
+            pending_seed: None,
             #[cfg(test)]
             cleanup_root: None,
         })
@@ -5520,6 +5542,8 @@ impl Catalog for BinaryCatalog {
             kept: Vec::new(),
             except: None,
             missing_unchanged: false,
+            stamps: Vec::new(),
+            restamped: false,
             changed: Vec::new(),
             records: Vec::new(),
             dictionary: None,
@@ -5576,6 +5600,45 @@ impl Catalog for BinaryCatalog {
             Ok(handle) if matches => self.observe_handle(Some(handle)),
             _ => self.observe_unchanged(token, &path.to_string()),
         }
+    }
+    fn accepts_vouched_entries(&self) -> bool {
+        self.pending_seed.is_some()
+            && self
+                .manifest
+                .as_ref()
+                .is_some_and(|m| !m.locally_verified && m.delta_snapshot.is_none())
+    }
+    fn observe_vouched_committed(
+        &mut self,
+        token: &StagingToken,
+        _relative_path: SplitPath<'_>,
+        committed_index: usize,
+        modified_nanos: u64,
+    ) -> Result<(), CatalogError> {
+        self.require_staging(token)?;
+        if !self.accepts_vouched_entries() {
+            return Err(CatalogError::InvalidRequest {
+                message: "only a seed staged for an import accepts vouched entries".into(),
+            });
+        }
+        self.load()?;
+        let rows = self
+            .committed
+            .borrow()
+            .as_ref()
+            .filter(|committed| committed.delta.is_none())
+            .map_or(0, |committed| committed.base.row_count);
+        let handle = u32::try_from(committed_index)
+            .ok()
+            .filter(|_| committed_index < rows)
+            .ok_or_else(|| corrupt("vouched entry is not a base row"))?;
+        let staging = self.staging_mut()?;
+        if staging.stamps.is_empty() {
+            staging.stamps = vec![KEEP_STAMP; rows];
+        }
+        staging.stamps[committed_index] = modified_nanos;
+        staging.restamped = true;
+        self.observe_handle(Some(handle))
     }
     fn stage_observed(
         &mut self,
@@ -5703,9 +5766,17 @@ impl Catalog for BinaryCatalog {
             }
             let carry = staging.settle_carry();
             let mode = choose_mode(cached.as_ref(), manifest, carry, plan, limits);
-            staging.mode = mode;
+            // A delta leaves carried base rows as they are, so new stamps need a new base.
+            staging.mode = if staging.restamped {
+                WriteMode::Full
+            } else {
+                mode
+            };
             staging.ordered = Some(OrderedRows {
-                cursor: KeptCursor::default(),
+                cursor: KeptCursor {
+                    stamps: std::mem::take(&mut staging.stamps),
+                    ..KeptCursor::default()
+                },
                 builder: None,
             });
         }
@@ -5738,6 +5809,7 @@ impl Catalog for BinaryCatalog {
         let reuse = self.manifest.is_some()
             && staging.staged == 0
             && !staging.missing_unchanged
+            && !staging.restamped
             && summary.removed_packages == 0
             && carries_everything;
         let mut cleanup = None;
@@ -5791,6 +5863,12 @@ impl Catalog for BinaryCatalog {
                     }
                     _ => (name, None),
                 };
+                // An import's seed was never published; readers may still hold the generation
+                // it replaced.
+                let previous = match &self.pending_seed {
+                    Some(pending) => pending.replaced.as_ref(),
+                    None => previous,
+                };
                 (
                     physical,
                     delta,
@@ -5834,15 +5912,28 @@ impl Catalog for BinaryCatalog {
         if let Some(guard) = &mut cleanup {
             guard.published = true;
         }
+        // A staged seed the new manifest still names (as its base) is published with it.
+        if let Some(seed) = &mut self.pending_seed {
+            let named = seed.file.path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                manifest.physical_snapshot == name
+                    || manifest.delta_snapshot.as_deref() == Some(&*name)
+            });
+            seed.file.published |= named;
+        }
         if let Err(error) = publish_manifest(&self.directory, &manifest) {
             self.publication_uncertain = true;
             return Err(error);
         }
+        // Published: a staged seed the manifest names stays, one it does not is removed.
+        let imported = self.pending_seed.take().is_some();
         publication_checkpoint("after_manifest")?;
         self.committed.take();
         cleanup_retired_snapshots(&self.directory, &manifest);
         self.manifest = Some(manifest);
-        self.committed_from = committed_from;
+        // An import records no change from the exporter's generation: its entries differ from the
+        // seed's in modified times the change record does not list.
+        self.committed_from = if imported { None } else { committed_from };
         Ok(token.generation)
     }
     fn committed_changes(&mut self, changes: &super::catalog::RefreshChanges) {
@@ -6594,6 +6685,7 @@ fn write_snapshot(
 ) -> Result<Written, CatalogError> {
     let Staging {
         missing_unchanged,
+        stamps,
         changed,
         records,
         mut dictionary,
@@ -6619,7 +6711,13 @@ fn write_snapshot(
             builder.unwrap_or_else(|| SnapshotBuilder::new(mode)),
             cursor,
         ),
-        None => (SnapshotBuilder::new(mode), KeptCursor::default()),
+        None => (
+            SnapshotBuilder::new(mode),
+            KeptCursor {
+                stamps,
+                ..KeptCursor::default()
+            },
+        ),
     };
     // Changed rows in path order; the last staged record for a path wins.
     let mut order = (0..changed.len()).collect::<Vec<_>>();
@@ -7129,6 +7227,7 @@ mod tests {
     use crate::direct_executor::catalog_conformance::{
         FIXTURE_PROJECT_ROOT, catalog_conformance_tests, fixture_project_id, refresh_fixture,
     };
+    use crate::direct_executor::import_conformance::import_conformance_tests;
     use crate::direct_executor::project_index::refresh;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -7162,6 +7261,50 @@ mod tests {
         catalog
     }
     catalog_conformance_tests!(binary_delta, delta_catalog);
+
+    /// A Catalog that stages, as an import does, what `exporter` exports (compacted at `level`).
+    fn seeded_catalog(
+        exporter: &BinaryCatalog,
+        mounts: &[MountPoint],
+        level: Option<i32>,
+    ) -> BinaryCatalog {
+        let output = std::env::temp_dir().join(format!(
+            "ue-shed-binary-export-{}-{}.catalog",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let report = exporter.export_snapshot(&output, level).unwrap();
+        assert_eq!(report.compact_level, level);
+        assert_eq!(
+            transfer::is_transfer_file(&output).unwrap(),
+            level.is_some()
+        );
+        let mut catalog = custom_catalog();
+        catalog.stage_seed(mounts, &output, false).unwrap();
+        fs::remove_file(&output).unwrap();
+        catalog
+    }
+    import_conformance_tests!(
+        binary_imports,
+        custom_catalog,
+        |exporter: &BinaryCatalog, mounts: &[MountPoint]| {
+            seeded_catalog(exporter, mounts, None)
+        }
+    );
+    import_conformance_tests!(
+        binary_compact_imports,
+        custom_catalog,
+        |exporter: &BinaryCatalog, mounts: &[MountPoint]| seeded_catalog(exporter, mounts, Some(3))
+    );
+    import_conformance_tests!(
+        binary_delta_imports,
+        delta_catalog,
+        |exporter: &BinaryCatalog, mounts: &[MountPoint]| {
+            let mut catalog = seeded_catalog(exporter, mounts, None);
+            catalog.delta_limits = delta_catalog().delta_limits;
+            catalog
+        }
+    );
 
     impl Snapshot {
         /// Every check a snapshot has: every stored byte, every section decoded and validated,

@@ -21,6 +21,8 @@ export const PROJECT_INDEX_DEFAULT_MAXIMUM_CHANGES = 65_536;
 export const PROJECT_INDEX_MAX_CHANGES = 1_048_576;
 /** The most paths a refresh target's `changedPaths` may list: 65,536. */
 export const PROJECT_INDEX_MAX_CHANGED_PATHS = 65_536;
+/** The most paths an import's `changedPaths` may list: 8,388,608. */
+export const PROJECT_INDEX_MAX_IMPORT_CHANGED_PATHS = 8_388_608;
 /**
  * Environment setting UE_SHED_PROJECT_INDEX_CACHE_ROOT used by ProjectIndexConfigLive. A host
  * may instead provide an explicit cache-root layer.
@@ -118,6 +120,43 @@ export interface ProjectIndexRefreshTarget extends Schema.Schema.Type<
 	typeof ProjectIndexRefreshTarget
 > {}
 
+/** One line of an import's changed-path list: no line break or NUL. */
+const ChangedPath = BoundedPath.check(Schema.isPattern(/^[^\r\n\0]+$/u));
+
+/**
+ * An import: a snapshot another workspace exported (`exportProjectIndexSnapshot`, compact or
+ * not), seeded into this project's index and refreshed in one step. Needs uasset-io v1.29.
+ */
+export const ProjectIndexImportTarget = Schema.Struct({
+	...ProjectIndexTarget.fields,
+	/** The exported snapshot file. A compact export is recognised by its header. */
+	snapshot: BoundedPath,
+	/**
+	 * Project-relative paths of every file that differs from the snapshot; any slash, case, order
+	 * or duplicates, `[]` for none. Unknown paths are ignored; absolute or `..` paths are refused.
+	 */
+	changedPaths: Schema.Array(ChangedPath).check(
+		Schema.isMaxLength(PROJECT_INDEX_MAX_IMPORT_CHANGED_PATHS)
+	),
+	/** Keep entries only for read-only files; a writable file is read again. */
+	onlyReadOnly: Schema.optionalKey(Schema.Boolean),
+	/**
+	 * Replace an index this project already has. Without it an existing index fails the import
+	 * with `ProjectIndexAlreadyExists`; with it the index is replaced only if the import commits.
+	 */
+	force: Schema.optionalKey(Schema.Boolean),
+	/** As on a refresh target: report the files not kept from the snapshot, and those gone. */
+	changes: Schema.optionalKey(Schema.Boolean),
+	/** As on a refresh target. */
+	maximumChanges: Schema.optionalKey(
+		Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: PROJECT_INDEX_MAX_CHANGES }))
+	)
+});
+/** An import target: the snapshot, and what differs from it. */
+export interface ProjectIndexImportTarget extends Schema.Schema.Type<
+	typeof ProjectIndexImportTarget
+> {}
+
 /**
  * Bounded catalog diagnostic with stable code, message and replay-safety hint. Summary
  * completeness still determines whether the inventory can be treated as complete.
@@ -207,7 +246,7 @@ export type ProjectIndexStatus = typeof ProjectIndexStatus.Type;
  */
 export const ProjectIndexRefreshEvent = Schema.TaggedUnion({
 	Started: {
-		operation: Schema.Literals(["refresh", "rebuild"])
+		operation: Schema.Literals(["refresh", "rebuild", "import"])
 	},
 	Progress: {
 		completedPackages: NonNegativeInt,
@@ -579,6 +618,19 @@ export class ProjectIndexRefreshFailed extends Schema.TaggedError<
 	Brand.Brand<"packages/unreal-assets/src/project-index/ProjectIndexRefreshFailed">
 >()("ProjectIndexRefreshFailed", ErrorFields) {}
 
+/**
+ * An import found an index this project already has. Refresh that index instead, or import with
+ * `force: true` to replace it with the snapshot (the replacement happens only if the import
+ * commits).
+ */
+export class ProjectIndexAlreadyExists extends Schema.TaggedError<
+	ProjectIndexAlreadyExists,
+	Brand.Brand<"packages/unreal-assets/src/project-index/ProjectIndexAlreadyExists">
+>()("ProjectIndexAlreadyExists", ErrorFields) {}
+
+/** Tag guard for `ProjectIndexAlreadyExists`. */
+export const isProjectIndexAlreadyExists = Schema.is(ProjectIndexAlreadyExists);
+
 /** Tag guard for every Project Index failure; match by tag, not `instanceof`. */
 export const isProjectIndexError = Schema.is(
 	Schema.Union([
@@ -617,6 +669,13 @@ export interface ProjectIndexConfiguration {
  * generations. Consumers must retain generation identity throughout pagination.
  */
 export interface ProjectIndexApi {
+	/**
+	 * Seeds the index from an exported snapshot and refreshes it (see `importProjectIndex`).
+	 * Adapters without it fail imports as an incompatible worker.
+	 */
+	readonly import?: (
+		target: ProjectIndexImportTarget
+	) => Stream.Stream<ProjectIndexRefreshEvent, ProjectIndexError | ProjectIndexAlreadyExists>;
 	readonly count: (
 		request: ProjectIndexCount
 	) => Effect.Effect<ProjectIndexCountResult, ProjectIndexError>;
@@ -695,6 +754,7 @@ const invalidRequest = (message: string, cause?: unknown): ProjectIndexInvalidRe
 const decodeCount = Schema.decodeUnknownEffect(ProjectIndexCount);
 const decodeTarget = Schema.decodeUnknownEffect(ProjectIndexTarget);
 const decodeRefreshTarget = Schema.decodeUnknownEffect(ProjectIndexRefreshTarget);
+const decodeImportTarget = Schema.decodeUnknownEffect(ProjectIndexImportTarget);
 const decodeQuery = Schema.decodeUnknownEffect(ProjectIndexQuery);
 
 /**
@@ -897,6 +957,44 @@ export function rebuildProjectIndex(
 	target: ProjectIndexRefreshTarget
 ): Stream.Stream<ProjectIndexRefreshEvent, ProjectIndexError, ProjectIndex> {
 	return Stream.unwrap(acquireRebuild(target));
+}
+
+const acquireImport = Effect.fn("ProjectIndex.import")((target: ProjectIndexImportTarget) =>
+	Effect.gen(function* () {
+		const decoded = yield* decodeImportTarget(target).pipe(
+			Effect.mapError((cause) =>
+				invalidRequest(
+					"A Project Index import needs a project root, a snapshot file and changed paths without line breaks or NUL.",
+					cause
+				)
+			)
+		);
+		const index = yield* ProjectIndex;
+		if (index.import === undefined)
+			return yield* new ProjectIndexIncompatibleWorker({
+				message: "This Project Index adapter cannot import a snapshot.",
+				recovery: "Use the native process adapter with a uasset-io v1.29 worker.",
+				retrySafe: false,
+				nextStep: "fix_input"
+			});
+		return index.import(decoded);
+	})
+);
+
+/**
+ * Seeds the index from an exported snapshot and refreshes it, reading only files `changedPaths`
+ * lists or that differ in size or kind. A changed file wrongly left off the list keeps a wrong
+ * entry until it next changes. Publishes nothing unless it commits; an existing index fails with
+ * `ProjectIndexAlreadyExists` unless `force`. See the package README.
+ */
+export function importProjectIndex(
+	target: ProjectIndexImportTarget
+): Stream.Stream<
+	ProjectIndexRefreshEvent,
+	ProjectIndexError | ProjectIndexAlreadyExists,
+	ProjectIndex
+> {
+	return Stream.unwrap(acquireImport(target));
 }
 
 const foldAsciiCase = (value: string): string =>

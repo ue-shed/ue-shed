@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,6 +9,7 @@ import {
 	countProjectIndex,
 	foldProjectIndexRefresh,
 	getProjectIndexStatus,
+	importProjectIndex,
 	type ProjectIndexCursor,
 	ProjectIndexFilter,
 	ProjectIndexGeneration,
@@ -19,6 +20,7 @@ import {
 	rebuildProjectIndex,
 	refreshProjectIndex
 } from "./project-index.js";
+import { exportProjectIndexSnapshot } from "./project-index-diagnostics.js";
 import { projectIndexProcessLayerWithConfig } from "./project-index-process.js";
 
 const executable = process.env.UE_SHED_UASSET_EXECUTABLE;
@@ -337,6 +339,139 @@ describe.skipIf(!executable)("Project Index process adapter", () => {
 						expect(item.headerData).toBeUndefined();
 					}
 				}).pipe(Effect.provide(layer));
+			}).pipe(Effect.scoped)
+	);
+
+	effectIt.effect(
+		"imports a snapshot another workspace exported, reading only what it cannot carry",
+		() =>
+			Effect.gen(function* () {
+				const root = yield* Effect.promise(() =>
+					mkdtemp(join(tmpdir(), "ue-shed-project-index-import-ts-"))
+				);
+				const assets = [
+					"A_Motion.uasset",
+					"SK_Mesh.uasset",
+					"L_World.umap",
+					"SK_Mesh.uexp"
+				];
+				const makeProject = async (name: string) => {
+					const content = join(root, name, "Content", "Assets");
+					await mkdir(content, { recursive: true });
+					const fixtures = join(fixtureRoot, "Content", "Fixture");
+					await copyFile(
+						join(fixtures, "Animation", "A_FixtureMotion.uasset"),
+						join(content, "A_Motion.uasset")
+					);
+					await copyFile(
+						join(fixtures, "Animation", "SK_Fixture.uasset"),
+						join(content, "SK_Mesh.uasset")
+					);
+					await copyFile(
+						join(fixtures, "Offline", "L_OfflineWorld.umap"),
+						join(content, "L_World.umap")
+					);
+					await writeFile(join(content, "SK_Mesh.uexp"), Buffer.from([1, 2, 3]));
+					return { content, project: join(root, name) };
+				};
+				const exporter = yield* Effect.promise(() => makeProject("Exporter"));
+				// The importer synced the same revision later: every file is newer and read-only,
+				// and it edited the mesh's sidecar since without changing its size.
+				const importer = yield* Effect.promise(async () => {
+					const made = await makeProject("Importer");
+					await writeFile(join(made.content, "SK_Mesh.uexp"), Buffer.from([4, 5, 6]));
+					const synced = new Date(Date.now() + 3_600_000);
+					for (const asset of assets) {
+						await utimes(join(made.content, asset), synced, synced);
+						await chmod(join(made.content, asset), 0o444);
+					}
+					return made;
+				});
+				yield* Effect.addFinalizer(() =>
+					Effect.promise(async () => {
+						for (const asset of assets)
+							await chmod(join(importer.content, asset), 0o666).catch(
+								() => undefined
+							);
+						await rm(root, { recursive: true, force: true });
+					})
+				);
+				const layer = (cacheRoot: string) =>
+					projectIndexProcessLayerWithConfig({
+						cacheRoot: join(root, cacheRoot),
+						executable: executable!,
+						timeoutMs: 120_000
+					});
+				yield* foldProjectIndexRefresh(
+					yield* Stream.runCollect(
+						refreshProjectIndex({ projectRoot: exporter.project })
+					).pipe(Effect.provide(layer("exporter-cache")))
+				);
+				const snapshot = join(root, "exported.ueshz");
+				const exported = yield* exportProjectIndexSnapshot(exporter.project, snapshot, {
+					cacheRoot: join(root, "exporter-cache"),
+					compact: true,
+					reader: executable!
+				});
+				expect(exported.compact_level).toBe(9);
+
+				const temporaryLists = async () =>
+					(await readdir(tmpdir())).filter((name) => name.startsWith("ue-shed-import-"))
+						.length;
+				const listsBefore = yield* Effect.promise(temporaryLists);
+				const target = {
+					projectRoot: importer.project,
+					snapshot,
+					changedPaths: ["content\\assets\\SK_MESH.UEXP", "Content/Assets/Gone.uasset"],
+					onlyReadOnly: true,
+					changes: true
+				};
+				const events = yield* Stream.runCollect(importProjectIndex(target)).pipe(
+					Effect.provide(layer("importer-cache"))
+				);
+				expect(events[0]).toMatchObject({ _tag: "Started", operation: "import" });
+				const imported = yield* foldProjectIndexRefresh(events);
+				expect(imported.changedPackages).toBe(1);
+				expect(imported.changes?.changed).toEqual([
+					"Content/Assets/SK_Mesh.uasset",
+					"Content/Assets/SK_Mesh.uexp"
+				]);
+				expect(yield* Effect.promise(temporaryLists)).toBe(listsBefore);
+
+				const local = yield* foldProjectIndexRefresh(
+					yield* Stream.runCollect(
+						refreshProjectIndex({ projectRoot: importer.project })
+					).pipe(Effect.provide(layer("local-cache")))
+				);
+				expect(imported.inventoryDigest).toBeDefined();
+				expect(imported.inventoryDigest).toBe(local.inventoryDigest);
+				expect(imported.packageCount).toBe(local.packageCount);
+
+				const exists = yield* Stream.runCollect(importProjectIndex(target)).pipe(
+					Effect.provide(layer("importer-cache")),
+					Effect.flip
+				);
+				expect(exists._tag).toBe("ProjectIndexAlreadyExists");
+				const forced = yield* foldProjectIndexRefresh(
+					yield* Stream.runCollect(importProjectIndex({ ...target, force: true })).pipe(
+						Effect.provide(layer("importer-cache"))
+					)
+				);
+				expect(forced.generation).toBeGreaterThan(imported.generation);
+				expect(forced.inventoryDigest).toBe(local.inventoryDigest);
+
+				for (const changedPaths of [["Content/A\nB.uasset"], ["C:/Elsewhere/A.uasset"]]) {
+					const invalid = yield* Stream.runCollect(
+						importProjectIndex({ ...target, changedPaths })
+					).pipe(Effect.provide(layer("invalid-cache")), Effect.flip);
+					expect(invalid._tag).toBe("ProjectIndexInvalidRequest");
+				}
+				expect(
+					yield* getProjectIndexStatus({ projectRoot: importer.project }).pipe(
+						Effect.provide(layer("invalid-cache"))
+					)
+				).toEqual({ status: "absent" });
+				expect(yield* Effect.promise(temporaryLists)).toBe(listsBefore);
 			}).pipe(Effect.scoped)
 	);
 });

@@ -8,6 +8,9 @@ import type {
 	UAssetIoProjectIndexFilter
 } from "@ue-shed/protocol";
 import { Effect, Exit, Layer, Metric, Scope, Semaphore, Stream, Schema } from "effect";
+import { mkdtemp, open, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssetReaderConfiguration, AssetReaderProtocolObservation } from "./asset-reader.js";
 import { DEFAULT_CATALOG_TIMEOUT_MS, MAX_PROTOCOL_OUTPUT_BYTES } from "./asset-reader.js";
 import {
@@ -22,11 +25,13 @@ import {
 	type ProjectIndexEdges,
 	type ProjectIndexQuery,
 	type ProjectIndexApi,
+	type ProjectIndexImportTarget,
 	type ProjectIndexRefreshTarget,
 	type ProjectIndexStatus,
 	type ProjectIndexSummary,
 	type ProjectIndexTarget,
 	ProjectIndex,
+	ProjectIndexAlreadyExists,
 	ProjectIndexCacheRoot as CacheRootSchema,
 	ProjectIndexConfig,
 	ProjectIndexRefreshEvent,
@@ -36,6 +41,7 @@ import {
 	decodeProjectIndexPage,
 	projectProjectIndexHeader,
 	projectIndexConfigLayer,
+	isProjectIndexAlreadyExists,
 	isProjectIndexError
 } from "./project-index.js";
 import {
@@ -311,6 +317,54 @@ const refreshOperation = (
 		: { ...fields, kind: "project_index_refresh", maximumChanges };
 };
 
+/** The import operation for a target whose changed paths are in `changedPathsFile`. */
+const importOperation = (
+	cacheRoot: ProjectIndexCacheRoot,
+	target: ProjectIndexImportTarget,
+	changedPathsFile: string
+): UAssetIoOperation => ({
+	cacheRoot,
+	kind: "project_index_import",
+	projectRoot: target.projectRoot,
+	snapshotPath: target.snapshot,
+	changedPathsFile,
+	...(target.plugins === undefined ? undefined : { plugins: target.plugins }),
+	...(target.changes === undefined ? undefined : { changes: target.changes }),
+	...(target.maximumChanges === undefined
+		? undefined
+		: { maximumChanges: target.maximumChanges }),
+	...(target.onlyReadOnly === undefined ? undefined : { onlyReadOnly: target.onlyReadOnly }),
+	...(target.force === undefined ? undefined : { force: target.force })
+});
+
+/** Paths written to the changed-path file per write. */
+const CHANGED_PATHS_PER_WRITE = 4_096;
+
+/**
+ * Writes `paths` one per line to `changed-paths.txt` in a new private directory, a batch at a time,
+ * and returns the directory. The caller removes it.
+ */
+async function writeChangedPaths(paths: ReadonlyArray<string>): Promise<string> {
+	const directory = await mkdtemp(join(tmpdir(), "ue-shed-import-"));
+	try {
+		const file = await open(join(directory, "changed-paths.txt"), "wx", 0o600);
+		try {
+			for (let start = 0; start < paths.length; start += CHANGED_PATHS_PER_WRITE) {
+				const batch = paths.slice(start, start + CHANGED_PATHS_PER_WRITE);
+				// Unlike `write`, `writeFile` appends the whole batch or fails: a lost path would
+				// silently vouch for its file.
+				await file.writeFile(batch.join("\n") + "\n", "utf8");
+			}
+		} finally {
+			await file.close();
+		}
+		return directory;
+	} catch (cause) {
+		await rm(directory, { force: true, recursive: true });
+		throw cause;
+	}
+}
+
 const toWireFilter = (filter: ProjectIndexFilter): UAssetIoProjectIndexFilter => {
 	switch (filter._tag) {
 		case "Maps":
@@ -361,6 +415,8 @@ const contractMinorFor = (operation: UAssetIoOperation): number => {
 		case "project_index_refresh":
 		case "project_index_rebuild":
 			return 26;
+		case "project_index_import":
+			return 29;
 		default:
 			return 1;
 	}
@@ -519,16 +575,12 @@ async function* refreshProtocolEvents(
 async function* refreshEventStream(
 	configuration: ProjectIndexProcessConfiguration,
 	worker: RefreshWorker,
-	cacheRoot: ProjectIndexCacheRoot,
-	target: ProjectIndexRefreshTarget,
-	operation: "refresh" | "rebuild",
+	wire: UAssetIoOperation,
+	operation: "refresh" | "rebuild" | "import",
 	signal: AbortSignal | undefined
 ): AsyncGenerator<ProjectIndexRefreshEvent, void, void> {
 	yield ProjectIndexRefreshEvent.cases.Started.make({ operation });
-	const request = makeRequest(
-		refreshOperation(cacheRoot, target, operation),
-		configuration.timeoutMs
-	);
+	const request = makeRequest(wire, configuration.timeoutMs);
 	let sawAccepted = false;
 	let quarantined = false;
 	let metrics: ReturnType<typeof parseMetricsDiagnostic> = null;
@@ -569,6 +621,15 @@ async function* refreshEventStream(
 				yield ProjectIndexRefreshEvent.cases.Completed.make({ summary });
 				continue;
 			}
+			if (event.kind === "failed" && event.code === "project_index_exists") {
+				throw new ProjectIndexAlreadyExists({
+					message: event.message,
+					recovery:
+						"Refresh the existing Project Index instead, or import with force: true to replace it with the snapshot.",
+					retrySafe: false,
+					nextStep: "fix_input"
+				});
+			}
 			if (event.kind === "failed" || event.kind === "rejected") {
 				throw mapProjectIndexProtocolFailure({ event, sawAccepted });
 			}
@@ -582,7 +643,7 @@ async function* refreshEventStream(
 			}
 		}
 	} catch (cause) {
-		throw mapStreamFailure(cause, sawAccepted);
+		throw isProjectIndexAlreadyExists(cause) ? cause : mapStreamFailure(cause, sawAccepted);
 	}
 	if (summary === undefined) {
 		throw new ProjectIndexRefreshFailed({
@@ -865,8 +926,7 @@ function refreshStream(
 	const events = refreshEventStream(
 		configuration,
 		worker,
-		cacheRoot,
-		target,
+		refreshOperation(cacheRoot, target, operation),
 		operation,
 		controller.signal
 	);
@@ -877,6 +937,56 @@ function refreshStream(
 				? "unreal_assets.project_index_rebuild"
 				: "unreal_assets.project_index_refresh"
 		)
+	);
+}
+
+/**
+ * An import's events. The changed paths go to the worker in a file of their own, in a private
+ * temporary directory that is removed however the stream ends, so a list of any size never passes
+ * through a size-limited protocol message.
+ */
+function importStream(
+	configuration: ProjectIndexProcessConfiguration,
+	worker: RefreshWorker,
+	cacheRoot: ProjectIndexCacheRoot,
+	target: ProjectIndexImportTarget
+): Stream.Stream<ProjectIndexRefreshEvent, ProjectIndexError | ProjectIndexAlreadyExists> {
+	const controller = new AbortController();
+	let directory: string | undefined;
+	const removeDirectory = Effect.promise(async () => {
+		const owned = directory;
+		directory = undefined;
+		if (owned === undefined) return;
+		// Best effort: a worker still holding the file must not turn cleanup into a defect.
+		await rm(owned, { force: true, recursive: true, maxRetries: 3 }).catch(() => undefined);
+	});
+	async function* events(): AsyncGenerator<ProjectIndexRefreshEvent, void, void> {
+		try {
+			directory = await writeChangedPaths(target.changedPaths);
+		} catch (cause) {
+			throw new ProjectIndexUnavailable({
+				message: "Could not write the import's changed-path list to a temporary file.",
+				cause,
+				recovery: "Check that the temporary directory is writable, then retry.",
+				retrySafe: true,
+				nextStep: "retry"
+			});
+		}
+		yield* refreshEventStream(
+			configuration,
+			worker,
+			importOperation(cacheRoot, target, join(directory, "changed-paths.txt")),
+			"import",
+			controller.signal
+		);
+	}
+	return Stream.fromAsyncIterable(events(), (cause) =>
+		isProjectIndexAlreadyExists(cause) ? cause : mapStreamFailure(cause, true)
+	).pipe(
+		Stream.ensuring(
+			Effect.sync(() => controller.abort()).pipe(Effect.andThen(removeDirectory))
+		),
+		Stream.withSpan("unreal_assets.project_index_import")
 	);
 }
 
@@ -909,6 +1019,8 @@ const makeProcessService = Effect.fn("ProjectIndexProcess.make")(function* (
 		refreshStream(configuration, worker, cacheRoot, target, "refresh");
 	const rebuild = (target: ProjectIndexRefreshTarget) =>
 		refreshStream(configuration, worker, cacheRoot, target, "rebuild");
+	const importIndex = (target: ProjectIndexImportTarget) =>
+		importStream(configuration, worker, cacheRoot, target);
 
 	const collect = (request: ProjectIndexQuery) =>
 		mutex.withPermits(1)(
@@ -945,7 +1057,7 @@ const makeProcessService = Effect.fn("ProjectIndexProcess.make")(function* (
 		);
 	}, Effect.withSpan("unreal_assets.project_index_status"));
 
-	return { count, query, rebuild, refresh, status };
+	return { count, import: importIndex, query, rebuild, refresh, status };
 });
 
 /**

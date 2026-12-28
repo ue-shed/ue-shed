@@ -43,6 +43,7 @@ pub(crate) struct Listed {
     pub(crate) kind: DirEntryKind,
     pub(crate) size: u64,
     pub(crate) modified_nanos: u64,
+    pub(crate) read_only: bool,
 }
 
 impl<'a> DirEntryInfo<'a> {
@@ -97,6 +98,29 @@ impl<'a> DirEntryInfo<'a> {
         {
             let metadata = self.entry.metadata()?;
             Ok((metadata.len(), metadata_modified_nanos(&metadata)))
+        }
+    }
+
+    /// [`DirEntryInfo::signature`], and whether the entry is read-only, from the same listing or
+    /// metadata: on Windows its read-only attribute, elsewhere no write permission bit set
+    /// ([`std::fs::Permissions::readonly`]). Nothing more is read for it.
+    pub fn signature_and_read_only(&self) -> io::Result<(u64, u64, bool)> {
+        #[cfg(windows)]
+        {
+            Ok((
+                self.listed.size,
+                self.listed.modified_nanos,
+                self.listed.read_only,
+            ))
+        }
+        #[cfg(not(windows))]
+        {
+            let metadata = self.entry.metadata()?;
+            Ok((
+                metadata.len(),
+                metadata_modified_nanos(&metadata),
+                metadata.permissions().readonly(),
+            ))
         }
     }
 }

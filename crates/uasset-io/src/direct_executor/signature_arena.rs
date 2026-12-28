@@ -37,7 +37,8 @@ struct Directory {
     len: u32,
 }
 
-/// One entry: its directory, where its name is, and its signature.
+/// One entry: its directory, where its name is, its signature, and whether the listing marked it
+/// read-only (a byte that would otherwise be padding).
 #[derive(Clone, Copy, Debug)]
 struct Row {
     chunk: u32,
@@ -45,9 +46,11 @@ struct Row {
     directory: u32,
     len: u16,
     kind: EntryKind,
+    read_only: bool,
     size: u64,
     modified_nanos: u64,
 }
+const _: () = assert!(std::mem::size_of::<Row>() == 32);
 
 /// A path held as two parts, `head` then `tail`: an entry's directory (with its trailing `/`) and
 /// its file name. It orders, compares and prints as the joined path does.
@@ -164,6 +167,18 @@ pub(crate) struct SignatureArena {
 }
 
 impl SignatureArena {
+    /// Marks the entry pushed last as listed read-only.
+    pub(crate) fn mark_last_read_only(&mut self) {
+        if let Some(row) = self.blocks.last_mut().and_then(|block| block.last_mut()) {
+            row.read_only = true;
+        }
+    }
+
+    /// Whether the listing marked the entry read-only.
+    pub(crate) fn read_only(&self, index: usize) -> bool {
+        self.row(index).read_only
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.len
     }
@@ -239,6 +254,7 @@ impl SignatureArena {
                 directory,
                 len,
                 kind,
+                read_only: false,
                 size,
                 modified_nanos,
             });
@@ -597,6 +613,34 @@ mod tests {
                     signature.relative_path.cmp(&other.relative_path)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn read_only_marks_follow_their_entries_through_sorting_and_appending() {
+        let mut left = SignatureArena::default();
+        let mut right = SignatureArena::default();
+        for index in (0..10_000_u64).rev() {
+            let arena = if index % 3 == 0 {
+                &mut right
+            } else {
+                &mut left
+            };
+            arena.push_signature(&signature(&format!("Content/P{index:05}.uasset"), index));
+            if index % 2 == 0 {
+                arena.mark_last_read_only();
+            }
+        }
+        left.append(right);
+        left.sort_by_path();
+        assert_eq!(left.len(), 10_000);
+        for row in 0..left.len() {
+            let index = left.size(row);
+            assert!(
+                left.path(row)
+                    .eq_str(&format!("Content/P{index:05}.uasset"))
+            );
+            assert_eq!(left.read_only(row), index % 2 == 0, "row {row}");
         }
     }
 

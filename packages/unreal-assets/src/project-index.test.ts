@@ -8,12 +8,15 @@ import {
 	decodeProjectIndexPage,
 	getProjectIndexCacheRoot,
 	getProjectIndexStatus,
+	importProjectIndex,
+	makeProjectIndexTestLayer,
 	PROJECT_INDEX_CACHE_ROOT_ENV,
 	PROJECT_INDEX_MAX_PAGE_SIZE,
 	ProjectIdentity,
 	ProjectIndexConfigLive,
 	ProjectIndexGeneration,
 	ProjectIndexHeader,
+	type ProjectIndexImportTarget,
 	type ProjectIndexDependency,
 	ProjectIndexMap,
 	type ProjectIndexPackage,
@@ -479,3 +482,65 @@ effectIt.effect("loads cache-root policy from configuration without Electron imp
 		)
 	)
 );
+
+describe("importProjectIndex", () => {
+	const target = {
+		projectRoot,
+		snapshot: "C:/Shared/index.ueshz",
+		changedPaths: ["Content/Maps/L_Fixture.umap", "content\\data\\dt_items.UEXP"],
+		onlyReadOnly: true
+	};
+	const unused = () => Stream.die("not used");
+	const layer = (imported: ProjectIndexImportTarget[]) =>
+		makeProjectIndexTestLayer({
+			import: (decoded) => {
+				imported.push(decoded);
+				return Stream.make({ _tag: "Started", operation: "import" } as const);
+			},
+			query: () => Effect.die("not used"),
+			rebuild: unused,
+			refresh: unused,
+			status: () => Effect.die("not used")
+		});
+
+	effectIt.effect("hands the adapter the decoded target", () =>
+		Effect.gen(function* () {
+			const imported: ProjectIndexImportTarget[] = [];
+			const events = yield* Stream.runCollect(importProjectIndex(target)).pipe(
+				Effect.provide(layer(imported))
+			);
+			expect(events).toEqual([{ _tag: "Started", operation: "import" }]);
+			expect(imported).toEqual([target]);
+		})
+	);
+
+	effectIt.effect(
+		"refuses paths with line breaks or NUL, and empty paths, before the adapter",
+		() =>
+			Effect.gen(function* () {
+				for (const changedPaths of [
+					["Content/A\nB.uasset"],
+					["Content/A\r"],
+					["A\u0000"],
+					[""]
+				]) {
+					const imported: ProjectIndexImportTarget[] = [];
+					const error = yield* Stream.runCollect(
+						importProjectIndex({ ...target, changedPaths })
+					).pipe(Effect.provide(layer(imported)), Effect.flip);
+					expect(error._tag).toBe("ProjectIndexInvalidRequest");
+					expect(imported).toEqual([]);
+				}
+			})
+	);
+
+	effectIt.effect("fails as an incompatible worker on an adapter that cannot import", () =>
+		Effect.gen(function* () {
+			const error = yield* Stream.runCollect(importProjectIndex(target)).pipe(
+				Effect.provide(projectIndexMemoryLayer({ cacheRoot })),
+				Effect.flip
+			);
+			expect(error._tag).toBe("ProjectIndexIncompatibleWorker");
+		})
+	);
+});

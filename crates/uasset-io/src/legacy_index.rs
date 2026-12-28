@@ -3,17 +3,18 @@
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
 use crate::cancellation::CancellationToken;
 use crate::direct_executor::Failure;
+use crate::direct_executor::index_diagnostics::DEFAULT_TRANSFER_LEVEL;
 use crate::direct_executor::index_diagnostics::{
     ClosureReport, CookReport, DirectDepsReport, EdgeFilter, NameGrepHit, PackageRefEntry,
     SnapshotExportReport, SnapshotSeedReport, SubclassesReport, WarmCacheReport, WhyPathsReport,
-    run_closure, run_cook, run_deps, run_export, run_namegrep, run_refresh, run_refs, run_seed,
-    run_status, run_subclasses, run_warm, run_why,
+    run_closure, run_cook, run_deps, run_export, run_import, run_namegrep, run_refresh, run_refs,
+    run_seed, run_status, run_subclasses, run_warm, run_why,
 };
 
 const EXIT_SUCCESS: u8 = 0;
@@ -40,6 +41,7 @@ pub(crate) fn run(args: &[OsString]) -> u8 {
         "status" => cmd_status(rest),
         "export" => cmd_export(rest),
         "seed" => cmd_seed(rest),
+        "import" => cmd_import(rest),
         "warm" => cmd_warm(rest),
         "deps" => cmd_deps(rest),
         "refs" => cmd_refs(rest),
@@ -890,6 +892,7 @@ fn cmd_export(args: &[OsString]) -> u8 {
     let mut positionals: Vec<String> = Vec::new();
     let mut cache: Option<PathBuf> = None;
     let mut plugins = false;
+    let mut compact: Option<i32> = None;
     let mut format = IndexFormat::Text;
     let mut i = 0;
     while i < args.len() {
@@ -910,6 +913,18 @@ fn cmd_export(args: &[OsString]) -> u8 {
             }
         } else if text == "--plugins" {
             plugins = true;
+        } else if text == "--compact" {
+            compact = compact.or(Some(DEFAULT_TRANSFER_LEVEL));
+        } else if let Some(val) = opt_value(args, &mut i, text, "--compact-level") {
+            match val.and_then(|s| {
+                s.parse::<i32>()
+                    .ok()
+                    .filter(|level| (1..=22).contains(level))
+                    .ok_or_else(|| "--compact-level requires a zstd level from 1 to 22".to_owned())
+            }) {
+                Ok(level) => compact = Some(level),
+                Err(e) => return usage_err(&e),
+            }
         } else if text.starts_with('-') {
             return usage_err(&format!("unknown export option {text:?}"));
         } else {
@@ -921,7 +936,13 @@ fn cmd_export(args: &[OsString]) -> u8 {
         return usage_err("index export requires <project-root> <output-file>");
     }
     let output_path = PathBuf::from(&positionals[1]);
-    match run_export(&positionals[0], &output_path, cache.as_deref(), plugins) {
+    match run_export(
+        &positionals[0],
+        &output_path,
+        cache.as_deref(),
+        plugins,
+        compact,
+    ) {
         Ok(report) => match format {
             IndexFormat::Json => write_json_line(&report),
             IndexFormat::Text => write_stdout(render_export_text(&report).as_bytes()),
@@ -980,6 +1001,95 @@ fn cmd_seed(args: &[OsString]) -> u8 {
         Ok(report) => match format {
             IndexFormat::Json => write_json_line(&report),
             IndexFormat::Text => write_stdout(render_seed_text(&report).as_bytes()),
+        },
+        Err(err) => emit_failure(format, err),
+    }
+}
+
+fn cmd_import(args: &[OsString]) -> u8 {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut cache: Option<PathBuf> = None;
+    let mut changed: Option<PathBuf> = None;
+    let mut plugins = false;
+    let mut only_read_only = false;
+    let mut force = false;
+    let mut format = IndexFormat::Text;
+    let mut i = 0;
+    while i < args.len() {
+        let Some(text) = args[i].to_str() else {
+            return usage_err("invalid UTF-8 argument");
+        };
+        if text == "-h" || text == "--help" {
+            return write_stdout(INDEX_HELP.as_bytes());
+        } else if let Some(val) = opt_value(args, &mut i, text, "--cache") {
+            match val {
+                Ok(s) => cache = Some(PathBuf::from(s)),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--changed") {
+            match val {
+                Ok(s) => changed = Some(PathBuf::from(s)),
+                Err(e) => return usage_err(&e),
+            }
+        } else if let Some(val) = opt_value(args, &mut i, text, "--format") {
+            match val.and_then(|s| parse_format(&s)) {
+                Ok(f) => format = f,
+                Err(e) => return usage_err(&e),
+            }
+        } else if text == "--plugins" {
+            plugins = true;
+        } else if text == "--read-only-only" {
+            only_read_only = true;
+        } else if text == "--force" {
+            force = true;
+        } else if text.starts_with('-') {
+            return usage_err(&format!("unknown import option {text:?}"));
+        } else {
+            positionals.push(text.to_owned());
+        }
+        i += 1;
+    }
+    if positionals.len() != 2 {
+        return usage_err("index import requires <project-root> <snapshot-file>");
+    }
+    let Some(changed) = changed else {
+        return usage_err(
+            "index import requires --changed <file>: the project-relative paths that differ from the snapshot, one per line (an empty file says none do)",
+        );
+    };
+    let cancel = CancellationToken::new();
+    match run_import(
+        &positionals[0],
+        Path::new(&positionals[1]),
+        &changed,
+        cache.as_deref(),
+        plugins,
+        only_read_only,
+        force,
+        &cancel,
+    ) {
+        Ok(out) => match format {
+            IndexFormat::Json => write_json_line(&json!({
+                "seed": out.seeded,
+                "summary": out.summary,
+                "durationMs": out.duration_ms,
+                "storageBytes": out.storage_bytes,
+                "diagnostics": out.diagnostics,
+            })),
+            IndexFormat::Text => {
+                let s = &out.summary;
+                let line = format!(
+                    "Project Index imported: gen={} packages={} maps={} read={} removed={} ({} ms, {:.2} MiB)\n",
+                    s.generation,
+                    s.package_count,
+                    s.map_count,
+                    s.changed_packages,
+                    s.removed_packages,
+                    out.duration_ms,
+                    out.storage_bytes as f64 / (1024.0 * 1024.0)
+                );
+                write_stdout(line.as_bytes())
+            }
         },
         Err(err) => emit_failure(format, err),
     }
@@ -1069,7 +1179,7 @@ fn cmd_warm(args: &[OsString]) -> u8 {
 
 fn render_export_text(report: &SnapshotExportReport) -> String {
     format!(
-        "Exported Project Index snapshot to {} ({:.2} MiB, packages={}, maps={}, gen={}, profile={}, compacted_delta={}, fingerprint={})\n",
+        "Exported Project Index snapshot to {} ({:.2} MiB, packages={}, maps={}, gen={}, profile={}, compacted_delta={}, fingerprint={}{})\n",
         report.output_path,
         report.bytes as f64 / (1024.0 * 1024.0),
         report.package_count,
@@ -1077,7 +1187,10 @@ fn render_export_text(report: &SnapshotExportReport) -> String {
         report.generation,
         report.profile_version,
         report.compacted_delta,
-        report.fingerprint
+        report.fingerprint,
+        report
+            .compact_level
+            .map_or_else(String::new, |level| format!(", compact_level={level}"))
     )
 }
 
@@ -1210,8 +1323,11 @@ const INDEX_HELP: &str = concat!(
     "Subcommands:\n",
     "  refresh    <project>                      Refresh the Project Index cache.\n",
     "  status     <project>                      Show committed Project Index status.\n",
-    "  export     <project> <output-file>        Export a portable verified base .catalog snapshot.\n",
+    "  export     <project> <output-file>        Export a portable verified base .catalog snapshot\n",
+    "                                            (--compact [--compact-level N]: smaller transfer file).\n",
     "  seed       <project> <snapshot-file>      Install a verified snapshot into local cache (--force).\n",
+    "  import     <project> <snapshot-file>      Seed and refresh in one step (--changed <file>,\n",
+    "                                            --read-only-only, --force).\n",
     "  warm       <project>                      Background NTFS/AV header warm-up (--concurrency/--filter/--limit).\n",
     "  deps       <project> <pkg>                List direct dependencies (--hard/--soft).\n",
     "  refs       <project> <pkg>...             List referencers (--hard/--soft/--transitive/--class).\n",

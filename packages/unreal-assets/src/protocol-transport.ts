@@ -694,6 +694,7 @@ export function makeProtocolRequest(
 	if (operation.kind === "compare_blueprints") return { ...fields, operation };
 	if (operation.kind === "package_header") return { ...fields, operation };
 	if (operation.kind === "extract_assets") return { ...fields, operation };
+	if (operation.kind === "project_index_import") return { ...fields, operation };
 	// v1.23 Project Index shapes (plugin scope, change reports) are supersets of the older ones;
 	// a v1.25 refresh or rebuild also sets its change report limit, and a v1.26 refresh names the
 	// paths that changed.

@@ -25,6 +25,7 @@ use super::catalog::{
 };
 use super::catalog_binary::{BinaryCatalog, JournalPlan, VerifiedSnapshots};
 use super::change_journal;
+use super::project_import::{ChangedPathSet, Vouching};
 use super::project_index::{
     self, CoordinatorError, ProjectScanner, RefreshEvent, RefreshPhase, RefreshProgress,
     RefreshReach,
@@ -39,6 +40,8 @@ pub(crate) struct ProjectIndexRefreshOutput {
     pub(crate) duration_ms: u64,
     pub(crate) storage_bytes: u64,
     pub(crate) rebuild: bool,
+    /// The seed an import installed before its refresh.
+    pub(crate) seeded: Option<super::catalog_binary::SnapshotSeedReport>,
     /// Whether the refresh looked only at the host's changed paths or the change journal's
     /// changed directories.
     pub(crate) targeted: bool,
@@ -553,6 +556,69 @@ pub(crate) struct RefreshOptions {
     pub(crate) maximum_changes: usize,
     /// The files a watcher saw change; empty to walk the project.
     pub(crate) changed_paths: Vec<String>,
+    /// Seed the index from another workspace's snapshot first, then walk carrying what the host
+    /// vouches for; see [`ImportOptions`]. Not with `rebuild` or `changed_paths`.
+    pub(crate) import: Option<ImportOptions>,
+}
+
+/// An import: install another workspace's exported snapshot (block format or compact transfer
+/// file) and refresh it in one step, so the committed generation is the verified local index. The
+/// host says which files differ from the snapshot; every other file of the same path, kind and
+/// size (and read-only, with `only_read_only`) keeps its seeded entry with the local modified
+/// time instead of being read again. Nothing is published unless the refresh commits.
+pub(crate) struct ImportOptions {
+    pub(crate) snapshot_path: std::path::PathBuf,
+    /// A UTF-8 file of project-relative paths, one per line, that differ from the snapshot.
+    pub(crate) changed_paths_file: std::path::PathBuf,
+    pub(crate) only_read_only: bool,
+    /// Replace a committed generation instead of refusing.
+    pub(crate) force: bool,
+}
+
+/// The failure code of an import refused because the project already has an index.
+pub(crate) const PROJECT_INDEX_EXISTS: &str = "project_index_exists";
+
+/// What an import's host vouches for, read before any other work; a malformed path fails here.
+fn read_vouching(import: &ImportOptions) -> Result<Vouching, Failure> {
+    let file = std::fs::File::open(&import.changed_paths_file).map_err(|error| {
+        Failure::new(
+            "invalid_request",
+            format!("cannot open the changed-path list: {error}"),
+            false,
+        )
+    })?;
+    let changed = ChangedPathSet::from_lines(std::io::BufReader::new(file))
+        .map_err(coordinator_to_failure)?;
+    Ok(Vouching {
+        changed,
+        only_read_only: import.only_read_only,
+    })
+}
+
+/// Stages `import`'s snapshot as `catalog`'s generation, unpublished. A snapshot that fails its
+/// checks is a bad request, not a damaged Catalog.
+fn stage_import_seed(
+    catalog: &mut BinaryCatalog,
+    mounts: &[super::catalog::MountPoint],
+    import: &ImportOptions,
+) -> Result<super::catalog_binary::SnapshotSeedReport, Failure> {
+    if catalog.committed_generation().is_some() && !import.force {
+        return Err(Failure::new(
+            PROJECT_INDEX_EXISTS,
+            "This project already has a Project Index. Refresh it instead, or import with force to replace it with the snapshot.",
+            false,
+        ));
+    }
+    catalog
+        .stage_seed(mounts, &import.snapshot_path, import.force)
+        .map_err(|error| match error {
+            CatalogError::Corrupt { message } => Failure::new(
+                "invalid_request",
+                format!("the snapshot is damaged or is not a Project Index snapshot: {message}"),
+                false,
+            ),
+            error => catalog_to_failure(error),
+        })
 }
 
 pub(crate) fn refresh(
@@ -576,13 +642,40 @@ pub(crate) fn refresh(
     };
     // A walk keeps the change journal position taken before it lists the content roots.
     let mounts = scanner.mount_points();
+    let mut seeded = None;
     let plan_walk = |catalog: &mut BinaryCatalog| {
         catalog.plan_change_journal(JournalPlan {
             walked: change_journal::capture(project_root, &mounts),
             targeted: None,
         });
     };
-    let (events, reach) = if rebuild {
+    let (events, reach) = if let Some(import) = &options.import {
+        if rebuild || !options.changed_paths.is_empty() {
+            return Err(Failure::new(
+                "invalid_request",
+                "an import walks the project; it takes neither rebuild nor changedPaths",
+                false,
+            ));
+        }
+        let vouching = read_vouching(import)?;
+        crate::direct_executor::checkpoint(cancellation, "import")?;
+        seeded = Some(stage_import_seed(catalog, &mounts, import)?);
+        plan_walk(catalog);
+        let imported = project_index::import_listing_changes(
+            catalog,
+            &scanner,
+            project_root,
+            &vouching,
+            options.maximum_changes,
+            cancellation,
+            &mut record_progress,
+        );
+        if imported.is_err() {
+            // Nothing was published: the generation the import replaced, or none, stays.
+            catalog.abandon_seed();
+        }
+        imported.map(|events| (events, RefreshReach::Walked(Some("import"))))
+    } else if rebuild {
         plan_walk(catalog);
         project_index::rebuild_listing_changes(
             catalog,
@@ -687,6 +780,7 @@ pub(crate) fn refresh(
         duration_ms: started.elapsed().as_millis() as u64,
         storage_bytes: catalog.storage_bytes(),
         rebuild,
+        seeded,
         targeted: matches!(reach, RefreshReach::Targeted | RefreshReach::Journal),
         journal: reach == RefreshReach::Journal,
         walked_because: match reach {

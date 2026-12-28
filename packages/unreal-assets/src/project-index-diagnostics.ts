@@ -139,6 +139,8 @@ export interface IndexSnapshotExportReport {
 	readonly format_version: number;
 	readonly compacted_delta: boolean;
 	readonly fingerprint: string;
+	/** The zstd level of a compact export; absent for a block-format snapshot. */
+	readonly compact_level?: number;
 }
 
 /** Portable Project Index snapshot seed summary returned by `seedProjectIndexSnapshot`. */
@@ -349,18 +351,25 @@ export const indexSubclasses = Effect.fn("UnrealAssets.indexSubclasses")(functio
 });
 
 /**
- * Exports the committed Project Index generation as a single verified portable `.catalog` base
- * snapshot, compacting base + delta without mutating the live catalog.
+ * Exports the committed Project Index generation as one verified portable snapshot. `compact`
+ * writes a smaller long-window zstd transfer file instead (`compactLevel` 1 to 22, 9 by default),
+ * which seeding and importing recognise and unpack.
  */
 export const exportProjectIndexSnapshot = Effect.fn("UnrealAssets.exportProjectIndexSnapshot")(
 	function* (
 		projectRoot: string,
 		outputPath: string,
-		options: Omit<ProjectIndexDiagnosticOptions, "cached"> = {}
+		options: Omit<ProjectIndexDiagnosticOptions, "cached"> & {
+			readonly compact?: boolean;
+			readonly compactLevel?: number;
+		} = {}
 	): Effect.fn.Return<IndexSnapshotExportReport, AssetQueryError> {
 		const args = ["index", "export", projectRoot, outputPath];
 		if (options.cacheRoot !== undefined) args.push("--cache", options.cacheRoot);
 		if (options.plugins) args.push("--plugins");
+		if (options.compact || options.compactLevel !== undefined) args.push("--compact");
+		if (options.compactLevel !== undefined)
+			args.push("--compact-level", String(options.compactLevel));
 		args.push("--format", "json");
 		const result = yield* runNativeAssetQueryCommand({
 			args,

@@ -135,6 +135,9 @@ export const runProjectIndexExport = Effect.fn("Cli.workflow.project_index_expor
 	command: Command<"ProjectIndexExport">
 ) => {
 	const args = ["index", "export", command.projectRoot, command.outputPath];
+	if (command.compact || command.compactLevel !== undefined) args.push("--compact");
+	if (command.compactLevel !== undefined)
+		args.push("--compact-level", String(command.compactLevel));
 	appendSharedArgs(args, command);
 	return runIndexDiagnostic(command._tag, args, command.reader);
 });
@@ -143,6 +146,23 @@ export const runProjectIndexSeed = Effect.fn("Cli.workflow.project_index_seed")(
 	command: Command<"ProjectIndexSeed">
 ) => {
 	const args = ["index", "seed", command.projectRoot, command.snapshotPath];
+	if (command.force) args.push("--force");
+	appendSharedArgs(args, command);
+	return runIndexDiagnostic(command._tag, args, command.reader);
+});
+
+export const runProjectIndexImport = Effect.fn("Cli.workflow.project_index_import")((
+	command: Command<"ProjectIndexImport">
+) => {
+	const args = [
+		"index",
+		"import",
+		command.projectRoot,
+		command.snapshotPath,
+		"--changed",
+		command.changedPathsFile
+	];
+	if (command.onlyReadOnly) args.push("--read-only-only");
 	if (command.force) args.push("--force");
 	appendSharedArgs(args, command);
 	return runIndexDiagnostic(command._tag, args, command.reader);

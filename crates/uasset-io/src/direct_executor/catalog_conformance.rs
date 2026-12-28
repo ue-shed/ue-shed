@@ -40,6 +40,8 @@ pub(crate) struct FakeScanner {
     pub(crate) scope: IndexScope,
     /// Files the walk ignores (neither packages nor sidecars).
     pub(crate) ignored_files: BTreeSet<String>,
+    /// Files the listing reports as read-only.
+    pub(crate) read_only: BTreeSet<String>,
 }
 
 impl ProjectScanner for FakeScanner {
@@ -59,7 +61,14 @@ impl ProjectScanner for FakeScanner {
         cancellation: &CancellationToken,
     ) -> Result<crate::direct_executor::signature_arena::SignatureArena, CoordinatorError> {
         checkpoint(cancellation, "discovery")?;
-        Ok(self.entries.iter().collect())
+        let mut arena = crate::direct_executor::signature_arena::SignatureArena::default();
+        for entry in &self.entries {
+            arena.push_signature(entry);
+            if self.read_only.contains(&entry.relative_path) {
+                arena.mark_last_read_only();
+            }
+        }
+        Ok(arena)
     }
 
     fn read_header_observation(
@@ -1665,7 +1674,9 @@ pub(crate) fn diagnostics_past_the_kept_ones_are_counted<C: CatalogSnapshot>(mak
 }
 
 /// Every page of the query kinds a refresh comparison checks, and the committed entries.
-fn every_page<C: CatalogSnapshot>(catalog: &C) -> (Vec<CatalogSnapshotEntry>, Vec<Vec<QueryItem>>) {
+pub(crate) fn every_page<C: CatalogSnapshot>(
+    catalog: &C,
+) -> (Vec<CatalogSnapshotEntry>, Vec<Vec<QueryItem>>) {
     let generation = catalog
         .committed_generation()
         .expect("committed generation");

@@ -171,7 +171,7 @@ pub enum Fault {
     ScriptUtf16
     ScriptToken { token: u8 }
     /// A limit of this parser that Rust does not have.
-    TextExpansion
+    TextExpansion { limit: u64 }
 
     // Values and containers.
     /// The type names no element type, or no key or value type.
@@ -201,6 +201,7 @@ pub enum Fault {
     NegativeAmount { of: Counted, count: i32 }
     UnknownCurveMode { value: u8 }
     CurveKeysType
+    CurveKeyTag { is_rich: bool }
     TrailingCurveKeys { left: u32, is_rich: bool }
     TrailingAssetBytes { left: u32 }
     TrailingAnimBytes { left: u32 }
@@ -278,10 +279,10 @@ pub fn Fault.is_sentence(f: Fault) -> bool {
         | .FunctionFooter { .. } | .FunctionTail { .. } | .NegativeFieldCount { .. }
         | .NegativeFieldMetadata { .. } | .FieldDepth | .UnknownFieldType { .. } | .NegativeScriptSize { .. }
         | .ScriptEnd | .ScriptDepth | .ScriptFieldPath { .. } | .ScriptOperand { .. } | .ScriptText { .. }
-        | .ScriptUtf16 | .ScriptToken { .. } | .TextExpansion => true,
+        | .ScriptUtf16 | .ScriptToken { .. } | .TextExpansion { .. } => true,
         .ObjectGuidMarker { .. } | .LastObjectGuidMarker { .. } | .FooterNotZero { .. } | .TrailingExportBytes { .. } => true,
         // Whole exports.
-        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType
+        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType | .CurveKeyTag { .. }
         | .TrailingCurveKeys { .. } | .TrailingAssetBytes { .. } | .TrailingAnimBytes { .. }
         | .UnknownNoteName { .. } | .UnknownEnumForm { .. } | .UnknownEnumType { .. }
         | .PoseCounts | .PoseNames | .SavedCompression { .. } | .ObjectGuidValue { .. }
@@ -344,7 +345,7 @@ pub fn Fault.kind(f: Fault) -> Kind {
         | .ScriptOperand { .. } | .ScriptText { .. } | .ScriptUtf16 => .MalformedData,
         .UnknownTextHistory { .. } | .SavedTextHistory { .. } | .TextArgument { .. } | .FilteredGraph
         | .UnknownFieldType { .. } | .ScriptToken { .. } => .UnsupportedCapability,
-        .TextDepth | .TextExpansion => .ResourceLimit,
+        .TextDepth | .TextExpansion { .. } => .ResourceLimit,
         .GraphVersion { .. } | .GraphCustomVersions | .PinTypeVersions => .UnsupportedVersion,
         // Values and containers.
         .MissingElementType { .. } | .UnsupportedElement { .. } | .ArrayTagType | .TrailingElements
@@ -355,7 +356,7 @@ pub fn Fault.kind(f: Fault) -> Kind {
         .UnknownLayout { .. } => .UnsupportedCapability,
 
         // Whole exports.
-        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType
+        .NegativeAmount { .. } | .UnknownCurveMode { .. } | .CurveKeysType | .CurveKeyTag { .. }
         | .TrailingCurveKeys { .. } | .TrailingAssetBytes { .. } | .TrailingAnimBytes { .. }
         | .UnknownNoteName { .. } | .UnknownEnumForm { .. } | .UnknownEnumType { .. }
         | .PoseCounts | .PoseNames | .SavedCompression { .. } | .ObjectGuidValue { .. }
@@ -682,6 +683,7 @@ pub enum Field {
     Enum
     ObjectRef
     Guid
+    InnerTag
     InnerTagName
     SoftPathIndex
     AssetPathName

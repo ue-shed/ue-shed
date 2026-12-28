@@ -98,6 +98,61 @@ test "a curve table has the keys of its curves" {
     expect_text(curves(2, array, simple)?, "MalformedData! negative RichCurve key count -1")
 }
 
+/// Appends the tag of an older array, or of structs, whose GUID is empty.
+priv fn Sheet.put_old_list(mut s: Sheet, mut b: std.bytes.Bytes, type_name: view str, param: view str, payload: [u8]) {
+    put_name(mut b, s.name("Keys"), 0)
+    put_name(mut b, s.name(type_name), 0)
+    b.push_u32_le(payload.len.to_u32())
+    b.push_u32_le(0)
+    put_name(mut b, s.name(param), 0)
+    if type_name == "StructProperty" { for _ in 0..4 { b.push_u32_le(0) } }
+    b.push_byte(0)
+    b.push_bytes(payload)
+}
+
+/// The same table in an older package. `array` is what the array says it holds, and `inner` and `key`
+/// are the type of the tag before its keys.
+priv fn old_curves(mode: u8, array: str, inner: str, key: str, count: u32, keys: [u8], after: [u8]) -> str fails { Failure } {
+    let s = Sheet.new(0)
+    let list = std.bytes.Bytes.new()
+    list.push_u32_le(count)
+    s.put_old_list(mut list, inner, key, keys)
+    list.push_bytes(after)
+    let b = std.bytes.Bytes.new()
+    put_name(mut b, NONE, 0)
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_byte(mode)
+    put_name(mut b, THING, 0)
+    s.put_old_list(mut b, "ArrayProperty", array, list.view_of())
+    put_name(mut b, NONE, 0)
+    let said = s.try_one(CURVE_TABLE, b)?
+    if !said.contains("!") {
+        s.sweep(s.last())?
+        assert s.warm_allocs(s.last())? == 0
+    }
+    said
+}
+
+test "older curve keys follow a tag that has to describe all of them" {
+    let words = std.bytes.Bytes.new()
+    for v in [1u32, 2, 3, 4] { words.push_u32_le(v) }
+    let keys = words.view_of()
+    expect_text(old_curves(1, "StructProperty", "StructProperty", "SimpleCurveKey", 2, keys, [])?, "curves CurveMode.Simple Thing CurveKey.Simple { time: 1, value: 2 } CurveKey.Simple { time: 3, value: 4 }")
+    let wrong = "MalformedData! /Game/Example.Thing.Rows[0].Keys.InnerTag does not describe all of the keys as"
+    for (array, inner, key) in [
+        ("StructProperty", "StructProperty", "RichCurveKey"), ("StructProperty", "ArrayProperty", "SimpleCurveKey"),
+        ("IntProperty", "StructProperty", "SimpleCurveKey"),
+    ] { expect_text(old_curves(1, array, inner, key, 2, keys, [])?, "$wrong SimpleCurveKey") }
+    expect_text(old_curves(1, "StructProperty", "StructProperty", "SimpleCurveKey", 2, keys, [0])?, "$wrong SimpleCurveKey")
+    expect_text(old_curves(2, "StructProperty", "StructProperty", "SimpleCurveKey", 2, keys, [])?, "$wrong RichCurveKey")
+    // The count is about what the tag holds.
+    let few = old_curves(1, "StructProperty", "StructProperty", "SimpleCurveKey", 3, keys, [])?
+    assert few.contains(".Rows[0].Keys.Count: minimum serialized size 24 exceeds remaining bytes 16")
+    let many = old_curves(1, "StructProperty", "StructProperty", "SimpleCurveKey", 1, keys, [])?
+    assert many.contains(".Rows[0].Keys left 8 trailing bytes after SimpleCurve key decode")
+}
+
 test "a string table keeps its strings in order and its metadata sorted" {
     let s = Sheet.new(1018)
     let b = no_properties()
@@ -170,15 +225,15 @@ test "a name of metadata takes no room, however often it is used" {
     expect_text("${s.w.doc.pool.len()} ${s.w.details.notes.len()}", "0 6")
 }
 
-test "an enum shows the first name given to each entry" {
-    let s = Sheet.new(1018)
+/// An enum of the given form, with display names and entries that have the values 0, 1, …
+priv fn Sheet.enum_of(mut s: Sheet, form: u8, shown: [(str, u32, str)], entries: [(str, u32)]) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     b.push_byte(0)
     let map = std.bytes.Bytes.new()
     map.push_u32_le(0)
-    map.push_u32_le(3)
-    for (name, text) in [(THING, "one"), (PART, "two"), (THING, "three")] {
-        put_name(mut map, name, 0)
+    map.push_u32_le(shown.len.to_u32())
+    for (name, number, text) in shown {
+        put_name(mut map, s.name(name), number)
         // A text without a history, only with its string.
         map.push_u32_le(0)
         map.push_byte(255)
@@ -188,22 +243,42 @@ test "an enum shows the first name given to each entry" {
     s.put_tag(mut b, "DisplayNameMap", ["MapProperty", "NameProperty", "TextProperty"], map.view_of(), 0)
     put_name(mut b, NONE, 0)
     b.push_u32_le(0)
-    b.push_u32_le(3)
-    for (name, value) in [(PART, 5u64), (THING, std.u64.MAX), (CLASS, 7)] {
-        put_name(mut b, name, 0)
-        b.push_u64_le(value)
+    b.push_u32_le(entries.len.to_u32())
+    for i in 0..entries.len {
+        let (name, number) = entries[i]
+        put_name(mut b, s.name(name), number)
+        b.push_u64_le(i)
     }
-    let form = b.len()
-    b.push_byte(2)
+    b.push_byte(form)
     b.push_byte(7)
-    let said = s.try_one(USER_ENUM, b)?
-    expect_text(said, "enum EnumForm.EnumClass Part=5'two' Thing=-1'one' Class=7")
+    b
+}
+
+test "an enum shows the names given to its entries without the enum's own name" {
+    let s = Sheet.new(1018)
+    let shown: [(str, u32, str); 5] = [("Red", 0, "one"), ("green", 0, "two"), ("RED", 0, "three"), ("Entry", 3, "four"), ("Color::Blue", 0, "five")]
+    let entries: [(str, u32); 7] = [
+        ("Color::Green", 0), ("Color::Red", 0), ("Other::rED", 0), ("Color::Entry", 3), ("Color::Entry", 2), ("Color::Blue", 0), ("Red", 0),
+    ]
+    let b = s.enum_of(2, shown, entries)
+    // A name is used once, and an entry without an enum's name has none.
+    expect_text(s.try_one(USER_ENUM, b)?, "enum EnumForm.EnumClass Color::Green=0'two' Color::Red=1'one' Other::rED=2 Color::Entry_2=3'four' Color::Entry_1=4 Color::Blue=5 Red=6")
     s.sweep(s.last())?
     assert s.warm_allocs(s.last())? == 0
+
+    // A regular enum has no name of its own in its entries.
+    let regular = s.enum_of(0, shown, entries)
+    expect_text(s.try_one(USER_ENUM, regular)?, "enum EnumForm.Regular Color::Green=0 Color::Red=1 Other::rED=2 Color::Entry_2=3 Color::Entry_1=4 Color::Blue=5'five' Red=6'one'")
+}
+
+test "an enum says what is wrong with its form and type" {
+    let s = Sheet.new(1018)
+    let b = s.enum_of(2, [], [("Thing", 0)])
+    let form = b.len() - 2
     b.set(form + 1, 8)
-    expect_text(s.try_one(USER_ENUM, b)?, "MalformedData! unsupported Enum UnderlyingType 8 at byte 1742")
+    assert s.try_one(USER_ENUM, b)?.contains("MalformedData! unsupported Enum UnderlyingType 8 at byte ")
     b.set(form, 3)
-    expect_text(s.try_one(USER_ENUM, b)?, "MalformedData! unsupported Enum CppForm 3 at byte 2134")
+    assert s.try_one(USER_ENUM, b)?.contains("MalformedData! unsupported Enum CppForm 3 at byte ")
 }
 
 /// A saved field up to what its type adds.

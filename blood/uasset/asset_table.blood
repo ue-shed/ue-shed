@@ -115,10 +115,30 @@ priv fn Decoder.curve_keys(mut w: Decoder, input: [u8], tag: Tag, is_rich: bool)
     if w.types.sym(tag.type_id) != .ArrayProperty { fail c.fault(.CurveKeysType, .CurveKeys) }
     let size = if is_rich { RICH_KEY } else { SIMPLE_KEY }
     let count = amount(mut c, if is_rich { .RichKeys } else { .SimpleKeys }, .CurveKeysCount)?
+    if w.pack.summary.versions.has_legacy_tags() {
+        let held = w.tagged_curve_keys(c, tag.type_id, is_rich)?
+        c = cursor.Cur.within(input, held.at.to_u64(), held.len.to_u64(), .CurveKeys)?
+    }
     charge.room(c, count, size.to_u64(), .CurveKeysCount)?
     let at = c.run(count.to_u64() * size.to_u64(), .CurveKeys)?
     for i in 0..count { w.details.keys.push(if is_rich { rich_key(input, at + i * size) } else { simple_key(input, at + i * size) }) }
     if c.left() != 0 { fail c.fault(.TrailingCurveKeys { left: c.left(), is_rich }, .CurveKeys) }
+}
+
+/// Older packages put a tag between the count and the keys, which has to describe all of them.
+priv fn Decoder.tagged_curve_keys(mut w: Decoder, c: cursor.Cur, array: TypeId, is_rich: bool) -> Tag fails { Failure } {
+    w.doc.trail.push(.Field(.CurveKeys))
+    w.doc.trail.push(.Field(.InnerTag))
+    let rest = c
+    let name = rest.name(.Name)?
+    let (tag, _) = of_property(try w.frames.read_legacy_tag(mut rest, w.pack.summary.versions, w.pack.names, mut w.types, name))?
+    let key: view str = if is_rich { "RichCurveKey" } else { "SimpleCurveKey" }
+    let of_structs = w.types.param(array, 0) is .Some(element) && w.types.sym(element) == .StructProperty
+    let is_key = w.types.sym(tag.type_id) == .StructProperty && w.types.param(tag.type_id, 0) is .Some(saved) && w.pack.names.is(c.input(), w.types.name(saved), key)
+    if !of_structs || !is_key || rest.left() != 0 { fail rest.fault(.CurveKeyTag(is_rich), .Whole) }
+    w.doc.trail.pop()
+    w.doc.trail.pop()
+    tag
 }
 
 priv fn simple_key(input: [u8], at: u32) -> CurveKey {

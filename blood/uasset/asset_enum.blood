@@ -3,7 +3,7 @@ namespace uasset
 
 /// The name an enumerator is shown with.
 @derive(Copy)
-struct Shown { name: NameRef, text: Text }
+struct Shown { name: NameRef, text: Text, group: u32 = NO_GROUP, is_used: bool = false }
 
 fn Decoder.enum_asset(mut w: Decoder, mut c: cursor.Cur, i: u32) -> EnumAsset fails { Failure } {
     let properties = w.properties(mut c, i)?
@@ -24,7 +24,7 @@ fn Decoder.enum_asset(mut w: Decoder, mut c: cursor.Cur, i: u32) -> EnumAsset fa
     }
     check_end(c)?
     w.collect_shown(c.input(), properties)
-    w.show_enumerators(entries)
+    w.show_enumerators(c.input(), entries, form)
     EnumAsset { form, properties, entries }
 }
 
@@ -43,30 +43,111 @@ priv fn Decoder.enumerators(mut w: Decoder, mut c: cursor.Cur) -> Rows fails { F
     Rows { from, to: w.details.enumerators.len().to_u32() }
 }
 
-/// Lists the texts of `DisplayNameMap`, sorted by name and otherwise in their order.
+/// Lists the texts of `DisplayNameMap` in their order.
 priv fn Decoder.collect_shown(mut w: Decoder, input: [u8], properties: u32) {
     w.shown.clear()
     let .Some(.Map(entries)) = w.saved_value(input, properties, .DisplayNameMap) else { return }
     let r = w.doc.read(input, w.pack.names, w.types)
     while entries.next(r) is .Some(entry) {
-        if r.value(entry.key) is .Name(name) && r.value(entry.value) is .FText(text) { w.shown.push(Shown { name, text: text.source }) }
+        if r.value(entry.key) is .Name(name) && r.value(entry.value) is .FText(text) && w.pack.names.has(name) {
+            w.shown.push(Shown { name, text: text.source })
+        }
     }
-    w.shown.sort_by(|a: Shown, b: Shown| -> std.Ordering { std.Ord.cmp(order_of(a.name), order_of(b.name)) })
 }
 
-@inline
-priv fn order_of(name: NameRef) -> u64 { (name.index.to_u64() << 32) | name.number.to_u64() }
-
-priv fn Decoder.show_enumerators(mut w: Decoder, entries: Rows) {
+/// Gives each enumerator its text. Unreal saves the texts under the names that
+/// `UEnum::GetNameStringByIndex` gives, which leave the enum's own name out: `Color::Red` is saved under
+/// `Red`. Names compare without case, the first of two equal ones counts, and a text is used once.
+///
+/// Many entries can share a few long names, so the names are compared once and their entries by number.
+priv fn Decoder.show_enumerators(mut w: Decoder, input: [u8], entries: Rows, form: EnumForm) {
     if w.shown.is_empty() { return }
+    let is_short = form != .Regular
+    w.bases.clear()
+    for shown in w.shown.view_of() { w.bases.push(Base { index: shown.name.index, is_short: false }) }
     for i in entries.from..entries.to {
-        let want = order_of(w.details.enumerators[i].name)
-        let from: u64 = 0
-        let to = w.shown.len()
-        while from < to {
-            let middle = from + (to - from) / 2
-            if order_of(w.shown[middle].name) < want { from = middle + 1 } else { to = middle }
-        }
-        if from < w.shown.len() && order_of(w.shown[from].name) == want { w.details.enumerators[i].display_name = .Some(w.shown[from].text) }
+        let name = w.details.enumerators[i].name
+        if w.pack.names.has(name) { w.bases.push(Base { index: name.index, is_short }) }
     }
+    w.group_bases(input)
+
+    for shown in mut w.shown { shown.group = group_of(w.bases.view_of(), shown.name.index, false) ?? NO_GROUP }
+    w.shown.sort_by(|a: Shown, b: Shown| -> std.Ordering { std.Ord.cmp(a.order(), b.order()) })
+    for i in entries.from..entries.to {
+        let name = w.details.enumerators[i].name
+        let .Some(group) = group_of(w.bases.view_of(), name.index, is_short) else { continue }
+        let want = Shown { name, group, text: Text.empty() }.order()
+        let at = first_from(w.shown.view_of(), want)
+        if at < w.shown.len() && w.shown[at].order() == want && !w.shown[at].is_used {
+            w.shown[at].is_used = true
+            w.details.enumerators[i].display_name = .Some(w.shown[at].text)
+        }
+    }
+}
+
+priv const NO_GROUP: u32 = std.u32.MAX
+
+@inline
+priv fn Shown.order(s: Shown) -> u64 { (s.group.to_u64() << 32) | s.name.number.to_u64() }
+
+/// The first of the sorted `shown` that does not come before `want`.
+priv fn first_from(shown: [Shown], want: u64) -> u64 {
+    let from: u64 = 0
+    let to = shown.len
+    while from < to {
+        let middle = from + (to - from) / 2
+        if shown[middle].order() < want { from = middle + 1 } else { to = middle }
+    }
+    from
+}
+
+/// The words of a name in the table, or of its part after the first `::`. Equal ones, without case, are of
+/// one `group`.
+@derive(Copy)
+struct Base { index: u32, is_short: bool, from: u32 = 0, group: u32 = NO_GROUP }
+
+@inline
+priv fn Base.order(b: Base) -> u64 { (b.index.to_u64() << 1) | (if b.is_short { 1 } else { 0 }) }
+
+priv fn Base.words(b: Base, input: [u8], texts: [Text], pool: Pool) -> [u8] from { input, pool } {
+    texts[b.index].bytes(input, pool)[b.from.to_u64()..]
+}
+
+/// Finds the groups of `bases` and leaves each base there once, in order.
+priv fn Decoder.group_bases(mut w: Decoder, input: [u8]) {
+    w.bases.sort_by(|a: Base, b: Base| -> std.Ordering { std.Ord.cmp(a.order(), b.order()) })
+    let texts = w.pack.names.texts()
+    let pool = w.pack.names.pool
+    let kept: u64 = 0
+    for i in 0..w.bases.len() {
+        let base = w.bases[i]
+        if kept > 0 && w.bases[kept - 1].order() == base.order() { continue }
+        if base.is_short {
+            let words = texts[base.index].bytes(input, pool)
+            let colons = std.bytes.find(words, 0, words.len, b"::")
+            if colons == words.len { continue }
+            base.from = colons.to_u32() + 2
+        }
+        w.bases[kept] = base
+        kept += 1
+    }
+    w.bases.truncate(kept)
+
+    w.bases.sort_by(|a: Base, b: Base| -> std.Ordering { folded_order(a.words(input, texts, pool), b.words(input, texts, pool)) })
+    for i in 0..kept {
+        let is_same = i > 0 && folded_order(w.bases[i - 1].words(input, texts, pool), w.bases[i].words(input, texts, pool)) == .Equal
+        w.bases[i].group = if is_same { w.bases[i - 1].group } else { i.to_u32() }
+    }
+    w.bases.sort_by(|a: Base, b: Base| -> std.Ordering { std.Ord.cmp(a.order(), b.order()) })
+}
+
+priv fn group_of(bases: [Base], index: u32, is_short: bool) -> Option<u32> {
+    let want = Base { index, is_short }.order()
+    let from: u64 = 0
+    let to = bases.len
+    while from < to {
+        let middle = from + (to - from) / 2
+        if bases[middle].order() < want { from = middle + 1 } else { to = middle }
+    }
+    if from < bases.len && bases[from].order() == want { .Some(bases[from].group) } else { .None }
 }

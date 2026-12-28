@@ -2,7 +2,7 @@
 namespace inspection
 
 /// The release of the reader whose answers these are, `crates/uasset-inspection`.
-priv const VERSION: str = "0.36.0"
+priv const VERSION: str = "0.37.0"
 
 /// Reads the package `input`, which the caller knows as `path`, and answers in JSON.
 pub fn table(input: [u8], path: [u8], limits: Limits) -> std.bytes.Bytes {

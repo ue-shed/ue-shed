@@ -303,7 +303,7 @@ priv fn folded_eq(a: [u8], b: [u8]) -> bool {
     true
 }
 
-priv fn folded_order(a: [u8], b: [u8]) -> Ordering {
+fn folded_order(a: [u8], b: [u8]) -> Ordering {
     let shared = if a.len < b.len { a.len } else { b.len }
     for i in std.bytes.common_prefix_len(a, b)..shared {
         let (x, y) = (folded(a[i]), folded(b[i]))

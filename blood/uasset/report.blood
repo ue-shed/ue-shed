@@ -235,7 +235,7 @@ pub fn Scene.detail(s: Scene, f: Failure, steps: [Step]) -> str {
         .ScriptText(kind) => "$place.Script at byte $at: unknown text literal type $kind",
         .ScriptUtf16 => "$place.Script at byte $at: unicode string constant is invalid UTF-16: invalid utf-16: lone surrogate found",
         .ScriptToken(token) => "$place.Script at byte $at: unsupported bytecode 0x${hex_byte(token)}",
-        .TextExpansion => "$place writes more than $MAX_ALLOCATION bytes while its arguments are filled in",
+        .TextExpansion(limit) => "$place renders more than $limit bytes of text",
         // Values and containers.
         .MissingElementType(slot) => match slot {
             .Array => "ArrayProperty is missing its inner type parameter",
@@ -276,6 +276,10 @@ pub fn Scene.detail(s: Scene, f: Failure, steps: [Step]) -> str {
         },
         .UnknownCurveMode(value) => "unsupported CurveTable mode $value",
         .CurveKeysType => "$place is not an ArrayProperty",
+        .CurveKeyTag(is_rich) => {
+            let kind: view str = if is_rich { "RichCurveKey" } else { "SimpleCurveKey" }
+            "$place does not describe all of the keys as $kind"
+        }
         .TrailingCurveKeys { left, is_rich } => {
             let kind: view str = if is_rich { "RichCurve" } else { "SimpleCurve" }
             "$place left $left trailing bytes after $kind key decode"
@@ -705,6 +709,7 @@ pub fn Field.text(f: Field) -> view str {
         .Enum => ".Enum",
         .ObjectRef => ".ObjectRef",
         .Guid => ".Guid",
+        .InnerTag => ".InnerTag",
         .InnerTagName => ".InnerTag.Name",
         .SoftPathIndex => ".SoftObjectPathIndex",
         .AssetPathName => ".AssetPathName",

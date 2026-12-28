@@ -252,9 +252,7 @@ Found with `sample.py`, which shows functions, and with samples of single instru
 | An index record of a package with over 2 GiB of class paths is refused                       | `Text` cannot point that far; Rust would allocate it                                                                                                                   |
 | No `TaggedStreamReplay` or session caches in the API                                         | an acceleration detail of the Rust design                                                                                                                              |
 | A filter is not told where a value is or how long                                            | its answer is remembered for the next tag of the same kind                                                                                                             |
-| Pin and script texts that insert their arguments may write 256 MiB in all                    | Rust has no limit there, and 35 arguments in 2 KB exhaust its memory                                                                                                   |
 | The 256 MiB for a record that is tried again with formatted texts are spent in another order | Rust reads nested older maps again at every level and pays each time; here a reading is remembered. It takes more than 100 MB of rejected text in one record to see it |
-| Nested older maps cost their depth, and not twice as much with every level                   | the same results, but 20 levels in 3 KB take Rust seconds                                                                                                              |
 
 **Allocation limits stay.** Rust refuses a count when `count * max(wire size, size_of::<T>())` passes 256 MiB, and
 checks that _before_ the remaining bytes. With counts up to one million this is reachable for any element over 268

@@ -67,6 +67,7 @@ pub struct Decoder {
     priv class_path: std.bytes.Bytes
     /// Scratch for the shown names of an enum.
     priv shown: Vec<Shown>
+    priv bases: Vec<Base>
     /// Scratch for the bones that a pose has named.
     priv seen: Vec<bool>
     /// How the records of an older package turned out that were tried in more than one way.
@@ -79,7 +80,7 @@ pub fn Decoder.new(key: std.crypto.SipKey) -> Decoder {
         details: Details.new(), filter: Filter {}, next_filter: Filter {}, is_filter_new: false, known: [], places: [], asked: [], raw_as: .Fails, text_budget: .None,
         graphs: Graphs.new(key),
         struct_kinds: [], quicks: [], instance_types: [], runs: [], expressions: [],
-        classes: [], class_path: std.bytes.Bytes.new(), shown: [], seen: [], met: std.SecureMap.with_key(key),
+        classes: [], class_path: std.bytes.Bytes.new(), shown: [], bases: [], seen: [], met: std.SecureMap.with_key(key),
     }
 }
 

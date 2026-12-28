@@ -7,6 +7,11 @@ namespace uasset
 /// Texts nest at most this deep, as the format or an argument of one another.
 pub const MAX_TEXT_DEPTH: u32 = 16
 
+/// A format may render this many bytes for each byte it was saved in, what the formats inside it rendered
+/// included. It can repeat its arguments and formats nest, so a few bytes could ask for any amount of text.
+/// Real formats use an argument once or twice.
+priv const RENDERED_PER_BYTE: u64 = 64
+
 /// `ETextHistoryType`.
 namespace uasset.text_history
 
@@ -30,13 +35,10 @@ pub fn Decoder.text(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure }
 
 /// Reads a text of a graph pin or a script, whose formatted texts hold numbers as well.
 pub fn Decoder.saved_text(mut w: Decoder, mut c: cursor.Cur) -> bool fails { Failure } {
-    let room = MAX_ALLOCATION
-    w.saved_text_within(mut c, mut room)?
+    let rendered: u64 = 0
+    w.saved_text_at(mut c, 0, mut rendered)?
     true
 }
-
-/// The same with `room` for the bytes that filling in arguments may write, in the text and all inside it.
-fn Decoder.saved_text_within(mut w: Decoder, mut c: cursor.Cur, mut room: u64) fails { Failure } { w.saved_text_at(mut c, 0, mut room)? }
 
 /// Whether the text at the cursor is a formatted one.
 priv fn is_format(c: cursor.Cur) -> bool {
@@ -123,23 +125,27 @@ priv fn Doc.is_table_text(d: Doc, at: u32) -> bool {
 priv fn Decoder.formatted_text(mut w: Decoder, mut c: cursor.Cur) -> bool {
     let before = w.mark()
     let probe = c
-    let read = try w.rendered_text(mut probe, 0)
+    let rendered: u64 = 0
+    let read = try w.rendered_text(mut probe, 0, mut rendered)
     let at = probe.at()
     w.settle(before, mut c, read, at)
 }
 
 /// Reads a property's text of any history. `false`, with nothing undone, when it is a format whose
-/// result depends on the reader's language, or one that Unreal's own formatter would not accept.
-priv fn Decoder.rendered_text(mut w: Decoder, mut c: cursor.Cur, depth: u32) -> bool fails { Failure } {
+/// result depends on the reader's language, or one that Unreal's own formatter would not accept. Adds what
+/// formats rendered to `rendered`.
+priv fn Decoder.rendered_text(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut rendered: u64) -> bool fails { Failure } {
     if depth >= MAX_TEXT_DEPTH { return false }
     if !is_format(c) {
         w.plain_text(mut c)?
         return true
     }
+    let start = c.at()
+    let before = rendered
     c.skip(4, .Whole)?
     let named = c.i8(.Whole)? == text_history.NAMED_FORMAT
     let text = w.doc.open_text(if named { .NamedFormat } else { .OrderedFormat }, Text.empty())
-    if !w.rendered_text(mut c, depth + 1)? || w.doc.is_table_text(text + 1) { return false }
+    if !w.rendered_text(mut c, depth + 1, mut rendered)? || w.doc.is_table_text(text + 1) { return false }
 
     let count = c.count(.Whole)?
     charge.room(c, count, if named { 10 } else { 6 }, .Whole)?
@@ -156,13 +162,14 @@ priv fn Decoder.rendered_text(mut w: Decoder, mut c: cursor.Cur, depth: u32) -> 
         if c.i8(.Whole)? != TEXT_ARGUMENT { return false }
         w.doc.arg(.Text, name)
         arguments.nodes.push(w.doc.len())
-        if !w.rendered_text(mut c, depth + 1)? { return false }
+        if !w.rendered_text(mut c, depth + 1, mut rendered)? { return false }
     }
 
-    let out = Rendering { bytes: std.bytes.Bytes.new(), left: w.text_budget ?? 0 }
+    let out = Rendering { bytes: std.bytes.Bytes.new(), limit: rendered_limit(c.at() - start, rendered - before), budget: w.text_budget ?? 0 }
     let accepted = out.render(c.input(), w.doc, w.doc.source(text + 1), arguments)
-    w.text_budget = .Some(out.left)
+    w.text_budget = .Some(out.budget)
     if !accepted { return false }
+    rendered += out.bytes.len()
     let source = w.doc.pool.add_bytes(out.bytes.view_of())?
     w.doc.set_source(text, source)
     w.doc.close(text)
@@ -189,13 +196,25 @@ priv fn Arguments.find(a: Arguments, name: [u8]) -> Option<u32> {
     .Some(a.nodes[ordinal])
 }
 
-/// Rendered text, and how many bytes may still be added.
-priv struct Rendering { bytes: std.bytes.Bytes, left: u64 }
+/// How long the text of a format may be that was saved in `saved` bytes, when the formats inside it
+/// rendered `inside`.
+priv fn rendered_limit(saved: u32, inside: u64) -> u64 {
+    let most = saved.to_u64() * RENDERED_PER_BYTE
+    if inside < most { most - inside } else { 0 }
+}
 
-/// What was added counts even when the format is refused later.
+/// Rendered text, how long it may get, and what all texts of the property may still add.
+priv struct Rendering { bytes: std.bytes.Bytes, limit: u64, budget: u64 }
+
+/// What was added counts even when the format is refused later. Once a text does not fit in the budget
+/// no later one does, so that how the rest reads does not depend on what was left.
 priv fn Rendering.add(mut r: Rendering, piece: [u8]) -> bool {
-    if piece.len > r.left { return false }
-    r.left -= piece.len
+    if piece.len > r.limit - r.bytes.len() { return false }
+    if piece.len > r.budget {
+        r.budget = 0
+        return false
+    }
+    r.budget -= piece.len
     r.bytes.push_bytes(piece)
     true
 }
@@ -245,9 +264,10 @@ priv fn is_modifier(f: [u8], from: u64) -> bool {
     false
 }
 
-/// Reads a text of a pin at `depth`.
-priv fn Decoder.saved_text_at(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut room: u64) fails { Failure } {
+/// Reads a text of a pin at `depth` and adds what formats rendered to `rendered`.
+priv fn Decoder.saved_text_at(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut rendered: u64) fails { Failure } {
     if depth >= MAX_TEXT_DEPTH { fail c.fault(.TextDepth, .Whole) }
+    let start = c.at()
     let _ = c.i32(.Flags)?
     let history = c.i8(.HistoryType)?
     if history == text_history.NONE {
@@ -256,7 +276,7 @@ priv fn Decoder.saved_text_at(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut
     } else if history == text_history.BASE {
         w.base_text(mut c)?
     } else if history == text_history.NAMED_FORMAT {
-        w.saved_format(mut c, depth, mut room)?
+        w.saved_format(mut c, start, depth, mut rendered)?
     } else if history == text_history.STRING_TABLE_ENTRY {
         let name = c.name(.TableId)?
         let key = w.doc.pool.read(mut c, .Key)?
@@ -284,11 +304,12 @@ fn archive_bool(mut c: cursor.Cur, field: Field) -> bool fails { Failure } {
     value == 1
 }
 
-/// Reads a format and its named arguments, after the history byte.
-priv fn Decoder.saved_format(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut room: u64) fails { Failure } {
+/// Reads a format and its named arguments, after the history byte. The text starts at `start`.
+priv fn Decoder.saved_format(mut w: Decoder, mut c: cursor.Cur, start: u32, depth: u32, mut rendered: u64) fails { Failure } {
+    let before = rendered
     let text = w.doc.open_text(.NamedFormat, Text.empty())
     w.doc.trail.push(.Field(.FormatText))
-    w.saved_text_at(mut c, depth + 1, mut room)?
+    w.saved_text_at(mut c, depth + 1, mut rendered)?
     w.doc.trail.replace(.Field(.Arguments))
     let count = c.count(.Count)?
     if count == 0 {
@@ -305,15 +326,16 @@ priv fn Decoder.saved_format(mut w: Decoder, mut c: cursor.Cur, depth: u32, mut 
         w.doc.trail.replace(.Item { field: .Arguments, index: i, tail: .Whole })
         let name = w.doc.pool.read(mut c, .Name)?
         w.doc.trail.replace(.Item { field: .Arguments, index: i, tail: .Value })
-        w.saved_argument(mut c, name, depth + 1, mut room)?
+        w.saved_argument(mut c, name, depth + 1, mut rendered)?
     }
     w.doc.trail.pop()
-    let source = w.fill_in(c.input(), text, mut room)?
+    let source = w.fill_in(c.input(), text, rendered_limit(c.at() - start, rendered - before))?
+    rendered += source.len.to_u64()
     w.doc.set_source(text, source)
     w.doc.close(text)
 }
 
-priv fn Decoder.saved_argument(mut w: Decoder, mut c: cursor.Cur, name: Text, depth: u32, mut room: u64) fails { Failure } {
+priv fn Decoder.saved_argument(mut w: Decoder, mut c: cursor.Cur, name: Text, depth: u32, mut rendered: u64) fails { Failure } {
     let kind = c.i8(.ValueType)?
     match kind {
         0 => {
@@ -339,7 +361,7 @@ priv fn Decoder.saved_argument(mut w: Decoder, mut c: cursor.Cur, name: Text, de
         4 => {
             w.doc.arg(.Text, .Some(name))
             w.doc.trail.push(.Field(.Text))
-            w.saved_text_at(mut c, depth, mut room)?
+            w.saved_text_at(mut c, depth, mut rendered)?
             w.doc.trail.pop()
         }
         5 => {
@@ -351,67 +373,68 @@ priv fn Decoder.saved_argument(mut w: Decoder, mut c: cursor.Cur, name: Text, de
     }
 }
 
-/// The format of the open text at `text` with every `{name}` replaced, one argument after the other.
-/// What one argument puts in, a later one can replace again, and so can a match across its edges.
-///
-/// Arguments that put in each other's names can double the text each time, even when the last one empties
-/// it again. Rust follows them until its memory is gone. Here every byte that a replacement writes is taken
-/// from `room`, and a text that needs more fails: a difference from Rust, on purpose.
-priv fn Decoder.fill_in(mut w: Decoder, input: [u8], text: u32, mut room: u64) -> Text fails { Failure } {
+/// The format of the open text at `text` with its arguments filled in, in at most `limit` bytes.
+priv fn Decoder.fill_in(mut w: Decoder, input: [u8], text: u32, limit: u64) -> Text fails { Failure } {
     if w.doc.is_full() { return Text.empty() }
     let format = w.doc.source(text + 1)
-    let done = std.bytes.Bytes.new()
+    let out = Rendering { bytes: std.bytes.Bytes.new(), limit, budget: std.u64.MAX }
     {
         let r = w.doc.read(input, w.pack.names, w.types)
-        let original = r.text(format)
-        let changed = false
-        // Every placeholder starts at the first brace or after it.
-        let brace = std.bytes.find_byte(original, 0, original.len, '{')
-        let needle = std.bytes.Bytes.new()
-        let value = std.bytes.Bytes.new()
+        let f = r.text(format)
+        if std.bytes.find_byte2(f, 0, f.len, '{', '`') == f.len {
+            if f.len > limit { fail Failure.unplaced(.TextExpansion(limit), .Whole) }
+            return format
+        }
+        // Of two arguments with one name the first counts.
+        let values: std.SecureMap<Vec<u8>, Arg> = std.SecureMap.with_key(w.types.key)
         let args = Args { at: r.doc.next(text + 1), end: r.doc.len() }
         while args.next(r) is .Some(arg) {
-            let now = if changed { done.view_of() } else { original }
-            if brace == now.len { break }
             let name = if arg.name is .Some(name) { r.text(name) } else { b"" }
-            if name.len + 2 > now.len - brace { continue }
-            needle.clear()
-            needle.push_byte('{')
-            needle.push_bytes(name)
-            needle.push_byte('}')
-            let first = std.bytes.find(now, brace, now.len, needle.view_of())
-            if first == now.len { continue }
-            value.clear()
-            r.push_argument(mut value, arg)
-            let next = replaced(now, first, needle.view_of(), value.view_of(), mut room)?
-            brace = std.bytes.find_byte(next.view_of(), brace, next.len(), '{')
-            done = next
-            changed = true
+            if values.index_of_slice_opt(name) is .None { values.insert(name.to_vec(), arg) }
         }
-        if !changed { return format }
+        if !out.fill(r, f, values) { fail Failure.unplaced(.TextExpansion(limit), .Whole) }
     }
-    w.doc.pool.add_bytes(done.view_of())?
+    w.doc.pool.add_bytes(out.bytes.view_of())?
 }
 
-/// `text` with every `needle` from `first`, where one is, replaced by `value`. Its length is taken from
-/// `room`.
-priv fn replaced(text: [u8], first: u64, needle: [u8], value: [u8], mut room: u64) -> std.bytes.Bytes fails { Failure } {
-    let out = std.bytes.Bytes.new()
-    let from: u64 = 0
-    let at = first
-    while at < text.len {
-        let len = at - from + value.len
-        if len > room { fail Failure.unplaced(.TextExpansion, .Whole) }
-        room -= len
-        out.push_bytes(text[from..at])
-        out.push_bytes(value)
-        from = at + needle.len
-        at = std.bytes.find(text, from, text.len, needle)
+/// Fills in the arguments in one pass, as Unreal's `FTextFormatter` does: what is put in is never a
+/// placeholder itself, an unknown name stays as written, and a backquote makes a special character plain.
+/// Modifiers follow a language's grammar, so unlike in Unreal they are text after their value. `false`
+/// when the text gets too long.
+priv fn Rendering.fill(mut out: Rendering, r: Read, f: [u8], values: std.SecureMap<Vec<u8>, Arg>) -> bool {
+    let number = std.bytes.Bytes.new()
+    let closes = true
+    let at: u64 = 0
+    while at < f.len {
+        let special = std.bytes.find_byte2(f, at, f.len, '{', '`')
+        if !out.add(f[at..special]) { return false }
+        if special == f.len { break }
+        at = special + 1
+        if f[special] == '`' {
+            let is_escape = at < f.len && (f[at] == '`' || f[at] == '{' || f[at] == '}' || f[at] == '|')
+            if is_escape { at += 1 }
+            if !out.add(f[at - 1..at]) { return false }
+            continue
+        }
+        let end = if closes { std.bytes.find_byte(f, at, f.len, '}') } else { f.len }
+        if end == f.len {
+            // Nor does any later brace close, so the rest is not searched again.
+            closes = false
+            if !out.add(f[special..at]) { return false }
+            continue
+        }
+        let name = f[at..end]
+        at = end + 1
+        let found: Option<u64> = if name.len == 0 { .None } else { values.index_of_slice_opt(name) }
+        let .Some(i) = found else {
+            if !out.add(f[special..at]) { return false }
+            continue
+        }
+        number.clear()
+        r.push_argument(mut number, values.values_view()[i])
+        if !out.add(number.view_of()) { return false }
     }
-    if text.len - from > room { fail Failure.unplaced(.TextExpansion, .Whole) }
-    room -= text.len - from
-    out.push_bytes(text[from..])
-    out
+    true
 }
 
 /// Appends an argument's value as it shows in a rendered text.

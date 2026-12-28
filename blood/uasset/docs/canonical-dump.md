@@ -392,9 +392,11 @@ and is not written.
 
 A text with a format history has no saved source of its own, so `source` is computed:
 
-- **In pins and function scripts** (`["named_format",...]` only), start from `format.source`. For
-  each argument in stored order, replace every `{name}` in the text so far with the argument's text.
-  Text put in by one argument can thus be replaced by a later one. `int` is signed decimal; `uint`
+- **In pins and function scripts** (`["named_format",...]` only), go through `format.source`
+  once and put in the text of the argument that each `{name}` names, the first of several. What is put
+  in is not searched, an unknown name stays as written, and a backquote makes the next `` ` ``, `{`,
+  `}` or `|` plain. The text may be 64 times as long as the saved format, less what the formats inside
+  it rendered. `int` is signed decimal; `uint`
   and `gender` are unsigned decimal; `text` is its `source`; `float` and `double` are as below.
 - **In tagged properties** both format histories exist, but only with `text` arguments. Any other
   argument type leaves the property `raw`, so no number is rendered. The rules are those of

@@ -168,7 +168,8 @@ test "rendering spends the budget and never exceeds it" {
     assert s.w.text(mut c)?
     assert s.w.text_budget == .Some(2)
     assert (try s.w.text(mut c)) is .Err(_)
-    assert !(s.w.text_budget is .None)
+    // Nor do later ones get what was left.
+    assert s.w.text_budget == .Some(0)
 }
 
 test "a text without a history says whether it has words in newer packages" {
@@ -237,7 +238,7 @@ priv fn pin_format(format: view str, map_framing: bool, arguments: [(str, u8, u6
     b
 }
 
-test "a pin's format puts in numbers, and later arguments replace inside earlier ones" {
+test "a pin's format puts in numbers" {
     let s = Sample.new(1018)?
     let arguments: [(str, u8, u64); 6] = [
         ("Text", 4, 0), ("Whole", 0, (-5i64).to_u64()), ("Count", 1, std.u64.MAX), ("Small", 2, 0x3DCC_CCCD),
@@ -245,7 +246,7 @@ test "a pin's format puts in numbers, and later arguments replace inside earlier
     ]
     for map_framing in [false, true] {
         let b = pin_format("{Text} {Count} {Small} {Large} {Gender} {Text} {Other", map_framing, arguments)
-        assert s.outcome(b.view_of(), true)? == "-5 18446744073709551615 0.1 9444732965739290000000 2 -5 {Other +0"
+        assert s.outcome(b.view_of(), true)? == "{Whole} 18446744073709551615 0.1 9444732965739290000000 2 {Whole} {Other +0"
         // Cut after the number of keys to remove, it is a format without arguments.
         let accepted: u32 = 0
         for end in 0..b.len() { if s.outcome(b.view_of()[..end], true)?.ends_with("+0") { accepted += 1 } }
@@ -376,74 +377,75 @@ test "words of modifiers are made of the same characters as in Rust" {
     assert accepted.hash == 0x3113_BD12_8204_2631
 }
 
-/// Reads `payload` as a pin's text that may write `room` bytes while it is filled in. Gives its source and
-/// what is left of `room`, or the error.
-priv fn Sample.filled(mut s: Sample, payload: [u8], room: u64) -> str fails { Failure } {
-    let left = room
-    let c = cursor.Cur.over(payload)?
-    s.w.doc.trail.push(.Object)
-    let read = try s.w.saved_text_within(mut c, mut left)
-    let said = ""
-    if read is .Err(f) {
-        said = Scene { input: payload, names: s.w.pack.names, pool: s.w.doc.pool, object: "Text" }.error(f, s.w.doc.trail.active())
-    } else {
-        let r = s.w.doc.read(payload, s.w.pack.names, s.w.types)
-        if r.value(0) is .FText(text) { said = "${std.text.from_utf8_lossy(r.text(text.source))} -$left" }
-    }
-    s.w.clear()
-    said
-}
-
-priv const TOO_MUCH: str = "Text writes more than 268435456 bytes while its arguments are filled in"
-
-test "what replacements write is limited, though the last one empties the text" {
+test "a pin's format is filled in one pass" {
     let s = Sample.new(1018)?
-    // The text is 3 bytes long, then 6, 12, 24 and 48, and then empty.
-    let names: [str; 5] = ["a", "a", "a", "a", "a"]
-    let bytes = format_of(true, base_text_of("{a}").view_of(), names, ["{a}{a}", "{a}{a}", "{a}{a}", "{a}{a}", ""])
-    assert s.filled(bytes.view_of(), 90)? == " -0"
-    for room in [0u64, 5, 89] { assert s.filled(bytes.view_of(), room)? == TOO_MUCH }
-    // The end behind the last replacement counts too, and a text without one costs nothing.
-    let tail = format_of(true, base_text_of("{a}tail").view_of(), ["a"], ["1"])
-    assert s.filled(tail.view_of(), 5)? == "1tail -0"
-    assert s.filled(tail.view_of(), 4)? == TOO_MUCH
-    let plain = format_of(true, base_text_of("{b}tail").view_of(), ["a"], ["1"])
-    assert s.filled(plain.view_of(), 0)? == "{b}tail -0"
-}
-
-test "a text shares its room with the texts inside it" {
-    let s = Sample.new(1018)?
-    let inner = format_of(true, base_text_of("{a}").view_of(), ["a"], ["1234"])
-    let outer = format_of(true, inner.view_of(), ["b"], ["5"])
-    assert s.filled(outer.view_of(), 4)? == "1234 -0"
-    let both = format_of(true, format_of(true, base_text_of("{a}{b}").view_of(), ["a"], ["1234"]).view_of(), ["b"], ["5"])
-    assert s.filled(both.view_of(), 12)? == "12345 -0"
-    assert s.filled(both.view_of(), 11)? == TOO_MUCH
-}
-
-test "only a pin's finished text needs room in the pool" {
-    let s = Sample.new(1018)?
-    let bytes = format_of(true, base_text_of("{a}").view_of(), ["a", "a"], ["{a}{a}", ""])
-    s.w.doc.pool.limit = 0
-    assert s.outcome(bytes.view_of(), true)? == " +0"
-    let kept = format_of(true, base_text_of("{a}").view_of(), ["a", "a"], ["{a}{a}", "xy"])
-    s.w.doc.pool.limit = 3
-    assert s.outcome(kept.view_of(), true)?.contains("decoded text exceeds")
-    s.w.doc.pool.limit = 4
-    assert s.outcome(kept.view_of(), true)? == "xyxy +0"
-}
-
-test "names that are empty, repeated or joined up on the way are replaced in order" {
-    let s = Sample.new(1018)?
-    let cases: [(str, [str; 2], [str; 2], str); 7] = [
-        ("{}}", ["", "x"], ["{x", "1"], "1"), ("{a}", ["a", "a"], ["{a}!", "z"], "z!"), ("{a}", ["b", "a"], ["1", "{b}"], "{b}"),
-        ("x{a}{b}", ["a", "b"], ["", "2"], "x2"), ("{{a}}", ["a", "1"], ["1", "2"], "2"), ("{a{b}", ["b", "a1"], ["1}", "3"], "3"),
-        ("} {a}", ["{a", "a"], ["1", "2"], "} 2"),
+    let names: [str; 4] = ["a", "b", "a", ""]
+    let values: [str; 4] = ["{b}`{c}", "B", "second a", "nameless"]
+    let cases: [(str, str); 12] = [
+        ("", ""), ("plain }| text", "plain }| text"),
+        // What is put in is not a placeholder, and the first of two equal names counts.
+        ("{a}{b}", "{b}`{c}B"), ("{A} {missing} {}", "{A} {missing} {}"),
+        ("{b}|plural(one=x,other=y)", "B|plural(one=x,other=y)"), ("`{a`} `` `| `x `", "{a} ` | `x `"),
+        ("{b} {b {b}", "B {b {b}"), ("{b} {b `{ {a", "B {b { {a"), ("{{b}}", "{{b}}"), ("{`b}", "{`b}"), ("{b}}{b}", "B}B"),
+        ("{b", "{b"),
     ]
-    for (format, names, values, wanted) in cases {
+    for (format, wanted) in cases {
         let bytes = format_of(true, base_text_of(format).view_of(), names, values)
         assert s.outcome(bytes.view_of(), true)? == "$wanted +0"
     }
+}
+
+/// Formats inside one another, each with the text inside it as often as `repeats` says. The last of them
+/// is around all others.
+priv fn nested_format(repeats: [u32], text: view str) -> std.bytes.Bytes {
+    let inner = base_text_of(text)
+    for count in repeats {
+        let format = std.bytes.Bytes.new()
+        for _ in 0..count { format.push_str("{0}") }
+        let b = std.bytes.Bytes.new()
+        b.push_bytes([0, 0, 0, 0, 1])
+        put_base_text(mut b, std.text.from_utf8_lossy(format.view_of()))
+        b.push_u32_le(1)
+        put_text(mut b, "0")
+        b.push_byte(4)
+        b.push_bytes(inner.view_of())
+        inner = b
+    }
+    inner
+}
+
+test "formats cannot render far more than was saved" {
+    let s = Sample.new(1018)?
+    let long = std.bytes.Bytes.new()
+    for _ in 0..256 { long.push_str("text") }
+    let cases: [([u32], bool, bool); 7] = [
+        ([8], false, true), ([8, 8, 8], false, true), ([8, 8, 8, 8, 8], false, false), ([8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8], false, false),
+        // What every format in it rendered is kept.
+        ([1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1], true, true), ([32, 1], true, true), ([32, 1, 1, 1, 1], true, false),
+    ]
+    for (repeats, is_long, fits) in cases {
+        let bytes = nested_format(repeats, if is_long { std.text.from_utf8_lossy(long.view_of()) } else { "text" })
+        let saved = s.outcome(bytes.view_of(), true)?
+        let rendered = s.rendered(bytes.view_of(), MAX_ALLOCATION)?
+        assert (saved.ends_with("text +0")) == fits && (rendered.ends_with("text +0")) == fits
+        assert fits || (saved.contains("Text") && saved.ends_with("bytes of text"))
+    }
+    // The limit is the same to the byte for a text that takes nothing in.
+    let one = nested_format([1], "text")
+    let most = one.len() * 64
+    assert rendered_limit(one.len().to_u32(), 0) == most && rendered_limit(one.len().to_u32(), most + 1) == 0
+}
+
+test "a text only needs room in the pool when something was put in" {
+    let s = Sample.new(1018)?
+    s.w.doc.pool.limit = 0
+    let plain = format_of(true, base_text_of("plain").view_of(), ["a"], ["xy"])
+    assert s.outcome(plain.view_of(), true)? == "plain +0"
+    let filled = format_of(true, base_text_of("{a}{a}").view_of(), ["a"], ["xy"])
+    s.w.doc.pool.limit = 3
+    assert s.outcome(filled.view_of(), true)?.contains("decoded text exceeds")
+    s.w.doc.pool.limit = 4
+    assert s.outcome(filled.view_of(), true)? == "xyxy +0"
 }
 
 /// Searching the text for each of them would take minutes.

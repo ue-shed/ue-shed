@@ -39,10 +39,9 @@ pub(super) fn decode<'a>(
                 _ => return None,
             }
         } else {
-            let budget =
-                std::cell::Cell::new(crate::archive::ArchiveLimits::default().max_allocation_bytes);
+            let budget = text_formats::TextBudget::default();
             let scope = DecodeScope {
-                formatted_text_budget: Some(scope.formatted_text_budget.unwrap_or(&budget)),
+                text_budget: Some(scope.text_budget.unwrap_or(&budget)),
                 ..scope
             };
             let spec = TypeSpec {

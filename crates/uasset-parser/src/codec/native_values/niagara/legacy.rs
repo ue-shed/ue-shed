@@ -128,11 +128,15 @@ fn recover<'a>(
         {
             continue;
         }
-        let Some((array, expected)) = package.resolve_name_str(record.name).and_then(&declaration)
+        let Some((array, variable)) = package.resolve_name_str(record.name).and_then(&declaration)
         else {
             continue;
         };
-        if let Some(value) = record_value(source, record, package, scope, array, expected) {
+        let layout = DeclaredLayout::Niagara { array, variable };
+        let value = scope.read_declared(record, layout, |scope| {
+            record_value(source, record, package, scope, array, variable)
+        });
+        if let Some(value) = value {
             record.value = value;
         }
     }

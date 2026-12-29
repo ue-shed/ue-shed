@@ -31,7 +31,7 @@ priv struct KnownPath { index: uasset.PackageIndex, before: u32 }
 priv fn Paths.look(mut p: Paths, pack: uasset.Package, input: [u8]) -> (Option<u32>, u64, u32) {
     let hash = HOST_KEY.hash13(p.path.view_of())
     let head: u32 = 0
-    if p.by_hash.get_view(hash) is .Some(found) { head = found.to_owned() }
+    if p.by_hash.get_view(hash) is .Some(found) { head = found }
     let at = head
     while at != 0 {
         let known = p.known[at - 1]

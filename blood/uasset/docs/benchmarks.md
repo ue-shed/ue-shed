@@ -208,6 +208,20 @@ value matched Rust's with 0.0.23. This sample differs from the one above, so com
 | The same in WebAssembly             | 225.1 |        177.7 |        180.2 |
 | The same in WebAssembly, small ones | 261.5 |              |        226.4 |
 
+## With Blood 0.0.26
+
+On 29 December 2026 the same code was built with 0.0.23 and 0.0.26. The answers still match Rust's. Speed is the same
+within the noise of the machine: 40.2 and 40.4 ms to decode the engine sample, 103.0 and 102.6 ms to visit every value,
+and the answers below differ by 4% at most, in either direction. The libraries got smaller:
+
+| Library, gzip          | Blood 0.0.23 | Blood 0.0.26 |
+| ---------------------- | -----------: | -----------: |
+| Answers                |     481.2 KB |     469.6 KB |
+| Answers, made for size |     384.1 KB |     373.6 KB |
+
+One thing got slower. A package made to be as slow as possible, with one very wide section, is refused after 2.3 s and
+not 1.6 s.
+
 ## Answers for UE Shed
 
 `blood/inspection` answers four of the seven questions that UE Shed's WebAssembly package takes, in the same JSON:

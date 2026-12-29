@@ -140,15 +140,14 @@ test "a layout's errors name the element, key or value" {
 
 test "a cut key names its padding and the width of it" {
     let w = test_decoder()
-    let .Some(l) = schema.Layout.find("FMovieSceneFloatChannel") else { return }
+    let assert .Some(l) = schema.Layout.find("FMovieSceneFloatChannel")
     let key = l.child().next().next().next().child()
     let data: [u8; 23] = [0; 23]
     let c = cursor.Cur.over(data[..])?
     w.doc.trail.push(.Object)
     let m = w.mark()
     let got = try w.layout(mut c, key)
-    assert got is .Err(_)
-    let .Err(f) = got else { return }
+    let assert .Err(f) = got
     let text = Scene { input: data[..], names: w.pack.names, pool: w.doc.pool, object: "Here" }.error(f, w.doc.trail.active())
     assert text == "MalformedData at byte 21 while reading Here.TangentPadding: requested 3 bytes with only 2 remaining"
     w.undo(m)

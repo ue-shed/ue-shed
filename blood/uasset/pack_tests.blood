@@ -348,11 +348,12 @@ test "no corrupt byte traps" {
             file.set(at, was ^ change)
             if package_outcome(mut p, file.view_of(), file.len()) == "ok" {
                 let _ = path_of(p, file.view_of(), 2)
-                d.read(p, file.view_of(), "/Game/Example") catch { _ => {} }
+                let _ = try d.read(p, file.view_of(), "/Game/Example")
             }
         }
         file.set(at, was)
     }
+    assert package_outcome(mut p, file.view_of(), file.len()) == "ok"
 }
 
 test "a package reads again without allocating" {

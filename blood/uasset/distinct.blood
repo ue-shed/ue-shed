@@ -57,7 +57,7 @@ fn Distinct.admits<T: Labelled>(mut d: Distinct, all: [T], from: u64, new: Text,
 priv fn Distinct.link<T: Labelled>(mut d: Distinct, all: [T], from: u64, text: [u8], input: [u8], pool: Pool) -> bool {
     let hash = d.key.hash13(text)
     let head: u32 = 0
-    if d.last.get_view(hash) is .Some(found) { head = found.to_owned() }
+    if d.last.get_view(hash) is .Some(found) { head = found }
     if head <= from { head = 0 }
     let at = head
     while at != 0 {
